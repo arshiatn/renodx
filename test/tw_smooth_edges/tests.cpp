@@ -9,7 +9,8 @@
 // lit up to the next side. A pixel's error: (what its ray found x the paint's n.L) - the paint's n.L, in shares of the brightest place; its step: the
 // error against the pixel beside and below. Every bar was written before the first run (GFRD's brief of 12-25).
 //   T3  the sun 20 and 45 degrees up, 10, 100 and 1000 m away, rt_trace and the unified mode's primary, both values of the row: the mean error at most
-//       0.1 %, no step over 1 %. The row off must show a step of 4 % (the edge this is about), else the test proves nothing. PLANTED: (a) the small step
+//       0.1 %, no step over 1 %. The row off must show the edge this is about as large as the shape gives it (OFF_STEPS), else the test proves nothing: until
+//       12-28 a step of 4 %, from a sum over a helmet twice as wide. PLANTED: (a) the small step
 //       on the ray's side (1000 m); (b) the triangle's normal turned to the sun in rt_lift; (c) the lift of the pixel one whole side of the tower away, to
 //       the left or to the right; (c2) the other slice of the lift's texture.
 //   T4  the same tower and helmet, a torch 3 m from the side's middle: the torches' list, RTXDI, NEE-AT, the unified primary. The torch's falloff is left out:
@@ -1025,6 +1026,11 @@ struct RoundThing {
 };
 constexpr std::array<RoundThing, 2> THINGS = {{{"tower", TOWER_SIDES, TOWER_WIDTH, 12.f}, {"helmet", 16, 0.12f, 0.36f}}};
 constexpr std::array<float, 3> DISTANCES = {10.f, 100.f, 1000.f};
+// T3's step with the row off, percent, by thing, height of the sun and distance: worked out from Round, JustBehind and the ray's start alone (off the side by
+// distance / 65536 [NV: vk_lod_clusters render_shading.glsl:548-562], from 1 cm along itself on [NV: RTXDI FullSample RAB_VisibilityTest.hlsli:84]). That 1 cm
+// passes the next edge of a small thing seen from near: 3.49 there, 17.85 with a ray from 0 on, 1.95 with vk_lod_clusters' 1 mm x (1 + distance).
+constexpr std::array<double, 12> OFF_STEPS = {10.93, 11.18, 11.34, 10.65, 10.91, 10.96, 3.49, 9.08, 17.85, 7.08, 12.61, 17.47};
+constexpr double OFF_STEP_ERROR = 0.1;  // two pixels of the paint's slope over a side of the helmet
 
 // The way toward a light that the side at the camera looks 1 degree away from, `degrees` up.
 Float3 JustBehind(double degrees) {
@@ -1033,7 +1039,8 @@ Float3 JustBehind(double degrees) {
 }
 
 void TestSun(Picture* picture) {
-  double least_off = 1e9;
+  size_t cell = 0;
+  double worst_off = 0.0;
   std::array<Errors, 6> planted = {};       // by fault, the largest at any distance
   std::array<Errors, 6> planted_far = {};   // at 1000 m
   constexpr std::array<std::pair<ShaderIndex, ShaderIndex>, 6> FAULTS = {{{LIFT, TRACE_RAY_SIDE}, {LIFT_TURNED, TRACE}, {LIFT, TRACE_SIDE_LEFT}, {LIFT, TRACE_SIDE_RIGHT}, {LIFT, TRACE_OTHER_SLICE}, {LIFT, TRACE_EIGHT_PIXELS}}};
@@ -1052,7 +1059,7 @@ void TestSun(Picture* picture) {
         };
         std::string line = std::format("T3 {} {:g} degrees up, {:g} m:", thing.name, degrees, away);
         const Errors off = seen(TRACE, 0);
-        least_off = std::min(least_off, off.step);
+        worst_off = std::max(worst_off, std::abs(off.step - OFF_STEPS[cell++]));
         line += std::format(" off {};", Told(off));
         bool smooth = true;
         for (const uint32_t edges : {RULE, NVIDIA}) {
@@ -1074,7 +1081,7 @@ void TestSun(Picture* picture) {
       }
     }
   }
-  Bar(least_off >= 4.0, std::format("T3 the row off shows the edge everywhere: its step at least {:.2f} %", least_off));
+  Bar(cell == OFF_STEPS.size() && worst_off <= OFF_STEP_ERROR, std::format("T3 the row off shows the edge everywhere as the shape gives it: its step at most {:.2f} % off the sum", worst_off));
   Bar(!Smooth(planted_far[0]), std::format("T3 PLANTED (a) the step on the ray's side is found at 1000 m: {}", Told(planted_far[0])));
   Bar(!Smooth(planted[1]), std::format("T3 PLANTED (b) the triangle's normal turned to the sun is found: {}", Told(planted[1])));
   Bar(!Smooth(planted[2]) || !Smooth(planted[3]), std::format("T3 PLANTED (c) the lift one side away is found: left {}, right {} (told: 8 pixels away {})", Told(planted[2]), Told(planted[3]), Told(planted[5])));
