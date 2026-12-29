@@ -1,5 +1,5 @@
 # The sun through cloth under NRD's SIGMA (tests.cpp, R-2916): the helper's trace, front and finish on the graphics card at 4K, with
-# NRD (build\downloads\nrd\NRD_94d2fa2, as build.ps1's). Its planted fault, NRD-Sample's own form, is an arm of the one run. amd64.
+# NRD (build\downloads\nrd\NRD_94d2fa2_mix, as build.ps1's). Its planted fault, NRD-Sample's own form, is an arm of the one run. amd64.
 # Then -Part skin: the sun's rays on skin turned from the sun, -Part built_in: SIGMA without history, the sun at Built-in, and -Part seen: the
 # pixels that show an awning (rt_seen_cloth.hlsl); their planted
 # faults are arms of those runs (all parts by default).
@@ -12,7 +12,7 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $helper = Join-Path $root 'src\games\twattila\dlaa_helper'
 if ($Bin -eq '') { $Bin = Join-Path $root 'bin' }
-if ($Nrd -eq '') { $Nrd = Join-Path $root 'build\downloads\nrd\NRD_94d2fa2' }
+if ($Nrd -eq '') { $Nrd = Join-Path $root 'build\downloads\nrd\NRD_94d2fa2_mix' }
 $testBuild = if ($Out -ne '') { $Out } else { Join-Path $env:USERPROFILE ".claude\projects\D--Dev-renodx\tools\tw\testbin\tw_cloth_sigma\$(Split-Path -Leaf $root)" }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild

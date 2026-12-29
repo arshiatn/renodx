@@ -20,9 +20,7 @@ float3 PairShineColour(bool torches, TwPointLightSurface surface, float3 coded_f
 // Behind a mirror the denoiser gets the surface seen in it, matte light and shine apart, and the finish gives back both with that surface's
 // colours, finished, in the shine's place [NV: RTXDI FullSample fdbd9b3 PT/FinalShading.hlsl:118-175, CompositingPass.hlsl:55-64, :98-106. OURS: the
 // place alone; and one number on both sides of each colour, where hers divides the shine by one F0 and multiplies it by another].
-static const float PAIR_MIRRORED = -0.5f;  // in the w of the mirrors' motion, behind the front: such a pixel. No frame's stamp
-
-// rt_pt_psr.hlsli's two colours.
+// rt_pt_psr.hlsli's two colours:
 float3 PairSeenColour(uint packed) { return float3(packed & 2047u, (packed >> 11) & 2047u, packed >> 22) / float3(2047.f, 2047.f, 1023.f); }
 uint PairPackedColour(float3 colour) {
   const uint3 steps = uint3(saturate(colour) * float3(2047.f, 2047.f, 1023.f) + 0.5f);

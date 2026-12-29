@@ -579,7 +579,7 @@ int main(int argc, char** argv) {
           {"geo_normals", DXGI_FORMAT_R32_UINT}, {"water_lobe", DXGI_FORMAT_R32G32_UINT}, {"specular_f0_guide", DXGI_FORMAT_R8G8B8A8_UNORM}, {"seen_cloth", DXGI_FORMAT_R8_UNORM},
           {"guide_albedo", DXGI_FORMAT_R8G8B8A8_UNORM}, {"render_motion", DXGI_FORMAT_R16G16B16A16_FLOAT}, {"mirrored_way", DXGI_FORMAT_R32_FLOAT},
           {"pt_psr_motion", DXGI_FORMAT_R32G32B32A32_FLOAT}, {"pt_psr_normal", DXGI_FORMAT_R32G32B32A32_FLOAT}, {"pt_psr_albedo", DXGI_FORMAT_R32_UINT},
-          {"pt_psr_specular", DXGI_FORMAT_R32_UINT}, {"pt_psr_light", DXGI_FORMAT_R32_UINT}, {"mirrored_motion", DXGI_FORMAT_R32G32B32A32_FLOAT},
+          {"pt_psr_specular", DXGI_FORMAT_R32_UINT}, {"pt_psr_light", DXGI_FORMAT_R32_UINT}, {"pair_threshold_mix", DXGI_FORMAT_R8_UNORM}, {"mirrored_motion", DXGI_FORMAT_R32G32B32A32_FLOAT},
           {"seen_matte_colour", DXGI_FORMAT_R32_UINT}, {"seen_shine_colour", DXGI_FORMAT_R32_UINT}};
       if (const auto lacks = MAY_LACK.find(bind.Name); lacks != MAY_LACK.end() && !all.contains(bind.Name)) {
         if (bind.Type == D3D_SIT_UAV_RWTYPED) {
@@ -1336,7 +1336,6 @@ int main(int argc, char** argv) {
     constexpr uint32_t TORCHES = PAIR_TORCHES, PATHS = PAIR_PATHS, PATHS_SHINE = PAIR_PATHS_SHINE, GUIDES = PAIR_GUIDES, ADD = PAIR_ADD, PACK = PAIR_PACK,
                        R11G11B10 = PAIR_R11G11B10, COMPRESSED = PAIR_COMPRESSED, SQUARED_LOBE = PAIR_SQUARED_LOBE, MIRRORS = PAIR_MIRRORS;
     constexpr uint32_t STAMP = 70001u;  // of this frame's mirrors: past 16 bits, of which the front gets the low ones
-    constexpr float PAIR_MIRRORED = -0.5f;  // rt_nrd_pair_colour.hlsli's
     constexpr float FAR_AWAY = 65504.f;
     std::vector<Half4> torch_raw(WIDTH * HEIGHT), shine_raw(WIDTH * HEIGHT), paths_raw(WIDTH * HEIGHT), reflection_raw(WIDTH * HEIGHT);
     std::vector<std::array<uint8_t, 4>> f0(WIDTH * HEIGHT);
@@ -1367,7 +1366,8 @@ int main(int argc, char** argv) {
       if (index % 9 == 0) surfaces[index][1] &= 0x01FFFFFFu;  // a reflectance under 0.01
       if (index % 14 == 0) surfaces[index][1] &= 0xFF000000u;  // a black colour
     }
-    // The mirrors' planes: this frame's stamp at half the pixels, else the last one's, the front's own mark of the last frame or none. The seen
+    // The mirrors' planes: this frame's stamp at half the pixels, else the last one's, water's (below 0) or none; in every other square of 16 at nearly all, and what
+    // they show there turned little from pixel to pixel. The seen
     // surface turned toward the camera, its light from its front, now and then from behind (neither lobe sends any) or without a way.
     std::vector<std::array<float, 4>> own_motion(WIDTH * HEIGHT), seen_motion(WIDTH * HEIGHT), seen_normal(WIDTH * HEIGHT);
     std::vector<std::array<uint8_t, 4>> own_colour(WIDTH * HEIGHT);
@@ -1389,10 +1389,12 @@ int main(int argc, char** argv) {
         };
         own_motion[index] = {(next() - 0.5f) * 40.f, (next() - 0.5f) * 40.f, next() - 0.5f, 5.f};
         const std::array<float, 8> stamps = {static_cast<float>(STAMP), 0.f, static_cast<float>(STAMP), static_cast<float>(STAMP) - 1.f,
-                                             static_cast<float>(STAMP), PAIR_MIRRORED, static_cast<float>(STAMP), 0.f};
+                                             static_cast<float>(STAMP), -static_cast<float>(STAMP), static_cast<float>(STAMP), 0.f};
         seen_motion[index] = {(next() - 0.5f) * 40.f, (next() - 0.5f) * 40.f, next() - 0.5f, stamps[static_cast<size_t>(next() * 8.f)]};
+        const bool calm = (((index % WIDTH) / 16) + (y / 16)) % 2 == 0;
+        if (calm && next() < 0.95f) seen_motion[index][3] = static_cast<float>(STAMP);
         const Vec3 to_camera = (positions[index][3] > 0.f) ? Normalize(Add(camera, {-positions[index][0], -positions[index][1], -positions[index][2]})) : Vec3{0.f, 1.f, 0.f};
-        const Vec3 normal = around(to_camera, 0.7f);
+        const Vec3 normal = around(to_camera, calm ? 0.1f : 0.7f);
         seen_normal[index] = {normal.x, normal.y, normal.z, ROUGHNESS[static_cast<size_t>(next() * static_cast<float>(ROUGHNESS.size()))]};
         const Vec3 light = (index % 7 == 0) ? Scale(normal, -1.f) : around(normal, 0.95f);
         Vec3 folded = Scale(light, 1.f / (std::abs(light.x) + std::abs(light.y) + std::abs(light.z)));
@@ -1526,6 +1528,8 @@ int main(int argc, char** argv) {
       std::vector<std::array<float, 4>> motion;
       std::vector<uint32_t> matte_colour, shine_colour;
       std::array<ComPtr<ID3D12Resource>, 3> mirrors;
+      ComPtr<ID3D12Resource> threshold_texture;
+      std::vector<uint8_t> threshold;  // what NRD's depth test hears, of 255
     };
     const auto front = [&](uint32_t flags, float strength, float a, bool apart, Front* out) {
       mirrors = (flags & MIRRORS) != 0;
@@ -1541,6 +1545,8 @@ int main(int argc, char** argv) {
         };
         out->mirrors = {give("pt_psr_motion", DXGI_FORMAT_R32G32B32A32_FLOAT, seen_motion.data(), 16), give("pt_psr_albedo", DXGI_FORMAT_R32_UINT, seen_matte.data(), 4),
                         give("pt_psr_specular", DXGI_FORMAT_R32_UINT, seen_f0.data(), 4)};
+        out->threshold.assign(WIDTH * HEIGHT, 7u);
+        out->threshold_texture = give("pair_threshold_mix", DXGI_FORMAT_R8_UNORM, out->threshold.data(), 1);
         give("pt_psr_normal", DXGI_FORMAT_R32G32B32A32_FLOAT, seen_normal.data(), 16);
         give("pt_psr_light", DXGI_FORMAT_R32_UINT, seen_light.data(), 4);
         give("mirrored_way", DXGI_FORMAT_R32_FLOAT, seen_way.data(), 4);
@@ -1568,7 +1574,8 @@ int main(int argc, char** argv) {
         out->matte_colour.resize(WIDTH * HEIGHT);
         out->shine_colour.resize(WIDTH * HEIGHT);
         read = copy(out->mirrors[0].Get(), out->motion.data(), 16, false) && copy(out->mirrors[1].Get(), out->matte_colour.data(), 4, false)
-               && copy(out->mirrors[2].Get(), out->shine_colour.data(), 4, false);
+               && copy(out->mirrors[2].Get(), out->shine_colour.data(), 4, false)
+               && copy(out->threshold_texture.Get(), out->threshold.data(), 1, false);
       }
       if (read && apart) {
         std::vector<Half4> kept(WIDTH * HEIGHT);
@@ -1603,7 +1610,7 @@ int main(int argc, char** argv) {
       float a;
       bool apart;
     };
-    const std::array<Case, 23> cases = {{
+    const std::array<Case, 24> cases = {{
         {"both", TORCHES | PATHS | GUIDES | ADD | PACK, 1.f, 3.f, false},
         {"both_half", TORCHES | PATHS | GUIDES | ADD | PACK, 0.5f, 60.f, false},
         {"both_four", TORCHES | PATHS | GUIDES | ADD | PACK, 4.f, 3.f, false},
@@ -1626,6 +1633,7 @@ int main(int argc, char** argv) {
         {"squared_lobe", TORCHES | PATHS | GUIDES | ADD | PACK | SQUARED_LOBE, 1.f, 3.f, false},
         {"mirrors", TORCHES | PATHS | PATHS_SHINE | MIRRORS | GUIDES | ADD | PACK, 0.5f, 3.f, false},
         {"mirrors_alone", PATHS | PATHS_SHINE | MIRRORS | GUIDES | ADD | PACK, 1.f, 3.f, false},
+        {"mirrors_fine", PATHS | PATHS_SHINE | MIRRORS | GUIDES | ADD | PACK, 1.f, 3.e4f, false},  // units of a tenth of a millimetre: a strand as wide as a pixel
         {"mirrors_apart", TORCHES | PATHS | PATHS_SHINE | MIRRORS | GUIDES | ADD | PACK, 1.f, 60.f, true},
     }};
     // The linear roughness of the game's highlight on all but skin, at each gloss byte: its spread as the shader itself works it out
@@ -1756,7 +1764,30 @@ int main(int argc, char** argv) {
         expect(row + ".motion", [&](size_t index) {
           if (positions[index][3] <= 0.f) return made.motion[index] != seen_motion[index];
           const std::array<float, 4>& from = mirrored(index) ? seen_motion[index] : own_motion[index];
-          return made.motion[index] != std::array<float, 4>{from[0], from[1], from[2], mirrored(index) ? PAIR_MIRRORED : 0.f};
+          return made.motion[index] != std::array<float, 4>{from[0], from[1], from[2], mirrored(index) ? from[3] : 0.f};
+        });
+        // [NV: RTXPT PostProcess.hlsl:67-99 of the normals the mirrors show; NRD.hlsli NRD_GetNormalizedStrandThickness, PixelRadiusToWorld]
+        expect(row + ".threshold", [&](size_t index) {
+          if (positions[index][3] <= 0.f) return made.threshold[index] != 7u;
+          double told = 0.0;
+          if (mirrored(index)) {
+            const auto unit_at = [&](size_t at) {
+              const std::array<float, 4>& normal = seen_normal[at];
+              const double length = std::sqrt((double{normal[0]} * normal[0]) + (double{normal[1]} * normal[1]) + (double{normal[2]} * normal[2]));
+              return std::array<double, 3>{normal[0] / length, normal[1] / length, normal[2] / length};
+            };
+            const std::array<double, 3> own = unit_at(index);
+            const size_t x = index % WIDTH, y = index / WIDTH;
+            double turned = 0.0;
+            for (const size_t at : {(x > 0) ? index - 1 : index, (x + 1 < WIDTH) ? index + 1 : index, (y > 0) ? index - WIDTH : index, (y + 1 < HEIGHT) ? index + WIDTH : index}) {
+              const std::array<double, 3> other = unit_at(at);
+              turned += (seen_motion[at][3] == static_cast<float>(STAMP)) ? 1.0 - ((own[0] * other[0]) + (own[1] * other[1]) + (own[2] * other[2])) : 0.02;
+            }
+            told = std::clamp((turned - 0.00002) * 25.0, 0.0, 1.0);
+          } else if (!uncoloured(index) && std::fmod(lane_normal[index][3], GUIDE_LIT_BEHIND) == 2.f) {
+            told = std::clamp(0.5 * (2.0 * view_z[index] * tan_y / HEIGHT) / ((80e-6 * one.a / 3.0) + 1e-6), 0.0, 1.0);
+          }
+          return std::abs(made.threshold[index] - (told * 255.0)) > 0.62;  // a store into UNORM is off by .6 of a step at most (D3D11.3 functional spec 3.2.3.6)
         });
         expect(row + ".colours", [&](size_t index) {
           if (!mirrored(index)) return made.matte_colour[index] != seen_matte[index] || made.shine_colour[index] != seen_f0[index];

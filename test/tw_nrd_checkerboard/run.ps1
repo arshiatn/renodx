@@ -6,7 +6,7 @@ $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Out -eq '') { $Out = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_nrd_checkerboard' }
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $rtxdi = Join-Path $root 'build\downloads\rtxdi\extracted\RTXDI-Library-b67f61cd'
-$nrd = Join-Path $root 'build\downloads\nrd\NRD_94d2fa2'
+$nrd = Join-Path $root 'build\downloads\nrd\NRD_94d2fa2_mix'
 if (-not $NoCompile) {
   $dxc = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\dxc.exe' | Sort-Object FullName | Select-Object -Last 1
   & $dxc.FullName -nologo -T cs_6_0 -E main -HV 2021 -I "$root\build\downloads\nrd\NRD\_Build\_deps\mathlib-src" -I "$rtxdi\Include" -Fo "$Out\fields.dxil" "$PSScriptRoot\fields.cs_6_0.hlsl"

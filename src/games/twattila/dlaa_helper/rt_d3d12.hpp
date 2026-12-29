@@ -1914,11 +1914,11 @@ class RtScene12 {
          .OffsetInDescriptorsFromTableStart = HIT_MATERIALS + 26},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = HitMaterialData::VIEWS_WRITTEN, .BaseShaderRegister = 0, .RegisterSpace = 5,
          .OffsetInDescriptorsFromTableStart = HIT_MATERIALS + HitMaterialData::VIEWS_READ},
-        // What the mirrors show (rt_pt_psr.hlsli): u148 to u151, u183, u196.
+        // What the mirrors show (rt_pt_psr.hlsli): u148 to u151, u183, u196; what NRD's pair makes of it (rt_nrd_front.hlsl): u197.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = PT_PSR_DEPTH - PT_PSR_PLANES, .BaseShaderRegister = 148,
          .OffsetInDescriptorsFromTableStart = PT_PSR_PLANES},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 183, .OffsetInDescriptorsFromTableStart = PT_PSR_DEPTH},
-        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 196, .OffsetInDescriptorsFromTableStart = PT_PSR_LIGHT},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 2, .BaseShaderRegister = 196, .OffsetInDescriptorsFromTableStart = PT_PSR_LIGHT},
         // Smooth Shadow Edges' lift (rt_lift.hlsl): t89, u185.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 89, .OffsetInDescriptorsFromTableStart = TERMINATOR_LIFT},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 185, .OffsetInDescriptorsFromTableStart = TERMINATOR_LIFT_WRITTEN},
@@ -4178,6 +4178,7 @@ class RtScene12 {
         UseName{"pt_psr", PT_PSR_PLANES, [](RtScene12* scene) { return scene->pt_psr_.data(); }, static_cast<UINT>(PsrShare::COUNT)},
         UseName{"pt_psr_depth", PT_PSR_DEPTH, [](RtScene12* scene) { return std::addressof(scene->pt_psr_depth_); }},
         UseName{"pt_psr_light", PT_PSR_LIGHT, [](RtScene12* scene) { return std::addressof(scene->pt_psr_light_); }},
+        UseName{"pair_threshold_mix", PAIR_THRESHOLD_MIX, [](RtScene12* scene) { return std::addressof(scene->pair_threshold_mix_); }},
         UseName{"pt_neighbour_offsets", PT_NEIGHBOUR_PAIRS, [](RtScene12* scene) { return std::addressof(scene->pt_offsets_); }},
 #if defined(RENODX_PT_REUSE_TESTS)
         UseName{"pt_pair_slots", PT_PAIR_SLOTS, [](RtScene12* scene) { return std::addressof(scene->pt_pair_slots_); }},
@@ -13734,10 +13735,11 @@ class RtScene12 {
     GUIDE_NORMALS_WRITTEN,
     // u180: the specular albedo guide as that pass writes it (null without the guide, the F0 or its right to be written).
     SPECULAR_ALBEDO_WRITTEN,
-    // u148-u151, u183, u196: what the mirrors show (rt_pt_psr.hlsli; EnsurePt, null until then).
+    // u148-u151, u183, u196, u197: what the mirrors show (rt_pt_psr.hlsli; EnsurePt, null until then).
     PT_PSR_PLANES,
     PT_PSR_DEPTH = PT_PSR_PLANES + PsrShare::COUNT,
     PT_PSR_LIGHT,
+    PAIR_THRESHOLD_MIX,
     // u186: how many records SHaRC's update made this frame (sharc_records_; null without SHaRC).
     SHARC_RECORDS,
     // u187: the light that bounces onto the solid late surfaces (rt_late_path.hlsl; null without the addon's texture).
@@ -18205,6 +18207,7 @@ class RtScene12 {
     }
     Written(pt_psr_depth_.Get(), pt_psr_depth_ ? pt_psr_depth_->GetDesc().Format : DXGI_FORMAT_R16_FLOAT, PT_PSR_DEPTH);
     Written(pt_psr_light_.Get(), DXGI_FORMAT_R32_UINT, PT_PSR_LIGHT);
+    Written(pair_threshold_mix_.Get(), DXGI_FORMAT_R8_UNORM, PAIR_THRESHOLD_MIX);
 #if defined(RENODX_PT_REUSE_TESTS)
     const auto structured = [&](const ComPtr<ID3D12Resource>& buffer, UINT bytes, UINT descriptor) {
       const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
@@ -19954,7 +19957,7 @@ class RtScene12 {
     uint32_t flags = 0;                      // rt_nrd_pair.h PAIR_TORCHES, PAIR_PATHS, PAIR_PATHS_SHINE, PAIR_COMPRESSED
     bool resampled = false;                  // the paths are ReSTIR PT's
     float strength = 1.f;                    // the paths' (dlaa_bridge.h rt_bounce_strength)
-    bool mirrors = false;                    // with PAIR_PATHS_SHINE: pt_psr_ and pt_psr_light_ hold this frame's, `view.motion` is named (NamedMotion)
+    bool mirrors = false;                    // with PAIR_PATHS_SHINE: pt_psr_ and pt_psr_light_ hold this frame's (pair_threshold_mix_ stands beside it), `view.motion` is named (NamedMotion)
     bool parts = false;                      // the torches alone, in two parts (dlaa_bridge.h RT_DI_PARTS)
   };
   // `held`: the shared textures `list` has out of COMMON, and their states; the others go there and back here. After it `list` has NRD's
@@ -20002,10 +20005,12 @@ class RtScene12 {
     constexpr bool mirrors = false;
     constexpr std::array<ID3D12Resource*, 3> seen = {};
 #endif
+    ID3D12Resource* const threshold_mix = ((mirrors && !PairFault(L"threshold")) ? pair_threshold_mix_.Get() : nullptr);
     const auto turn_seen = [&](D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
       if (!mirrors) return;
-      std::array<D3D12_RESOURCE_BARRIER, 3> turns = {};
+      std::array<D3D12_RESOURCE_BARRIER, 4> turns = {};
       std::ranges::transform(seen, turns.begin(), [&](ID3D12Resource* plane) { return Transition(plane, before, after); });
+      turns[3] = Transition(pair_threshold_mix_.Get(), before, after);
       list->ResourceBarrier(static_cast<UINT>(turns.size()), turns.data());
     };
     if (torches) {
@@ -20082,7 +20087,7 @@ class RtScene12 {
     }
     const bool ran = !PairFault(L"camera")
                      && nrd_pair_.denoiser->Run(list, static_cast<UINT>(call.slot), call.view.view_projection, eye_, call.view.drawn_jitter, call.frame, restart,
-                                                call.size[0], call.size[1], call.view.units_per_metre, &reblur, motion, call.view.motion_depth, confidence);
+                                                call.size[0], call.size[1], call.view.units_per_metre, &reblur, motion, call.view.motion_depth, confidence, threshold_mix);
     if (confidence[0] != nullptr) {
       for (D3D12_RESOURCE_BARRIER& turn : confidence_turns) std::swap(turn.Transition.StateBefore, turn.Transition.StateAfter);
       list->ResourceBarrier(static_cast<UINT>(confidence_turns.size()), confidence_turns.data());
@@ -20805,6 +20810,7 @@ class RtScene12 {
     pt_psr_ = {};
     pt_psr_depth_.Reset();
     pt_psr_light_.Reset();
+    pair_threshold_mix_.Reset();
   }
   // ReSTIR PT's memory let go of, once the GPU is past every list that may read it (the caller waited).
   void DropPt() {
@@ -21103,9 +21109,10 @@ class RtScene12 {
     if (pt_psr_light_ && mirrors && !seen_light) {
       if (!WaitFor(own_value_)) return false;
       pt_psr_light_.Reset();
+      pair_threshold_mix_.Reset();
       WritePtViews();
     }
-    const uint64_t psr_bytes = pixels * (32 + (picture ? 8 : (passes.select ? 2 : 0)) + (seen_light ? 4 : 0));
+    const uint64_t psr_bytes = pixels * (32 + (picture ? 8 : (passes.select ? 2 : 0)) + (seen_light ? 5 : 0));
     const auto psr_lacks = [&] { return !pt_psr_[0] || (depth_kept && !pt_psr_depth_) || (seen_light && !pt_psr_light_); };
     bool psr = mirrors && bytes + psr_bytes < pt_psr_refused_bytes_ && pt_psr_scene_.Due(frame);
     bool psr_refused = false;
@@ -21123,7 +21130,7 @@ class RtScene12 {
              + (pt_previous_surface_[0] ? 0u : pixels * 12)  // three R32
              + ((maps && !pt_dup_map_) ? pixels * 10 : 0u)   // R32, R8G8, two R16
              + ((psr && !pt_psr_[0]) ? pixels * 32 : 0u) + ((psr && depth_kept && !pt_psr_depth_) ? pixels * (picture ? 8 : 2) : 0u)  // rt_pt_psr.hlsli
-             + ((psr && seen_light && !pt_psr_light_) ? pixels * 4 : 0u);
+             + ((psr && seen_light && !pt_psr_light_) ? pixels * 5 : 0u);
     };
     uint64_t room = UINT64_MAX;  // as last read
     uint64_t gi_bytes = GiBytes();
@@ -21261,7 +21268,7 @@ class RtScene12 {
              && (!maps || (texture(std::addressof(pt_sample_ids_), DXGI_FORMAT_R32_UINT) && texture(std::addressof(pt_dup_map_), PT_DUP_MAP_FORMAT)
                            && std::ranges::all_of(pt_smoothed_, [&](auto& map) { return texture(std::addressof(map), PT_SMOOTHED_FORMAT); })))
              && (!psr || (psr_planes() && (!depth_kept || texture(std::addressof(pt_psr_depth_), depth_format))
-                          && (!seen_light || texture(std::addressof(pt_psr_light_), DXGI_FORMAT_R32_UINT))))
+                          && (!seen_light || (texture(std::addressof(pair_threshold_mix_), DXGI_FORMAT_R8_UNORM) && texture(std::addressof(pt_psr_light_), DXGI_FORMAT_R32_UINT)))))
 #if defined(RENODX_PT_REUSE_TESTS)
              // A new buffer holds zeros (no D3D12_HEAP_FLAG_CREATE_NOT_ZEROED): the truth's sum starts there.
              && (test.reuse.partners == 0
@@ -33013,6 +33020,7 @@ class RtScene12 {
       constexpr std::array<const char*, PsrShare::COUNT> NAMES = {"pt_psr_motion", "pt_psr_normal", "pt_psr_albedo", "pt_psr_specular"};
       for (size_t plane = 0; plane < pt_psr_.size(); ++plane) CopyToReadback(list, NAMES[plane], pt_psr_[plane].Get(), COMMON, outputs.get());
       if (pt_psr_light_) CopyToReadback(list, "pt_psr_light", pt_psr_light_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, outputs.get());
+      if (pair_threshold_mix_) CopyToReadback(list, "pair_threshold_mix", pair_threshold_mix_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, outputs.get());
     }
     // RENODX_TW_PLAY_PT_LENGTH=1 (tests): beside each kept Light Bounce of ReSTIR PT, length_<stem>.txt: its shown reservoirs' mean
     // history length and their classes. No output of its own: its slice alone is up to 531 MB.
@@ -33965,7 +33973,8 @@ class RtScene12 {
   uint32_t pt_preserved_frame_ = 0;         // the last frame that kept them
   std::array<ComPtr<ID3D12Resource>, PsrShare::COUNT> pt_psr_;  // what the mirrors show (rt_pt_psr.hlsli), all or none; mirrors_ has their handles
   ComPtr<ID3D12Resource> pt_psr_depth_;
-  ComPtr<ID3D12Resource> pt_psr_light_;  // NRD's alone
+  ComPtr<ID3D12Resource> pt_psr_light_;        // NRD's alone
+  ComPtr<ID3D12Resource> pair_threshold_mix_;  // made with it
   PsrShare mirrors_;
   uint64_t pt_psr_refused_bytes_ = UINT64_MAX;  // as pt_refused_bytes_, for these with the module
   SceneWait pt_psr_scene_;                      // for these alone
