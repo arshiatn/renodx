@@ -525,7 +525,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   if (serve) {
     if (log_file != nullptr) fclose(log_file);
     if (kept_log != INVALID_HANDLE_VALUE) CloseHandle(kept_log);
-    _wfopen_s(&log_file, (std::filesystem::path(play_arguments[4]) / L"resident.log").c_str(), L"w");
+    // Others may read it while the resident runs (test/tw_placed_materials waits for its lines).
+    log_file = _wfsopen((std::filesystem::path(play_arguments[4]) / L"resident.log").c_str(), L"w", _SH_DENYWR);
     twattila::dlaa_helper::serve::Resident::Options options = {
         .recording = play_arguments[3],
         .control = play_arguments[4],

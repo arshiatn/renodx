@@ -305,6 +305,8 @@ class Scene {
   std::vector<Moving> moving;            // the next traces'
   std::vector<bridge_api::RtLight> torches;  // the next traces', for Path-Traced Torch Light
   std::function<void()> before_request;  // right before each trace's request
+  uint32_t values_shift = 0;             // onto the number of the table's buffers: a table made anew
+  bool sends_materials = true;           // false: this trace names none, the table keeps its buffers (the row off for one frame)
 
   void Open(const std::filesystem::path& shaders) {
     ComPtr<IDXGIFactory6> factory;
@@ -647,6 +649,11 @@ class Scene {
       lights.push_back({torch.place[0], torch.place[1], torch.place[2], torch.reach});
       light_colours.push_back({torch.colour[0], torch.colour[1], torch.colour[2], 1.f});
     }
+    bridge_api::MaterialRequest materials;
+    if (sends_materials) {
+      materials = surfaces.Request();
+      materials.values_generation += values_shift;
+    }
     const bool traced = bridge_api::TraceScene(context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS | bridge_api::RT_DETAILS | bridge_api::RT_DRAWN_PLACED | (micromaps ? bridge_api::RT_MICROMAPS : 0u)
                                                                         | (torches.empty() ? 0u : bridge_api::RT_LOCAL_LIGHTS)
                                                                         | (keeps_undrawn ? 0u : bridge_api::RT_NO_KEPT),
@@ -665,7 +672,7 @@ class Scene {
                                                                .di_flags = (torches.empty() ? 0u : bridge_api::RT_DI_LIGHTS),
                                                                .all_lights = torches,
                                                                .middle_grey = 0.18f,
-                                                               .materials = surfaces.Request()});
+                                                               .materials = materials});
     if (bridge_api::bridge.failed) End(bridge_api::bridge.status);
     surfaces.EndFrame();
     hit::pages.Present();
@@ -676,6 +683,14 @@ class Scene {
 
   // A new scene in the helper has no mesh.
   void CaptureTilesAgain() { tiles_captured_ = false; }
+  // The helper's first traces, of the scene without a placed mesh.
+  void WaitForTraces() {
+    for (uint32_t tries = 0; !Trace({}, 5); ++tries, ++frame) {
+      if (tries == 200) End("the helper traces nothing");
+      Sleep(20);
+    }
+    ++frame;
+  }
 
   // The last Trace's draws.
   [[nodiscard]] const std::vector<Expected>& Drawn() const { return expected_; }
@@ -2715,6 +2730,16 @@ constexpr uint8_t FADE_MASKS[] = {
 #pragma clang diagnostic pop
 static_assert(sizeof(FADE_MASKS) == size_t{128} * 128 * 64);
 
+constexpr size_t RIGID_FADE_WORD = 3;  // rt_material_inputs.hpp's layout RIGID: the fade in thousandths among an instance's words
+// A thing with an opacity mask, its colour map's alpha, which the pattern of a fade cuts in the mask's place; no micromap is made of it.
+void GiveMask(WriterCase* one, const SmoothMaps& maps) {
+  one->given.mask = hit::pages.Use(maps.View(MATERIAL_MAP_DIFFUSE), hit::DEFINE_KEEP_TOP) | (3u << bridge_api::RT_MASK_CHANNEL_SHIFT) | bridge_api::RT_MASK_REWRITTEN;
+  for (size_t corner = 0; corner < 3; ++corner) {
+    const auto& words = one->given.corners[corner];  // layout RIGID: its UV first
+    one->given.mask_uvs[corner] = decode_bench::Half(std::bit_cast<float>(words[0])) | (decode_bench::Half(std::bit_cast<float>(words[1])) << 16u);
+  }
+}
+
 // Bars, written before the first run: BAR of the pixels, exact where the game keeps all or none. Its share must be other than the fade itself by more
 // than twice BAR in OTHER rows of each rigid writer. Of the pixels that a share between leaves, exactly as many as under a share of 255 within BAR of
 // the game's have a smaller number in that frame's mask; rows in both halves of the 64 masks and in more than one cycle of them.
@@ -2727,7 +2752,7 @@ int FadeCell(Scene* scene, const std::filesystem::path& shaders) {
   constexpr float BEHIND = 0.1f;
   constexpr float ABOVE = 8.f;
   constexpr float OUT_OF_VIEW = 300.f;
-  constexpr size_t RIGID_FADE = 3;  // rt_material_inputs.hpp's layouts: a rigid object's fade in thousandths, a leaf card's and its burn, a far tree's
+  constexpr size_t RIGID_FADE = RIGID_FADE_WORD;  // and in the other layouts a leaf card's and its burn, a far tree's
   constexpr size_t LEAF_FADE = 1;
   constexpr size_t LEAF_BURN = 2;
   constexpr size_t TREE_FADE = 2;
@@ -2874,17 +2899,9 @@ int FadeCell(Scene* scene, const std::filesystem::path& shaders) {
   }
 
   const double want = kept_by_game(half.get());
-  // A thing with an opacity mask: the pattern cuts in the mask's place.
-  const auto give_mask = [&](WriterCase* one) {
-    one->given.mask = hit::pages.Use(maps.View(MATERIAL_MAP_DIFFUSE), hit::DEFINE_KEEP_TOP) | (3u << bridge_api::RT_MASK_CHANNEL_SHIFT) | bridge_api::RT_MASK_REWRITTEN;  // no micromap
-    for (size_t corner = 0; corner < 3; ++corner) {
-      const auto& words = one->given.corners[corner];  // layout RIGID: its UV first
-      one->given.mask_uvs[corner] = decode_bench::Half(std::bit_cast<float>(words[0])) | (decode_bench::Half(std::bit_cast<float>(words[1])) << 16u);
-    }
-  };
   {
     const auto one = rigid(*half_writer, dissolving, HALF_GONE);
-    give_mask(one.get());
+    GiveMask(one.get(), maps);
     Mesh mesh = {.key = ++key, .given = &one->given};
     compare(met(one.get(), one->Rays(), {{.mesh = &mesh, .copies = {one->copy}}}), want, "with a mask, over all of it");
   }
@@ -2893,7 +2910,7 @@ int FadeCell(Scene* scene, const std::filesystem::path& shaders) {
     constexpr uint32_t MOST_FRAMES = 2000;
     constexpr size_t OPAQUE_RAYS = 20;
     const auto one = rigid(*half_writer, dissolving, HALF_GONE);
-    give_mask(one.get());
+    GiveMask(one.get(), maps);
     one->given.mask &= ~bridge_api::RT_MASK_REWRITTEN;
     Copy undissolved = one->copy;
     undissolved.words[RIGID_FADE / 4][RIGID_FADE % 4] = std::bit_cast<uint32_t>(1000.5f);
@@ -2922,7 +2939,7 @@ int FadeCell(Scene* scene, const std::filesystem::path& shaders) {
     constexpr uint32_t WRONG = 5;
     constexpr uint32_t EACH_WAY = 20;
     const auto one = rigid(*half_writer, plain, 0.6f);
-    give_mask(one.get());
+    GiveMask(one.get(), maps);
     std::vector<decode_bench::Truth> pixels;
     std::vector<uint8_t> left_out;
     one->DrawGame(scene, &bench, maps, &pixels, &left_out);
@@ -3656,9 +3673,16 @@ int AheadCell(Scene* scene) {
   return failed == 0 ? 0 : 1;
 }
 
+#include "./takes.hpp"
+
 }  // namespace
 
 int main(int argc, char** arguments) {
+  if (argc > 2 && std::string_view(arguments[2]).starts_with("take_")) {
+    const int code = TakeMain(std::span(arguments, argc));
+    std::fflush(stdout);
+    std::_Exit(code);
+  }
   const std::string_view cell = (argc > 2 ? arguments[2] : "");
   const std::string_view fault = (argc > 3 ? arguments[3] : "");
   constexpr std::array<std::string_view, 31> CELLS = {"decoded", "decoded_dxr11", "second", "clean_mask", "counted", "ground", "shroud", "rock", "curved", "fade", "added", "moving", "moving_whole", "draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth", "refused_room", "refused_room_growth", "refused_steps", "told", "told_failed", "row_off", "again", "again_late", "ahead"};
@@ -3709,11 +3733,7 @@ int main(int argc, char** arguments) {
   scene.Open(arguments[1]);
 
   // The scene without a placed mesh first: its tiles and its soldier have no surface either.
-  for (uint32_t tries = 0; !scene.Trace({}, 5); ++tries, ++scene.frame) {
-    if (tries == 200) End("the helper traces nothing");
-    Sleep(20);
-  }
-  ++scene.frame;
+  scene.WaitForTraces();
   if (cell == "added" || cell == "ahead") {
     const int code = (cell == "added" ? AddedCell(&scene) : AheadCell(&scene));
     bridge_api::Shutdown();
