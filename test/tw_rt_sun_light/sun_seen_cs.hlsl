@@ -16,6 +16,7 @@
 #include "../../src/games/twattila/dlaa_helper/rt_scene.hlsli"
 #include "../../src/games/twattila/dlaa_helper/rt_camera.hlsli"
 #include "../../src/games/twattila/dlaa_helper/rt_sun.hlsli"
+#include "../../src/games/twattila/dlaa_helper/rt_seen_cloth.hlsli"
 #include "../../src/games/twattila/dlaa_helper/rt_sun_light.hlsli"
 #include "../../src/games/twattila/material_id.hlsli"
 
