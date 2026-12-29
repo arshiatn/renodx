@@ -36,13 +36,13 @@ cbuffer rt_positions : register(b0)
 // [OURS OP-273: she needs no such question, each of her draws writes the target; here a draw without a pixel shader, or one the
 // list does not hold, leaves the older surface's.] The word holds the draw's depth: of what stands to the bit before the depth's 24 bits
 // round it (dxbc.hpp STANDING_WORD), of what moves as its own clip place has it.
-float DrawnViewDepth(uint2 pixel, float z)
+float DrawnViewDepth(uint2 pixel, float z, out bool plant)
 {
   static const float DEPTH_STEP = 1.f / 16777216.f;
   const float2 own = drawn[pixel];
   const bool stands = own.x <= -2.f;
   const float own_z = stands ? asfloat(asuint(own.x) & 0x3FFFFFFFu) : abs(own.x);
-  // Below 0: a plant's (dxbc.hpp `plant`).
+  plant = own.y < 0.f;  // dxbc.hpp `plant`
   return abs(own_z - z) <= (stands ? 1.5f : 6.f) * DEPTH_STEP ? abs(own.y) : 0.f;
 }
 #endif
@@ -71,9 +71,17 @@ void main(uint3 id : SV_DispatchThreadID)
   const float4 clip = float4(ndc, z - 1.f, 1.f);
   const float4 along = float4(dot(inverse_view_projection[0], clip), dot(inverse_view_projection[1], clip),
                               dot(inverse_view_projection[2], clip), dot(inverse_view_projection[3], clip));
-  const float view_depth = DrawnViewDepth(id.xy, z);
+  bool plant;
+  const float view_depth = DrawnViewDepth(id.xy, z, plant);
   float3 position = along.xyz * (view_depth > 0.f ? view_depth : 1.f / along.w);  // the pixel's ray x its view depth [NV: RTXDI FullSample GBufferHelpers.hlsli:101-113]
   uint face = (view_depth > 0.f) ? drawn_face[id.xy] : 0u;
+  // A plant's beside its normal: the lowest bit of the upper half [NV: NRD.hlsli:689-702 keeps a material id beside the normal]. A level leaf's
+  // half (0xFFFE) would become a mark with it: 0xFFFD. A solid's neighbour of (0, 0, -1) would become 0, "no normal", without it: 2.
+  if (face != 0u && face < 0xFFFF0000u) {
+    const uint lower = face & 0xFFFFu;
+    const uint upper = face >> 16;
+    face = lower | ((plant ? (min(upper, 0xFFFDu) | 1u) : max(upper & ~1u, (lower == 0u) ? 2u : 0u)) << 16);
+  }
   if (size.z != 0u && position.y < -camera.y && camera.y > 0.f)  // the campaign's sea at -E.y, level
   {
     static const uint FACE_UP = 0xFFFE7FFFu;

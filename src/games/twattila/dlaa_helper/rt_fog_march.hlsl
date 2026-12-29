@@ -376,7 +376,10 @@ void main(uint3 id : SV_DispatchThreadID) {
           if (toward_sun.y > -0.05f) {
             const float3 origin = at + toward_sun.xyz * (MARCH_SKIP * units_per_metre);
             const float range = (MARCH_SUN_RANGE - MARCH_SKIP) * units_per_metre;
-            if (OCCLUDED_KIND_A(origin, toward_sun.xyz, range, NO_GRASS_SMOKE)) {
+            sun_cards_only = true;  // the sun's own cards of the flat soldiers are asked below
+            const bool sun_hidden = OCCLUDED_KIND_A(origin, toward_sun.xyz, range, NO_GRASS_SMOKE);
+            sun_cards_only = false;
+            if (sun_hidden) {
               seen = 0.f;
             } else if ((flags & FOG_SMOKE_RAYS) == FOG_SMOKE_RAYS) {
               seen = SmokeTransmittance(origin, toward_sun.xyz, range, 1.f, Random(uint4(pixel, frame, DIM_FOG_LIGHT + index * 16u + 8u)));

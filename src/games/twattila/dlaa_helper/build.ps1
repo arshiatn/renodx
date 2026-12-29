@@ -317,7 +317,7 @@ if ($env:RENODX_TW_REFERENCE_BUILD) {
   }
 }
 # RENODX_TW_RECORDER_BUILD set: the bridge recorder and its player too (rt_d3d12.hpp RENODX_RECORDER, tests only; a released helper has none).
-Remove-Item "$out\rt_recorder_build.h", "$out\rt_burn.h", "$out\rt_moments.h", "$out\rt_drop.h", "$out\rt_compact_drop.h", "$out\rt_compact_bodies.h", "$out\rt_place_bodies.h", "$out\rt_body_links.h", "$out\rt_material_draws_check.h", "$out\rt_hit_read.h", "$out\rt_hit_read_omm.h", "$out\rt_hit_decoded.h", "$out\rt_hit_decoded_omm.h" -ErrorAction SilentlyContinue
+Remove-Item "$out\rt_recorder_build.h", "$out\rt_burn.h", "$out\rt_moments.h", "$out\rt_drop.h", "$out\rt_face_fill.h", "$out\rt_compact_drop.h", "$out\rt_compact_bodies.h", "$out\rt_place_bodies.h", "$out\rt_body_links.h", "$out\rt_material_draws_check.h", "$out\rt_hit_read.h", "$out\rt_hit_read_omm.h", "$out\rt_hit_decoded.h", "$out\rt_hit_decoded_omm.h", "$out\rt_lift.h", "$out\rt_lift_omm.h" -ErrorAction SilentlyContinue
 $recorder_include = @()
 if ($env:RENODX_TW_RECORDER_BUILD) {
   Set-Content -Path "$out\rt_recorder_build.h" -Value '#pragma once' -Encoding ascii
@@ -326,9 +326,14 @@ if ($env:RENODX_TW_RECORDER_BUILD) {
   Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_moments.h" -Vn RT_MOMENTS "$PSScriptRoot\rt_moments.hlsl"
   # The drop tool (RENODX_TW_REF_DROP): its pass, and the compact draws' with its distance.
   Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_drop.h" -Vn RT_DROP "$PSScriptRoot\rt_drop.cs_6_5.hlsl"
+  # The drawn triangles' normals out of the scene, for a recording without them (RENODX_TW_TEST_FACE_FROM_SCENE).
+  Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_face_fill.h" -Vn RT_FACE_FILL "$PSScriptRoot\rt_face_fill.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_hit_read.h" -Vn RT_HIT_READ "$PSScriptRoot\rt_hit_read.hlsl"
   Dxc -nologo -T cs_6_9 -E main -O3 -D OPACITY_MICROMAPS -Fh "$out\rt_hit_read_omm.h" -Vn RT_HIT_READ_OMM "$PSScriptRoot\rt_hit_read.hlsl"
   Dxc -nologo -T cs_6_6 -E main -O3 @regir -D RT_HIT_MATERIALS -Fh "$out\rt_hit_decoded.h" -Vn RT_HIT_DECODED "$PSScriptRoot\rt_hit_decoded.hlsl"
+  # Smooth Shadow Edges' lift: its pixels' triangles by a ray of the test's.
+  Dxc -nologo -T cs_6_5 -E main -O3 -D TEST_LIFT_BY_RAY -Fh "$out\rt_lift.h" -Vn RT_LIFT "$PSScriptRoot\rt_lift.hlsl"
+  Dxc -nologo -T cs_6_9 -E main -O3 -D TEST_LIFT_BY_RAY -D OPACITY_MICROMAPS -Fh "$out\rt_lift_omm.h" -Vn RT_LIFT_OMM "$PSScriptRoot\rt_lift.hlsl"
   Dxc -nologo -T cs_6_9 -E main -O3 @regir -D RT_HIT_MATERIALS -D OPACITY_MICROMAPS -Fh "$out\rt_hit_decoded_omm.h" -Vn RT_HIT_DECODED_OMM "$PSScriptRoot\rt_hit_decoded.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 -D SCENE_DROP -D COUNT_CUTS -Fh "$out\rt_compact_drop.h" -Vn RT_COMPACT_DROP "$PSScriptRoot\rt_compact.cs_6_5.hlsl"
   # The scene passes that also say which body of last frame is which of this one's (rt_body_map.h), and that table's own.
@@ -573,6 +578,7 @@ Dxc -nologo -T cs_6_5 -E main -O3 -D RT_HIT_MATERIALS -Fh "$out\rt_place_materia
 Dxc -nologo -T cs_6_5 -E main -O3 -D RT_HIT_MATERIALS -Fh "$out\rt_scene_data_materials.h" -Vn RT_SCENE_DATA_MATERIALS "$PSScriptRoot\rt_scene_data.cs_6_5.hlsl"
 # A plain .hlsl: the add-on's CMake glob builds every *.cs_6_5.hlsl here.
 Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_tlas_instances.h" -Vn RT_TLAS_INSTANCES "$PSScriptRoot\rt_tlas_instances.hlsl"
+Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_cards.h" -Vn RT_CARDS "$PSScriptRoot\rt_cards.hlsl"
 foreach ($shader in @(@('rt_cache_fill', 'RT_CACHE_FILL'), @('rt_cache_resolve', 'RT_CACHE_RESOLVE'), @('rt_reflect_filter', 'RT_REFLECT_FILTER'))) {
   $compile = if ($shader[0] -eq 'rt_cache_fill') { 'DxcHits' } else { 'Dxc' }
   & $compile -nologo -T cs_6_5 -E main -O3 @regir -Fh "$out\$($shader[0]).h" -Vn $shader[1] "$PSScriptRoot\$($shader[0]).cs_6_5.hlsl"

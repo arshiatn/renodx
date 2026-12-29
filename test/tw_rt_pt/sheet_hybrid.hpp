@@ -124,10 +124,10 @@ class SheetHybridTest : private SheetTest {
   inline static const Fault WEIGHT_WITHOUT_SHARE = {"FAULT_HYBRID_SHEET_WEIGHT_WITHOUT_SHARE", {{"rt_path.hlsli", "SideCosine(normal, ray_direction, SeenSheetShare(shown_pixel));", "abs(dot(normal, ray_direction));"}}};
   // The paths' own half of it: every ray in front, none of its light left out.
   inline static const Fault SHARE_LEFT_OUT = {"FAULT_HYBRID_SHEET_NEVER_THROUGH", {{"rt_path.hlsli", "sheet_share > 0.f && Random(uint4(id, frame, DIM_SEEN_SHEET + path)) < sheet_share;", "false;"}}};
-  inline static const Fault PATH_STARTS_IN_FRONT = {"FAULT_HYBRID_SHEET_PATH_STARTS_IN_FRONT", {{"rt_path.hlsli", "through ? StartBehind(position, normal, view_projection[1], view_projection[3]) : origin;", "origin;"}}};
+  inline static const Fault PATH_STARTS_IN_FRONT = {"FAULT_HYBRID_SHEET_PATH_STARTS_IN_FRONT", {{"rt_path.hlsli", "through ? StartBehind(position, face, normal, view_projection[1], view_projection[3]) : origin;", "origin;"}}};
   inline static const Fault RAY_STARTS_IN_FRONT = {"FAULT_HYBRID_SHEET_RAY_STARTS_IN_FRONT", {{"rt_gi_bridge.hlsli", "? surface.behind : surface.position;", "? surface.position : surface.position;"}}};
-  inline static const Fault START_TURNED_ROUND = {"FAULT_HYBRID_SHEET_START_TURNED_ROUND", {{"rt_path.hlsli", "through ? StartBehind(position, normal, view_projection[1], view_projection[3]) : origin;", "through ? 2.f * position.xyz - origin : origin;"}}};
-  inline static const Fault SMOKE_ASKED_IN_FRONT = {"FAULT_HYBRID_SHEET_SMOKE_ASKED_IN_FRONT", {{"rt_path.hlsli", "start = StartBehind(positions[shown_pixel], surface_normal[id].xyz, view_projection[1], view_projection[3]);", ";"}}};
+  inline static const Fault START_TURNED_ROUND = {"FAULT_HYBRID_SHEET_START_TURNED_ROUND", {{"rt_path.hlsli", "through ? StartBehind(position, face, normal, view_projection[1], view_projection[3]) : origin;", "through ? 2.f * position.xyz - origin : origin;"}}};
+  inline static const Fault SMOKE_ASKED_IN_FRONT = {"FAULT_HYBRID_SHEET_SMOKE_ASKED_IN_FRONT", {{"rt_path.hlsli", "smoke_start = StartBehind(positions[shown_pixel], DrawnFaceAt(int2(shown_pixel), positions[shown_pixel]), surface_normal[id].xyz, view_projection[1], view_projection[3]);", ";"}}};
   inline static const Fault LAST_SHARE_OF_TODAY = {"FAULT_HYBRID_SHEET_LAST_SHARE_OF_TODAY", {{"rt_gi_bridge.hlsli", "previous), uint2(texel), start, previous);", "previous), uint2(texel), surface_origins[REUSE_SET][texel], previous);"}}};
   inline static const Fault PATH_SKY_OF_THE_FRONT = {"FAULT_HYBRID_SHEET_PATH_SKY_OF_THE_FRONT", {{"rt_path.hlsli", "    const float3 sky_calibration = SkyCalibration(leaving_normal);", "    const float3 sky_calibration = SkyCalibration(normal);"}}};
   inline static const Fault SKY_OF_THE_FRONT = {"FAULT_HYBRID_SHEET_SKY_OF_THE_FRONT", {{"rt_gi_bridge.hlsli", "surface.normal = -surface.normal;  // the sky on the side it falls on", ";"}}};
@@ -206,10 +206,10 @@ class SheetHybridTest : private SheetTest {
       picture->changes.push_back({PATHS, known, std::format("    if (vertex == 0u) first_normal = normal;\n    radiance += throughput * {:.2f}f;\n    break;\n", at.ground) + known});
     }
     if (at.far_front) {
-      picture->changes.push_back({PATHS, "view_projection[1], view_projection[3]), start_place);\n  return position;", "view_projection[1], view_projection[3]), start_place);\n  origin += normal * 2.f;\n  return position;"});
+      picture->changes.push_back({PATHS, "BounceOrigin(start_place, normal, planar, view_projection[1], view_projection[3]), start_place);\n", "BounceOrigin(start_place, normal, planar, view_projection[1], view_projection[3]), start_place);\n    origin += normal * 2.f;\n"});
     }
     if (at.smoke_before) {
-      picture->changes.push_back({PATHS, "smoke = SmokeOnWay(start, direction, way, smoke_light);", "smoke = (dot(start - positions[shown_pixel].xyz, surface_normal[id].xyz) > 1.f && dot(surface_normal[id].xyz, direction) < 0.f) ? 0.5f : 1.f;"});
+      picture->changes.push_back({PATHS, "smoke = SmokeOnWay(smoke_start, direction, way, smoke_light);", "smoke = (dot(smoke_start - positions[shown_pixel].xyz, surface_normal[id].xyz) > 1.f && dot(surface_normal[id].xyz, direction) < 0.f) ? 0.5f : 1.f;"});
     }
     return true;
   }

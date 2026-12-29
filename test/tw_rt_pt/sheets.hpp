@@ -12,14 +12,15 @@
 //   whose paths the reuse mixes with the cloth's, as it is. In the room with smoke on every way behind the card, by paths that all join after
 //   their first hit: the last pass has to walk the way behind it for its length (rt_pt_final.hlsl SmokeOnShownWay). And level between a sky of
 //   1 and a ground that shines, from both sides: with the paths' sky the share of each; with the game's own ambient, whose sky lights the
-//   side seen, that light and the bounce are what they are on the solid half.
+//   side seen, that light and the bounce are what they are on the solid half. From below and from above by the card's drawn triangles too
+//   (rt_scene.hlsli DrawnFace): what comes from under a solid's gives it nothing, the light behind a sheet comes from there.
 // C-2 the light with the reuse is the light without it; also where the card has slid by half its cloth's width since the last frame, with the
 //   game's motion of it and without: there last frame's pixel was the solid half's, whose paths never went through.
 // C-3 the draws: the mean of cosine^2 / density in front and behind, each 2 pi / 3.
 // C-4 the share this frame and read back as the last one's: THIN_TRANSMITTANCE on cloth, 0 elsewhere; also while the direct light's memory brings
 //   the sky, from both sides (tw_rt_di 41); none while the game's own ambient does, but for last frame's surface, whose own bit alone counts.
 // C-5 without a sheet in the picture every stored number is that of the kernels without the share (and of another tree's, where one is given).
-// C-6 the exact picture (REF_SHEET_SEEN) against the same light, over the ground too; without its switch every sum is as it was. Its sun and
+// C-6 the exact picture (REF_SHEET_SEEN) against the same light, over the ground and by the drawn triangles too; without its switch every sum is as it was. Its sun and
 //   its lamps, each on the side seen and behind the card, at every pixel: that side's share of the light that the picture without the switch has
 //   with the light on the side seen; with the game's own ambient too, whose sky is no part of that light.
 // C-7 which of the 256 stencil bytes are a sheet's.
@@ -49,6 +50,7 @@
 #include <utility>
 #include <vector>
 
+#include "../tw_drawn_normal.hpp"
 #include "./check.hpp"
 #include "./gpu.hpp"
 #include "./picture.hpp"
@@ -85,6 +87,14 @@ class SheetTest : protected ShineTest {
       IsTheExactPictures({.view = view}, EXACT_STARTS_IN_FRONT);
       KeepsTheExactSums(view);
       for (const Fault& fault : {Fault{}, EXACT_NOT_WHOLE_AGAIN}) SharesTheExactLight(view, fault);
+    }
+    for (const View view : {View::BELOW, View::ABOVE}) {
+      const Setup drawn = {.view = view, .drawn = true};
+      Setup faulty = drawn;
+      faulty.fault = RULE_OF_THE_FRONT;
+      SendsTheRightLight(faulty, cloth);
+      SendsTheRightLight(drawn);
+      IsTheExactPictures(drawn, EXACT_RULE_OF_THE_FRONT);
     }
     for (const Fault& fault : {Fault{}, EXACT_SHARES_THE_FURNACE}) LeavesTheFurnace(fault);
     for (const Fault& fault : {Fault{}, MEMORYS_SKY_OF_THE_FRONT}) SharesTheMemorysSky(fault);
@@ -191,9 +201,9 @@ class SheetTest : protected ShineTest {
   inline static const Fault COIN_TURNED = {"FAULT_SHEET_COIN_TURNED", {{BRIDGE, "pick < matte_odds * surface.transmittance;", "pick < matte_odds * (1.f - surface.transmittance);"}}};
   inline static const Fault FRONT_WHOLE = {"FAULT_SHEET_FRONT_WHOLE", {{BRIDGE, "(1.f - surface.transmittance) * cosine", "cosine"}}};
   inline static const Fault NEVER_THROUGH = {"FAULT_SHEET_NEVER_THROUGH", {{BRIDGE, "const bool through = pick < matte_odds * surface.transmittance;", "const bool through = false;"}}};
-  inline static const Fault SKY_OF_THE_FRONT = {"FAULT_SHEET_SKY_OF_THE_FRONT", {{BRIDGE, "ray.TMax, SkyCalibration(leaving_normal), leaving_normal", "ray.TMax, SkyCalibration(from.normal), leaving_normal"}}};
+  inline static const Fault SKY_OF_THE_FRONT = {"FAULT_SHEET_SKY_OF_THE_FRONT", {{BRIDGE, "ray.TMax, ray.TMin, SkyCalibration(leaving_normal), leaving_normal", "ray.TMax, ray.TMin, SkyCalibration(from.normal), leaving_normal"}}};
   inline static const Fault SHINYS_SKY_OF_THE_FRONT = {"FAULT_SHINY_SHEET_SKY_OF_THE_FRONT", {{BRIDGE, "KeptShade(), 0.f) * SkyCalibration((dot(direction, surface.normal) < 0.f) ? -surface.normal : surface.normal) : 0.f;", "KeptShade(), 0.f) * SkyCalibration(surface.normal) : 0.f;"}}};
-  inline static const Fault KEPT_SKY_OF_THE_FRONT = {"FAULT_SHEET_KEPT_SKY_OF_THE_FRONT", {{BRIDGE, "FirstRange(), SkyCalibration(leaving_normal), leaving_normal", "FirstRange(), SkyCalibration(from.normal), leaving_normal"}}};
+  inline static const Fault KEPT_SKY_OF_THE_FRONT = {"FAULT_SHEET_KEPT_SKY_OF_THE_FRONT", {{BRIDGE, "FirstRange(), ray.TMin, SkyCalibration(leaving_normal), leaving_normal", "FirstRange(), ray.TMin, SkyCalibration(from.normal), leaving_normal"}}};
   inline static const Fault MEMORYS_SKY_OF_THE_FRONT = {"FAULT_SHEET_MEMORYS_SKY_OF_THE_FRONT", {{"rt_pt_final.hlsl", "MaterialMatteBehind(lobes.split, saturate(lobes.view.z)), surface.transmittance);", "MaterialMatteBehind(lobes.split, saturate(lobes.view.z)), 0.f);"}}};
   inline static const Fault NOT_KEPT = {"FAULT_SHEET_NOT_KEPT", {{"rt_pt_final.hlsl", "| ((surface.transmittance > 0.f) ? PT_SHEET : 0u)", ""}}};
   inline static const Fault WITH_THE_MEMORY = {"FAULT_SHEET_WITHOUT_THE_MEMORYS_SKY", {{BRIDGE, "(previous || PT_AMBIENT_SKY)", "(previous || PT_FIRST_SKY)"}}};
@@ -210,14 +220,17 @@ class SheetTest : protected ShineTest {
   // The exact picture's sun and lamps.
   inline static const Fault EXACT_FRONT_WHOLE = {"FAULT_REF_SHEET_SUN_FRONT_WHOLE", {{"rt_scene.hlsli", "(1.f - through) * max(cosine, 0.f)", "max(cosine, 0.f)"}}};
   inline static const Fault EXACT_SHARES_TURNED = {"FAULT_REF_SHEET_SUN_SHARES_TURNED", {{"rt_scene.hlsli", "return (through > 0.f && cosine < 0.f) ? -through * cosine : (1.f - through) * max(cosine, 0.f);", "return (through > 0.f) ? abs(cosine) * ((cosine < 0.f) ? 1.f - through : through) : max(cosine, 0.f);"}}};
-  inline static const Fault EXACT_SUN_NOT_BEHIND = {"FAULT_REF_SHEET_SUN_NOT_BEHIND", {{"rt_reference.hlsli", "(ref_seen_share > 0.f && dot(normal, toward_sun) < 0.f) ? -normal : normal;", "normal;"}}};
+  inline static const Fault EXACT_SUN_NOT_BEHIND = {"FAULT_REF_SHEET_SUN_NOT_BEHIND", {{"rt_reference.hlsli", "(ref_seen_share > 0.f && dot(sun_normal, toward_sun) < 0.f) ? -sun_normal : sun_normal;", "sun_normal;"}}};
   inline static const Fault EXACT_LAMPS_FRONT_WHOLE = {"FAULT_REF_SHEET_LAMPS_FRONT_WHOLE", {{"rt_reference.hlsli", "(1.f - ref_seen_share) * before", "before"}}};
   inline static const Fault EXACT_LAMPS_SHARES_TURNED = {"FAULT_REF_SHEET_LAMPS_SHARES_TURNED", {{"rt_reference.hlsli", "(1.f - ref_seen_share) * before + ref_seen_share * RefLights", "ref_seen_share * before + (1.f - ref_seen_share) * RefLights"}}};
   inline static const Fault EXACT_LAMPS_NOT_BEHIND = {"FAULT_REF_SHEET_LAMPS_NOT_BEHIND", {{"rt_reference.hlsli", "if (ref_seen_share <= 0.f) return before;", "return before;"}}};
   inline static const Fault EXACT_RAYS_FROM_THE_FRONT = {"FAULT_REF_SHEET_RAYS_FROM_THE_FRONT", {{"rt_reference.hlsli", "  return dot(face, direction) < 0.f;", "  return false;"}}};
   // Before: no share of the sun and the lamps beside the game's own ambient either.
   inline static const Fault EXACT_DIRECT_WITH_THE_SKY = {"FAULT_REF_SHEET_DIRECT_WITH_THE_SKY", {{"rt_reference.hlsli", "(ref_word & REF_SHEET_SEEN) != 0u && sheet", "(ref_word & REF_SHEET_SEEN) != 0u && (path_flags & PATH_AMBIENT) != 0u && sheet"}}};
-  inline static const Fault SMOKE_FROM_THE_FRONT = {"FAULT_SHEET_SMOKE_FROM_THE_FRONT", {{"rt_pt_final.hlsl", "ray.Origin = (dot(direction, PtSideNormal(surface)) < 0.f) ? surface.behind : surface.origin;", "ray.Origin = start;"}}};
+  inline static const Fault SMOKE_FROM_THE_FRONT = {"FAULT_SHEET_SMOKE_FROM_THE_FRONT", {{"rt_pt_final.hlsl", "RayStart((dot(direction, PtSideNormal(surface)) < 0.f) ? surface.behind : surface.origin, surface.face, direction)", "start"}}};
+  // A solid's rule on a sheet: nothing from under its drawn triangle.
+  inline static const Fault RULE_OF_THE_FRONT = {"FAULT_SHEET_RULE_OF_THE_FRONT", {{BRIDGE, "dot(direction, surface.normal) * dot(direction, surface.face_normal) > 0.f", "dot(direction, surface.face_normal) > 0.f"}}};
+  inline static const Fault EXACT_RULE_OF_THE_FRONT = {"FAULT_REF_SHEET_RULE_OF_THE_FRONT", {{"rt_reference.cs_6_5.hlsl", "if (through) side.normal = -side.normal;", ""}}};
   inline static const Fault LAST_SHARE_OF_TODAY = {"FAULT_SHEET_LAST_SHARE_OF_TODAY", {{BRIDGE, "sheet = (words.x & PT_SHEET) != 0u;", "sheet = SeenSheet(at);"}}};
 
   struct Setup {
@@ -229,11 +242,13 @@ class SheetTest : protected ShineTest {
     bool reuse = true;
     uint32_t sheets = 1;  // PICTURE_SHEETS
     double ground = 0.;   // the level card over open ground that sends this much light, the sky 1 everywhere; 0: no ground
+    bool drawn = false;     // the draw gave the level card's triangles
     bool paths_sky = true;  // PT_SKY_FIRST and PATH_AMBIENT; else the game's own ambient is the first surface's sky (over the ground)
     Fault fault = {};
   };
 
   static std::string OverGround(const Setup& at) {
+    if (at.drawn) return ", by its drawn triangles";
     return (at.ground > 0.) ? std::format(", between the sky and a ground of {:.1f}, {}", at.ground, at.paths_sky ? "with the paths' sky" : "with the game's own ambient") : "";
   }
   static PictureCamera CameraOf(View view, uint32_t frame) {
@@ -277,6 +292,7 @@ class SheetTest : protected ShineTest {
     picture->half_thin = (at.view == View::STANDING) ? HalfThin::STANDING : HalfThin::LEVEL;
     picture->ground_below = at.ground > 0.;
     if (!Fill(picture, CaseOf(at))) return false;
+    if (at.drawn && !picture->SetDrawnNormals(std::vector<uint32_t>(PICTURE_PIXELS, tw_test::DrawnNormal({0., (at.view == View::BELOW) ? -1. : 1., 0.}, false)))) return false;
     picture->more_defines = {"PICTURE_FLAT", std::format("PICTURE_SHEETS={}", at.sheets)};
     picture->paths_sky = at.paths_sky;
     if (at.ground > 0.) {
@@ -600,6 +616,7 @@ class SheetTest : protected ShineTest {
   static constexpr uint32_t REF_TORCHES = 12;
   static constexpr uint32_t REF_NO_END = 1u << 19;
   static constexpr uint32_t REF_UNIFIED_HITS = 1u << 21;
+  static constexpr uint32_t REF_DRAWN_NORMAL = 1u << 20;
   static constexpr uint32_t REF_SHEET_SEEN = 1u << 22;
   // The exact picture's sums over 256 paths a pixel, `word` its settings.
   bool Exact(Picture* picture, View view, uint32_t word, std::vector<Row4>* sums) const {
@@ -622,7 +639,7 @@ class SheetTest : protected ShineTest {
       const std::string title = std::format("{}C-6 the exact picture, {}{}", fault.name.empty() ? "" : fault.name + ": ", NameOf(at.view), OverGround(at));
       Picture picture(gpu_, repository_, include_);
       std::vector<Row4> sums;
-      if (!Hang(&picture, at) || !Exact(&picture, at.view, REF_SHEET_SEEN | ((at.ground > 0.) ? REF_NO_END : 0u), &sums)) return Check(false, title + ": the pass");
+      if (!Hang(&picture, at) || !Exact(&picture, at.view, REF_SHEET_SEEN | (at.drawn ? REF_DRAWN_NORMAL : 0u) | ((at.ground > 0.) ? REF_NO_END : 0u), &sums)) return Check(false, title + ": the pass");
       const std::vector<size_t> tile_of = TilesOf(picture.Positions());
       for (const bool cloth : {true, false}) {
         std::vector<double> light;

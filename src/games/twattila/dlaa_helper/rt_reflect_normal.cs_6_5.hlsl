@@ -32,7 +32,7 @@ void main(uint2 id : SV_DispatchThreadID) {
   const Neighbours neighbours = LoadNeighbours(int2(id));
   const float3 surface_normal = SurfaceNormalOf(int2(id), position, neighbours);
   const float3 view = normalize(Camera() - position.xyz);
-  const float3 normal = LobeNormal(normalize(guide.xyz), PlaneTrusted(position, surface_normal, neighbours, true) ? surface_normal : 0.f, view);
+  const float3 normal = LobeNormal(normalize(guide.xyz), PlaneKnown(int2(id), position, surface_normal, neighbours, true) ? surface_normal : 0.f, view);
   guide_normals_written[id] = float4(normal, guide.a);
   // Ray Reconstruction's specular albedo by the same normal [NV: dxvk-remix gbuffer_guides_output.slangh:143-144, :170-173], where it
   // is another than the guide's; water's own stays.

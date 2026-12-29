@@ -10,6 +10,7 @@
 // contains source code provided by NVIDIA Corporation.
 // Build (build.ps1, RTXDI builds): dxc -T cs_6_5 -D PATH_DI -D PATH_REGIR -I <RTXDI>\Include -Fh rt_di_spatial.h
 // -Vn RT_DI_SPATIAL; with -T cs_6_9 -D OPACITY_MICROMAPS -Vn RT_DI_SPATIAL_OMM.
+#define TW_POINT_LIGHT_PARTS
 #include "./rt_scene.hlsli"
 #include "./rt_camera.hlsli"
 #include "./rt_light_tiles.hlsli"

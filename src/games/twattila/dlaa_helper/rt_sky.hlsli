@@ -107,10 +107,10 @@ float3 SkyCalibration(float3 normal) {
 // one; CONTROL_SURFACE_CUT_OUTS_CULLED's TRACE_SURFACE culls them, and its sky test for the pixel itself stays with it
 // (asked of every ray that escapes, the bounce and the reflections cost 7 to 8% more, 4K harness).
 // MUTANT_BRIDGE_PATHRADIANCE_SKY_OPEN: inverted.
-bool FirstSkyOpen(float3 origin, float3 direction, float range) {
-  const bool open = (path_flags & PATH_AMBIENT) != 0u && !Occluded(origin, direction, min(range, GRASS_AMBIENT_RANGE), GRASS_STILL)
+bool FirstSkyOpen(float3 origin, float3 direction, float range, float t_min = 0.f) {
+  const bool open = (path_flags & PATH_AMBIENT) != 0u && !Occluded(origin, direction, min(range, GRASS_AMBIENT_RANGE), GRASS_STILL, t_min)
 #if defined(OPACITY_MICROMAPS) && defined(CONTROL_SURFACE_CUT_OUTS_CULLED)
-                    && !Occluded(origin, direction, range, CUT_OUTS)
+                    && !Occluded(origin, direction, range, CUT_OUTS, t_min)
 #endif
       ;
 #if defined(MUTANT_BRIDGE_PATHRADIANCE_SKY_OPEN) && defined(UNIFIED_PT)

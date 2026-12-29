@@ -226,7 +226,7 @@ class SkyPickTest {
       builds.push_back({"a kept sky weighed as if the other kinds had not been asked", {{BRIDGE, "  joined.M = 1.f;", "  joined.M = 1.f; if (sky_kept) joined.weightSum = sky_pick.weightSum;"}}});
     } else if (bright && bounces == 1) {
       builds.push_back({"the pick's share 1", {{BRIDGE, "  return light_sample.share;", "  return 1.f;"}}});
-      builds.push_back({"the pick's ray 1 m long", {{BRIDGE, "if (light_sample.light == PT_PICKED_SKY) return RAB_GetConservativeVisibility(surface, RAB_LightSamplePosition(light_sample));", "if (light_sample.light == PT_PICKED_SKY) return !SURFACE_OCCLUDED((dot(light_sample.position - surface.position, surface.normal) >= 0.f) ? surface.origin : surface.behind, normalize(light_sample.position - surface.position), 1.f);"}}});
+      builds.push_back({"the pick's ray 1 m long", {{BRIDGE, "const bool open = PtVertexVisible(surface, RAB_LightSamplePosition(light_sample), 0.f);", "const bool open = !SURFACE_OCCLUDED((dot(light_sample.position - surface.position, surface.normal) >= 0.f) ? surface.origin : surface.behind, normalize(light_sample.position - surface.position), 1.f);"}}});
     }
     for (const Fault& fault : builds) {
       const bool good = fault.changes.empty();

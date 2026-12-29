@@ -399,7 +399,7 @@ class Scene {
     }
     const float leaf_light = (frame % 2 == 0 ? 0.38f : 0.f);
     surfaces.leaf_light = leaf_light;
-    if (surfaces.Begin(device.Get(), asks_materials, !asks_materials, &fresh) != asks_materials) End("the table does not take the frame");
+    if (surfaces.Begin(device.Get(), asks_materials, false, !asks_materials, &fresh) != asks_materials) End("the table does not take the frame");
     std::vector<std::array<float, 4>> vertices;
     std::vector<bridge_api::RtCapture> captures;
     std::vector<bridge_api::RtPlacement> placements;
@@ -3242,7 +3242,7 @@ int LetGoCell(Scene* scene, std::string_view cell) {
     for (uint32_t tries = 0; tries < 500 && scene->surfaces.VertexValues() != nullptr; ++tries) {
       Sleep(20);
       const uint32_t before = done();
-      scene->surfaces.Begin(scene->device.Get(), false, true, &fresh);
+      scene->surfaces.Begin(scene->device.Get(), false, false, true, &fresh);
       late += (scene->surfaces.VertexValues() != nullptr && static_cast<int32_t>(before - last_named) >= 0) ? 1u : 0u;
       early += (scene->surfaces.VertexValues() == nullptr && static_cast<int32_t>(done() - last_named) < 0) ? 1u : 0u;
     }
@@ -3872,7 +3872,7 @@ int main(int argc, char** arguments) {
     bar("a frame that placed nothing says that the row is on", scene.surfaces.Request().values_generation != 0);
     scene.surfaces.row = 0.f;
     bool fresh = false;
-    bar("with the row off the request says nothing", !scene.surfaces.Begin(scene.device.Get(), true, false, &fresh) && scene.surfaces.Request().values_generation == 0);
+    bar("with the row off the request says nothing", !scene.surfaces.Begin(scene.device.Get(), true, false, false, &fresh) && scene.surfaces.Request().values_generation == 0);
   }
   scene.Report();
   std::printf("%s: %u frames asked, %u placed hits, %u wrong (%u at most in one frame), %u of the tiles' and the soldier's\n", arguments[2], bars.frames, bars.hits, bars.wrong, bars.most_wrong, bars.strange);

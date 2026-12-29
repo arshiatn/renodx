@@ -58,11 +58,18 @@ void main(uint3 id : SV_DispatchThreadID) {
     return;
   }
   float3 normal;
-  if (!FaceNormal(pixel, normal)) {
+  const bool drawn = FaceNormal(pixel, normal);
+  if (!drawn) {
     normal = SurfaceNormalBy(pixel, int2(width, height), position, LoadNeighbours(pixel), view_projection, sun[uint2(1, 0)].xyz);
   }
-  const float3 origin = BounceOrigin(StartPlace(position), normal, Planar(pixel, position, normal), view_projection[1], view_projection[3]);
+  const float4 start_place = StartPlace(position);
+  // From the drawn place itself where the draw gave it (BounceRayTMin's source), elsewhere BounceOrigin's.
+  const bool at_place = drawn && !OnTracedGround(start_place);
+  const float3 origin = at_place ? position.xyz : BounceOrigin(start_place, normal, Planar(pixel, position, normal), view_projection[1], view_projection[3]);
+  const float units = (eye.w != 0.f) ? eye.w : 1.f;  // a metre's (rt_camera.hlsli UnitsPerMetre)
+  const float begin = at_place ? units * BounceRayTMin(position.w / units) : 0.f;
   const uint rays = max(ambient_rays, 1u);
+  if (geo_normals[pixel] == TEXEL_FLAT_SOLDIER && (flags & CARDS_MET) != 0u) start_card = SoldierCardAt(position, position.xyz - sun[uint2(1, 0)].xyz);
   // NRD's hit distance (NRD_BOUNCE; R-1820, R-2808): each ray's compressed, a miss 2, then their mean [NV: NRD 8f54396
   // README.md:333-373], at this texel's surface (rt_scene.hlsli ReblurCompressed). The rays end nowhere, as NVIDIA's: a hit
   // past the Light Bounce Range gives its distance and no light. HIT_DISTANCE_WORLD (rt_bounce_far, for AMD FSR Ray
@@ -95,17 +102,17 @@ void main(uint3 id : SV_DispatchThreadID) {
     RayDesc ray;
     ray.Origin = origin;
     ray.Direction = direction;
-    ray.TMin = 0.f;
+    ray.TMin = begin;
 #if !defined(HIT_DISTANCE_WORLD)
     ray.TMax = ((flags & NRD_BOUNCE) != 0u) ? NRD_RAY_REACH : ambient_range;
     TRACE_SURFACE(query, ray)
-    hit_sum += ReblurCompressed((query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? query.CommittedRayT() : 1e30f, hit_scale);
+    hit_sum += ReblurCompressed((query.CommittedStatus() != COMMITTED_NOTHING) ? query.CommittedRayT() : 1e30f, hit_scale);
 #else
     ray.TMax = ambient_range;
     TRACE_SURFACE(query, ray)
-    hit_sum += (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? query.CommittedRayT() : ambient_range;
+    hit_sum += (query.CommittedStatus() != COMMITTED_NOTHING) ? query.CommittedRayT() : ambient_range;
 #endif
-    if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT || query.CommittedRayT() > ambient_range) continue;
+    if (query.CommittedStatus() == COMMITTED_NOTHING || query.CommittedRayT() > ambient_range) continue;
     const float4 hit = float4(origin + direction * query.CommittedRayT(), 1.f);
     // The haze's own light comes from every hit in reach, seen on the screen or not [NV: dx12_forest_ray_tracing
     // raytrace_beauty_gi.rgen.hlsl:1191-1206: before what the hit itself sends is asked].

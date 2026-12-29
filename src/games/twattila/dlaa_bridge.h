@@ -78,11 +78,14 @@ namespace twattila::dlaa_bridge {
 // v101 to v104: no block has them (other branches' numbers).
 // v105 (R-2987): the corners' values of meshes that stand in the scene without them, at the block's end (rt_added_corners).
 // v106 (no bytes, R-2757): from which roughness on a surface gets no reflection ray of its own (RT_REFLECTION_LIMIT_SHIFT).
-constexpr uint32_t VERSION = 106;
+// v107 (R-2638): Smooth Shadow Edges, at the block's end (rt_smooth_edges); two corners of a sprite soldier's card hold numbers in place of
+// their UVs (RT_STANDING_CARDS). An older helper would cut his shadow by them: refused.
+constexpr uint32_t VERSION = 107;
 constexpr uint32_t RT_PLACES_VERSION = 83;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t SET_EXCHANGE_VERSION = 82;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_WATER_LOBE_VERSION = 79;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_BOUNCE_STRENGTH_VERSION = 91;  // its own landing's number; a later one moves VERSION alone
+constexpr uint32_t SMOOTH_EDGES_VERSION = 107;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t MASKS_VERSION = 74;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t MATERIALS_VERSION = 77;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t ROOM_VERSION = 84;  // its own landing's number; a later one moves VERSION alone
@@ -674,6 +677,14 @@ constexpr uint32_t RT_SEA_FLOOR = 262144;
 constexpr uint32_t RT_SMOKE_CARDS = 16384;
 // With RT_SMOKE: no triangles for the sun, it has the smoke's map.
 constexpr uint32_t RT_SMOKE_NOT_SUN = 32768;
+// With RT_SUN_ONLY: soldiers as cards that stand upright, six corners a card: A (-, -), B (-, +), C (+, +), A, C, D (+, -) along the
+// card's side and up, with the picture and the width the sun sees. Bit 0 of A's x as a float's bits: the man lies on the ground (his card
+// stands beside his place; that bit alone, at most 0.03 mm). Only A and C hold their UVs (B has A's u and C's v, D the others). In their place B
+// holds a picture's size in the atlas, two halves, and D the numbers the other seven pictures come from (rt_capture_imposter_picture.hlsli): a half,
+// how much more his side is than his front (`deeper`); bits 16 to 28, the turn from where he looks to the sun, 1024 a picture; bit 29, set. Under
+// RT_SCENE_SPRITES_EVERY_RAY every ray meets them, turned to it, with the picture he has on the side it comes from; without it they only tell a
+// pixel's sun rays whose card is its own.
+constexpr uint32_t RT_STANDING_CARDS = 65536;
 // Request flags.
 constexpr uint32_t RT_SUN_SHADOWS = 1;
 constexpr uint32_t RT_AMBIENT_OCCLUSION = 2;
@@ -964,6 +975,10 @@ constexpr uint32_t RT_SCENE_OWN_MOTION = 1u << 20;
 // a placed instance this frame does not draw is gone, seen or not, where the Total War games keep it (RT_SCENE_OWN_MOTION) [NV:
 // dxvk-remix rtx_draw_call_tracker.cpp:549, its cut rtx_camera.cpp:126-128]. A mesh captured as drawn stays its 300 frames.
 constexpr uint32_t RT_SCENE_CAMERA_CUT = 1u << 22;
+// Sprite Soldiers in Ray Tracing at Every Ray: the RT_STANDING_CARDS captures are in the scene of every ray, not in the sun's alone.
+// Only where `rt_geo_normal` marks the soldiers' pixels this frame (Object Motion): a ray that starts on one has to know him.
+// Older helpers ignore it.
+constexpr uint32_t RT_SCENE_SPRITES_EVERY_RAY = 1u << 26;
 // The helper this header is built with gives water at a ray's hit its own mirror (R-2386 S4 and its water part turn it on
 // and read RT_SCENE_RIVER_REAL_WATER). Off, the add-on has no row for it.
 constexpr bool RT_WATER_HITS = false;
@@ -1601,6 +1616,9 @@ struct Shared {
   uint32_t rt_added_count = 0;
   uint32_t rt_added_padding = 0;
   RtAddedCorners rt_added_corners[RT_CAPTURES] = {};
+  // SMOOTH_EDGES_VERSION, the addon's: Smooth Shadow Edges, RT_SMOOTH_EDGES_*.
+  uint32_t rt_smooth_edges = 0;
+  uint32_t rt_smooth_edges_end = 0;  // the block ends on 8 bytes
 };
 constexpr uint32_t RT_PLACES_NONE = 0xFFFFFFFFu;
 // The places' textures in turn, so that last frame's need no copy [NV: RTX Remix rtx_resources.h:346, :525, :531-532: the world positions in
@@ -1672,6 +1690,9 @@ struct PlacesTurn {
     return paths_before.Before(frame);
   }
 };
+// The sun's and the torches' rays from round things: 0 from the flat triangle, 1 lifted near the shadow's edge, 2 always lifted (rt_scene.hlsli SMOOTH_EDGES_*).
+constexpr uint32_t RT_SMOOTH_EDGES_VALUE = 3;
+constexpr uint32_t RT_SMOOTH_EDGES_CORNERS_ALONE = 4;  // the materials came for their corners alone, without textures: no hit reads them
 constexpr uint32_t RT_NO_BODY = 0xFFFFFFFFu;
 constexpr uint32_t RT_LATE_WATER = 0;
 constexpr uint32_t RT_LATE_SOLID = 1;  // ropes, nets, sail edges (R-2321)
@@ -1683,7 +1704,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 105) return sizeof(Shared);
+  if (version >= 107) return sizeof(Shared);
+  if (version >= 105) return offsetof(Shared, rt_smooth_edges);
   if (version >= 100) return offsetof(Shared, rt_added_count);
   if (version >= 96) return offsetof(Shared, fg_hud_alpha);
   if (version >= MOVING_VERSION) return offsetof(Shared, rr_last_camera);  // v95: no bytes
@@ -1813,7 +1835,9 @@ static_assert(SharedBytes(96) == offsetof(Shared, rr_last_guides_fill) + sizeof(
               "v100 starts right after v96's block in both builds");
 static_assert(SharedBytes(100) == offsetof(Shared, fg_hud_alpha_end) + sizeof(uint32_t),
               "v105 starts right after v100's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_added_corners) + sizeof(Shared::rt_added_corners),
+static_assert(SharedBytes(105) == offsetof(Shared, rt_added_corners) + sizeof(Shared::rt_added_corners),
+              "v107 starts right after v105's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, rt_smooth_edges_end) + sizeof(uint32_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.

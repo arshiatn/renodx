@@ -30,7 +30,7 @@ BUILDS = {
     'compute_gi': ('rt_path.cs_6_5.hlsl', ('-T', 'cs_6_5', '-E', 'main', '-D', 'PATH_ONE_SAMPLE', '-D', 'GI_RTXDI')),
 }
 KEPT = re.compile(r'\b(surface_origins\s*\[(?!1u - set\])[^\]]*\]|surface_origin|surface_normal)\s*\[[^\]]*\]\s*(=(?!=))?')
-GUARD = '#if defined(GI_RTXDI) && !defined(PATH_REORDER)\n    float3 start = '
+GUARD = '#if defined(GI_RTXDI) && !defined(PATH_REORDER)\n    float3 smoke_start = '
 
 
 def reads(name, folder):

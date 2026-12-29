@@ -2080,14 +2080,14 @@ constexpr auto HIT_VALUES = std::to_array<twattila::rt_material::ValuesShaders>(
 
 constexpr auto SCENE_SHADERS = WithTwins<19, &twattila::rt_scene::SceneShader::hash>(
     std::array<twattila::rt_scene::SceneShader, 44>{{
-    {.hash = 0x51FCE4CC, .capture_shader = __rt_capture_terrain_sm3, .terrain = true},
-    {.hash = 0x2FF76986, .capture_shader = __rt_capture_terrain_sm41, .terrain = true},
-    {.hash = 0x6ECB6C09, .capture_shader = __rt_capture_terrain_old_sm41, .terrain = true},
-    {.hash = 0x28399869, .capture_shader = __rt_capture_terrain_old_sm3, .terrain = true},
-    {.hash = 0x6A0D0455, .capture_shader = __rt_capture_terrain_custom_material_sm3, .terrain = true, .drawn_in_passes = true},
-    {.hash = 0xD8DA0B13, .capture_shader = __rt_capture_terrain_custom_material_sm41, .terrain = true, .drawn_in_passes = true},
-    {.hash = 0x829CDC4F, .capture_shader = __rt_capture_terrain_custom_sm41, .terrain = true, .drawn_in_passes = true},
-    {.hash = 0xF1C6020E, .capture_shader = __rt_capture_terrain_custom_sm3, .terrain = true, .drawn_in_passes = true},
+    {.hash = 0x51FCE4CC, .capture_shader = __rt_capture_terrain_sm3, .terrain = true, .follows_camera = true},
+    {.hash = 0x2FF76986, .capture_shader = __rt_capture_terrain_sm41, .terrain = true, .follows_camera = true},
+    {.hash = 0x6ECB6C09, .capture_shader = __rt_capture_terrain_old_sm41, .terrain = true, .follows_camera = true},
+    {.hash = 0x28399869, .capture_shader = __rt_capture_terrain_old_sm3, .terrain = true, .follows_camera = true},
+    {.hash = 0x6A0D0455, .capture_shader = __rt_capture_terrain_custom_material_sm3, .terrain = true, .drawn_in_passes = true, .follows_camera = true},
+    {.hash = 0xD8DA0B13, .capture_shader = __rt_capture_terrain_custom_material_sm41, .terrain = true, .drawn_in_passes = true, .follows_camera = true},
+    {.hash = 0x829CDC4F, .capture_shader = __rt_capture_terrain_custom_sm41, .terrain = true, .drawn_in_passes = true, .follows_camera = true},
+    {.hash = 0xF1C6020E, .capture_shader = __rt_capture_terrain_custom_sm3, .terrain = true, .drawn_in_passes = true, .follows_camera = true},
     {.hash = 0x347F3DD9, .capture_shader = __rt_capture_rigid_sm3, .rows_shader = __motion_record_rigid_sm3, .cut_out_shader = __rt_capture_rigid_cut_out_sm3, .thin_sheets_row = &rays_banner_light_row,
      .thin_sheets_pixel_shaders = FLAG_PIXEL_SHADERS},
     {.hash = 0xD830AD9B, .capture_shader = __rt_capture_rigid_sm41, .rows_shader = __motion_record_rigid_sm41, .cut_out_shader = __rt_capture_rigid_cut_out_sm41, .thin_sheets_row = &rays_banner_light_row,
@@ -2153,8 +2153,8 @@ constexpr auto SCENE_SHADERS = WithTwins<19, &twattila::rt_scene::SceneShader::h
     // Sprite soldiers: cards facing the sun, cut out by their diffuse map's alpha.
     // Each with its Shader Model 4.1 / 5 builds (E42AE09F; 398BD3DF, B2585ABA): the same instructions, only the version
     // token and dcl_globalFlags differ (tools/tw/attila_gaps/atg_cards_bytes.txt; no trace drew them: level B).
-    {.hash = 0x1B9E7692, .capture_shader = __rt_capture_imposter, .dynamic = true, .foliage = true, .sun_facing = true, .mask_limit = &twattila::rt_scene::SPRITE_SOLDIER_LIMIT},
-    {.hash = 0xE42AE09F, .capture_shader = __rt_capture_imposter, .dynamic = true, .foliage = true, .sun_facing = true, .mask_limit = &twattila::rt_scene::SPRITE_SOLDIER_LIMIT},
+    {.hash = 0x1B9E7692, .capture_shader = __rt_capture_imposter, .dynamic = true, .foliage = true, .sun_facing = true, .standing_cards = true, .mask_limit = &twattila::rt_scene::SPRITE_SOLDIER_LIMIT},
+    {.hash = 0xE42AE09F, .capture_shader = __rt_capture_imposter, .dynamic = true, .foliage = true, .sun_facing = true, .standing_cards = true, .mask_limit = &twattila::rt_scene::SPRITE_SOLDIER_LIMIT},
     // Far trees' billboards: the same, each showing the tree from the sun.
     {.hash = 0x4D50E1C7, .capture_shader = __rt_capture_billboard, .dynamic = true, .foliage = true, .sun_facing = true, .far_tree = true, .mask_slot = 1},
     {.hash = 0x398BD3DF, .capture_shader = __rt_capture_billboard, .dynamic = true, .foliage = true, .sun_facing = true, .far_tree = true, .mask_slot = 1},
@@ -4336,6 +4336,9 @@ void ConfigureAddon() {
                                              .rays_hit_materials = &twattila::rt_material::surfaces.row,
 #endif
                                              .rays_sheets_unselfed = &rt_sliders.sheets_unselfed,
+#if defined(TWATTILA_HIT_MATERIALS) && defined(TWATTILA_SMOOTH_EDGES_ROW)  // tests alone, until its form is chosen
+                                             .rays_smooth_edges = &rt_sliders.smooth_edges,
+#endif
                                              .engine_code = &engine_code_row, .rr_inputs = rr_inputs,
                                              .hud_layer = (ATTILA64 ? &aa_sliders.hud_layer : nullptr),
                                              .fetch_soldier_vertices = (ATTILA64 ? &fetch_soldier_vertices_row : nullptr),
@@ -4350,6 +4353,7 @@ void ConfigureAddon() {
                                              .quality_levels = ATTILA64,
                                              .texts = &PAGE_TEXTS,
                                              .has_dlss_auto = true, .has_dlss_input = ATTILA64, .has_dlss_sharpness = true,
+                                             .sprites_every_ray = ATTILA64,
                                              .water_caustics_preset = WATER_CAUSTICS_DEFAULT});
   if constexpr (ATTILA64) {
     namespace plugin = twattila::attila64_plugin;
@@ -5895,7 +5899,6 @@ bool AttachAddon() {
   // own 25 m a unit (its sea's absorption against a battle's), and this map's trees stand at 0.04 to 0.055 units a metre (drawn
   // at 0.4 of their model). Its buildings and wonders stand at 0.012 to 0.017 (0.42 and 0.4 of their models).
   host.campaign_metre = 0.04f;
-  host.ground_lifted = true;
   host.sun_ao_whole_view = true;
 #ifdef TWATTILA_HIT_MATERIALS
   host.sea_floor_pixel_shaders = twattila::rt_terrain::SEA_FLOOR;

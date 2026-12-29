@@ -94,10 +94,10 @@ $Faults = @(
   @{ Name = 'grass_added'; Cell = 'whole'; File = 'rt_material_inputs.hpp'; Edits = @(@('           && (input.turn == Turn::GRASS', '           && (false'), @('static_assert(!OwnCorners(Layout::GRASS) && ', 'static_assert(')) },
   @{ Name = 'no_quarter'; Cell = 'share'; File = 'rt_material_table.hpp'; From = 'CornersFit(corners) && (corners_ == 0 || corners_ + corners <= dlaa_bridge::RT_VERTEX_VALUES / 4 * 3);'; To = 'CornersFit(corners);' },
   @{ Name = 'no_budget'; Cell = 'share'; From = 'seen.triangles * 3 == vertex_count && !runtime.values_budget.Full()'; To = 'seen.triangles * 3 == vertex_count' },
-  @{ Name = 'not_stale'; Cell = 'pause'; File = 'rt_material_table.hpp'; From = '    stale_ = stale_ || (!on && !refused);'; To = '' },
-  @{ Name = 'always_stale'; Cell = 'joins'; File = 'rt_material_table.hpp'; From = '(!on && !refused)'; To = '(!on)' },
+  @{ Name = 'not_stale'; Cell = 'pause'; File = 'rt_material_table.hpp'; From = '    stale_ = stale_ || (!(on && textures) && !refused);'; To = '' },
+  @{ Name = 'always_stale'; Cell = 'joins'; File = 'rt_material_table.hpp'; From = '(!(on && textures) && !refused)'; To = '(!(on && textures))' },
   # Asked for the first time in the middle of a scene, its cut-outs stay as they were built.
-  @{ Name = 'first_asked'; Cell = 'pause'; File = 'rt_material_table.hpp'; From = '(!on && !refused)'; To = '(on_ && !on && !refused)' },
+  @{ Name = 'first_asked'; Cell = 'pause'; File = 'rt_material_table.hpp'; From = '(!(on && textures) && !refused)'; To = '(on_ && !(on && textures) && !refused)' },
   # The packed vectors: a wrong number of one of the game's inputs, a format of the game's missing, the draw's layout not asked.
   @{ Name = 'packed_name'; Cell = 'layouts'; File = 'rt_material_inputs.hpp'; From = '{Layout::LEAF, "POSITION", 7, HALF_FORMATS}'; To = '{Layout::LEAF, "POSITION", 8, HALF_FORMATS}' },
   @{ Name = 'packed_format'; Cell = 'layouts'; File = 'rt_material_inputs.hpp'; From = 'CODE_FORMATS = {28, 87, 88}'; To = 'CODE_FORMATS = {28, 28, 88}' },

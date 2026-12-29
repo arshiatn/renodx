@@ -11,8 +11,8 @@
 #elif defined(PROBE_MOVED)
 #define LAST_SCENE_PASS
 #endif
-#if defined(PROBE_GRADIENT)
 #define TW_POINT_LIGHT_PARTS
+#if defined(PROBE_GRADIENT)
 #define DI_GRADIENT
 #elif defined(PROBE_SKY)
 #define TW_POINT_LIGHT_PARTS
@@ -61,13 +61,13 @@ void main(uint3 id : SV_DispatchThreadID) {
   for (uint last_torch = 0u; last_torch < listed_lights_last; ++last_torch) {
     const float3 last_place = DiLightOf(last_torch, true).place.xyz;
     DiPairLight(surface.texel, surface.position, last_torch, true, last_place, 1.f, last_eye, matte, shine, brightness);
-    if ((di_flags & DI_LAST_SCENE) == 0u || DiVisible(surface.origin, last_place, true)) before += brightness;
+    if ((di_flags & DI_LAST_SCENE) == 0u || DiVisible(surface.origin, last_place, surface.face, true)) before += brightness;
   }
   [loop]
   for (uint torch = 0u; torch < listed_lights; ++torch) {
     const float3 place = DiLightOf(torch, false).place.xyz;
     DiPairLight(surface.texel, surface.position, torch, false, place, 1.f, last_eye, matte, shine, brightness);
-    if (DiVisible(surface.origin, place)) now += brightness;
+    if (DiVisible(surface.origin, place, surface.face)) now += brightness;
   }
   gradient[0][id.xy] = min(float4(abs(before - now), max(before, now)) * GRADIENT_SCALE, GRADIENT_MOST);
 }
@@ -156,7 +156,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     for (uint torch = 0u; torch < listed_lights; ++torch) {
       const DiLocalLight lit = DiLightOf(torch, false);
       const float arriving = Luminance(DiLight(surface.texel, surface.position, lit, lit.place.xyz));
-      if (arriving > 0.f && DiVisible(surface.origin, lit.place.xyz)) exact += arriving;
+      if (arriving > 0.f && DiVisible(surface.origin, lit.place.xyz, surface.face)) exact += arriving;
     }
 #if defined(PROBE_WITH_SUN)
     [loop]
@@ -220,7 +220,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     for (uint torch = 0u; torch < listed_lights; ++torch) {
       const DiLocalLight lit = DiLightOf(torch, false);
       const float arriving = in_memory ? Luminance(DiLight(surface.texel, surface.position, lit, lit.place.xyz)) : 0.f;
-      if (arriving > 0.f && DiVisible(surface.origin, lit.place.xyz)) exact.z += arriving;
+      if (arriving > 0.f && DiVisible(surface.origin, lit.place.xyz, surface.face)) exact.z += arriving;
     }
   }
   const uint at = 2u * (((frame - FIRST_FRAME) / BLOCK_FRAMES) * measured.x * measured.y + id.y * measured.x + id.x);
@@ -255,8 +255,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     const uint drawn = light_surface[pixel].x;
     const float3 drawn_normal = float3(drawn & 0xFFu, (drawn >> 8u) & 0xFFu, (drawn >> 16u) & 0xFFu) * (2.f / 255.f) - 1.f;
     const bool is_drawn = (drawn & 0xFFFFFFu) != 0u && dot(drawn_normal, drawn_normal) > 9.99895e-7f;
-    const float3 normal = in_memory ? surface.normal : (is_drawn ? normalize(drawn_normal) : SurfaceNormal(int2(pixel), position));
+    float3 normal = in_memory ? surface.normal : (is_drawn ? normalize(drawn_normal) : SurfaceNormal(int2(pixel), position));
     const float3 start = BounceOrigin(StartPlace(position), normal, Planar(int2(pixel), position, normal), view_projection[1], view_projection[3]);
+    // Where the draw gave its triangle: from the drawn place, nothing from under it, and one sheet seen from behind has its other side's normal.
+    const DrawnFace drawn_face = DrawnFaceAt(int2(pixel), StartPlace(position));
+    if (!drawn_face.plant && dot(normal, drawn_face.normal) < -0.5f) normal = -normal;
     // On a sheet both sides of the normal, each with its share and from its own side, a paths' step off.
     const float through = LightSurfaceThrough(light_surface[pixel]);
     const float step_off = PlacesFromEye() ? QuarterPixel(position.xyz) : SurfaceOffset(position.w);
@@ -268,9 +271,13 @@ void main(uint3 id : SV_DispatchThreadID) {
       const float2 jitter = float2(Random(uint4(pixel, point_index, 79u)), Random(uint4(pixel, point_index, 80u)));
       const float2 place = (float2(point_index % SKY_POINTS, point_index / SKY_POINTS) + jitter) / SKY_POINTS;
       const float3 facing = back ? -normal : normal;
-      const float3 from = (through > 0.f) ? position.xyz + facing * step_off : start;
+      float3 from = (through > 0.f) ? position.xyz + facing * step_off : start;
       const float3 direction = CosineDirection(facing, place.x, place.y);
-      if (FirstSkyOpen(from, direction, sky_range) && !SURFACE_OCCLUDED(from, direction, sky_range)) {
+      DrawnFace side = drawn_face;
+      if (back) side.normal = -side.normal;
+      if (any(side.normal != 0.f)) from = RayStart(position.xyz, side, direction);
+      const float t_min = RayBegin(side, PATH_RAY_TMIN);
+      if (!UnderFace(side, direction) && FirstSkyOpen(from, direction, sky_range, t_min) && !SURFACE_OCCLUDED_FROM(from, direction, t_min, sky_range)) {
         exact.x += (back ? through : 1.f - through) * Luminance(SkyLight(direction, KeptShade(), 0.f) * SkyCalibration(facing));
       }
     }
@@ -279,19 +286,22 @@ void main(uint3 id : SV_DispatchThreadID) {
     [loop]
     for (uint point_index = 0u; in_memory && point_index < DISK_POINTS * DISK_POINTS; ++point_index) {
       const float2 jitter = float2(Random(uint4(pixel, point_index, 77u)), Random(uint4(pixel, point_index, 78u)));
+      const float3 toward = SunLightPoint(sun[uint2(0, 0)].xyz, (float2(point_index % DISK_POINTS, point_index / DISK_POINTS) + jitter) / DISK_POINTS);
       float3 colour;
       float smoke;
       exact.y += whole_sun / (DISK_POINTS * DISK_POINTS)
-                 * SunSeen(seen_from, surface.sun_origin, SunLightPoint(sun[uint2(0, 0)].xyz, (float2(point_index % DISK_POINTS, point_index / DISK_POINTS) + jitter) / DISK_POINTS),
-                           colour, smoke);
+                 * SunSeen(seen_from, LightRayStart(surface.sun_origin, surface.face, toward), toward, colour, smoke, RayBegin(surface.face, SHADE_RAY_OFFSET));
     }
     [loop]
     for (uint torch = 0u; in_memory && torch < listed_lights; ++torch) {
       const DiLocalLight lit = DiLightOf(torch, false);
       bool behind;
       const float arriving = Luminance(SheetLight(surface.texel, surface.position, lit, lit.place.xyz, behind));
-      const float3 torch_start = behind ? surface.position - surface.normal * SurfaceOffset(surface.depth) : surface.origin;
-      if (arriving > 0.f && DiVisible(torch_start, lit.place.xyz)) exact.y += arriving;
+      float3 torch_start = behind ? surface.position - surface.normal * SurfaceOffset(surface.depth) : surface.origin;
+      DrawnFace torch_side = surface.face;
+      if (behind) torch_side.normal = -torch_side.normal;
+      if (any(torch_side.normal != 0.f)) torch_start = surface.position;
+      if (arriving > 0.f && DiVisible(torch_start, lit.place.xyz, torch_side)) exact.y += arriving;
     }
   }
   const uint at = 2u * (((frame - FIRST_FRAME) / EVERY / BLOCK_FRAMES) * measured.x * measured.y + id.y * measured.x + id.x);
@@ -386,6 +396,12 @@ void main(uint3 id : SV_DispatchThreadID) {
   previous.position = seen.xyz;
   previous.depth = seen.w;
   previous.origin = seen.xyz + SurfaceOffset(seen.w) * float3(first.zw, 0.f);
+#if defined(PROBE_DRAWN)  // both are drawn places with their triangle's normal, their rays' starts too (rt_di_initial)
+  current.face = DrawnFaceOf(geo_normals[pixel]);
+  current.origin = now.xyz;
+  previous.face = LastTraceFace(int2(pixel));
+  previous.origin = seen.xyz;
+#endif
   RAB_LightSample light_sample = RAB_EmptyLightSample();
   light_sample.position = now.xyz + float3(0.f, 0.5f, 0.f);
   light_sample.light = 0u;

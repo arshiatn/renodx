@@ -154,6 +154,7 @@ struct TraceRequest {
   float smoke_torch_light = 0.f;             // Shared::rt_volume_fill
   float smoke_brightness = 1.f;              // Shared::rt_smoke_brightness
   MaterialRequest materials;            // v77
+  uint32_t smooth_edges = 0;            // Shared::rt_smooth_edges
 };
 
 // A ray-traced Light Bounce request (light_bounce.hpp through rt_scene.hpp): the render size, the bounce's size and its
@@ -2754,6 +2755,7 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
       shared->rt_reflection_flags |= RT_REFLECTION_LOBE_GUIDE;  // the reflections' request says it alone, and may never come
     }
     shared->rt_di_flags = request.di_flags;
+    shared->rt_smooth_edges = request.smooth_edges;
     shared->rt_frame = request.frame;
     shared->rt_volume_quality = request.volume_quality;
     shared->rt_volume_fill = std::bit_cast<uint32_t>(request.smoke_torch_light);

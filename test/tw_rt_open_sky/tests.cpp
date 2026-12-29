@@ -238,6 +238,7 @@
 #include "../../src/games/twattila/dlaa_helper/rt_lobe_weight.h"
 #include "../tw_changed_includes.hpp"
 #include "../tw_device.hpp"
+#include "../tw_drawn_normal.hpp"
 #include "../tw_end_if_asked.hpp"
 #include "../tw_haze_curve.hpp"
 #include "../tw_lobe_shares.hpp"
@@ -2388,8 +2389,8 @@ int main(int argc, char** argv) {
         ComPtr<ID3D12Resource> marked_f0_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
         fill(marked_f0_texture.Get(), f0.data(), 4);
         CHECK(execute());
-        const Mutation plants_pulled = {L"rt_reflect_normal.cs_6_5.hlsl", "LobeNormal(normalize(guide.xyz), PlaneTrusted(",
-                                        "LobeNormal(normalize(guide.xyz), ((lights_in_bounce & LIGHTS_SHINE_IN_PATHS) == 0u || NrdMaterialId(guide.a) != 2.f) && PlaneTrusted("};
+        const Mutation plants_pulled = {L"rt_reflect_normal.cs_6_5.hlsl", "LobeNormal(normalize(guide.xyz), PlaneKnown(",
+                                        "LobeNormal(normalize(guide.xyz), ((lights_in_bounce & LIGHTS_SHINE_IN_PATHS) == 0u || NrdMaterialId(guide.a) != 2.f) && PlaneKnown("};
         const Mutation matte_bent = {L"rt_reflect_normal.cs_6_5.hlsl", "if ((lights_in_bounce & LIGHTS_SHINE_IN_PATHS) != 0u && !any(specular_f0_guide[id].rgb > 0.f)) return;", ""};
         Pass normals_strand;
         Pass normals_plants_pulled;
@@ -3995,8 +3996,8 @@ int main(int argc, char** argv) {
       std::vector<std::array<float, 3>> plate;
       quad(&plate, {0.0, 99.5, 0.0}, {500.0, 0.0, 0.0}, {0.0, 0.0, 500.0});
       const Scene plate_scene = build_scene(plate);
-      const Change share_of_way = {"rt_path.hlsli", {{"\n  if (combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()))) {",
-                                                      "\n  if (combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, hit_distance * 0.99f)) {"}}};
+      const Change share_of_way = {"rt_path.hlsli", {{"\n  if (combined.weight > 0.f && hit_distance > 1e-3f && !UnderFace(face, to_hit)\n      && !SampleHidden(origin, face, EyePlace(combined.hit), combined.hit_normal, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()), SHADE_RAY_OFFSET)) {",
+                                                      "\n  if (combined.weight > 0.f && hit_distance > 1e-3f && !UnderFace(face, to_hit)\n      && !SampleHidden(origin, face, EyePlace(combined.hit), combined.hit_normal, to_hit / hit_distance, hit_distance * 0.99f, SHADE_RAY_OFFSET)) {"}}};
       Pass reuse_share_of_way;
       changes->change = &share_of_way;
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REUSE", L"REUSE_TESTS"}, &reuse_share_of_way));
@@ -4014,7 +4015,7 @@ int main(int argc, char** argv) {
       std::vector<std::array<float, 3>> map_plate;
       quad(&map_plate, {0.0, 3.992, 0.0}, {500.0, 0.0, 0.0}, {0.0, 0.0, 500.0});
       const Scene map_plate_scene = build_scene(map_plate);
-      const Change end_in_units = {"rt_path.hlsli", {{"VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()))) {\n#if defined(UNIFIED_PT)", "VisibilityReach(hit_distance, SHADE_RAY_OFFSET))) {\n#if defined(UNIFIED_PT)"}}};
+      const Change end_in_units = {"rt_path.hlsli", {{"VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()), SHADE_RAY_OFFSET)) {\n#if defined(UNIFIED_PT)", "VisibilityReach(hit_distance, SHADE_RAY_OFFSET), SHADE_RAY_OFFSET)) {\n#if defined(UNIFIED_PT)"}}};
       Pass reuse_in_units;
       changes->change = &end_in_units;
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REUSE", L"REUSE_TESTS"}, &reuse_in_units));
@@ -5091,7 +5092,7 @@ int main(int argc, char** argv) {
       const char* text;
       size_t times;
     };
-    constexpr std::array<Pin, 30> pins = {{{"addon.cpp", "host.ground_lifted = true;", 1},
+    constexpr std::array<Pin, 30> pins = {{{"addon.cpp", "host.ground_lifted = true;", 0},
                                            {"rt_core.hpp", "(host.ground_lifted ? POSITIONS_GROUND_LIFTED : 0u)}", 1},
                                            {"addon.cpp", "host.occlusion_round_normal = true;", 1},
                                            {"rt_core.hpp", "(internal::host.occlusion_round_normal ? dlaa_bridge::RT_REFLECTION_OCCLUSION_NORMAL : 0u)", 1},
@@ -5106,7 +5107,7 @@ int main(int argc, char** argv) {
                                            {"dlaa_helper\\rt_start_place.hlsli", "ray.TMax = 2.f * dot(position.xyz - corners[0], normal) / max(dot(to_camera, normal), 1.e-4f);", 1},
                                            {"dlaa_helper\\rt_trace.cs_6_5.hlsl", "StartPast(RayOrigin(start_place, depth_normal,", 1},
                                            {"dlaa_helper\\rt_ao_half.hlsl", "StartPast(RayOrigin(start_place, normal,", 1},
-                                           {"dlaa_helper\\rt_bounce.cs_6_5.hlsl", "BounceOrigin(StartPlace(position), normal,", 1},
+                                           {"dlaa_helper\\rt_bounce.cs_6_5.hlsl", "BounceOrigin(start_place, normal,", 1},
                                            {"dlaa_helper\\rt_bounce.cs_6_5.hlsl", "+ (picture_words.xy + picture_jitter.zw / clip.w) / float2(width, height);", 1},
                                            {"dlaa_helper\\rt_d3d12.hpp", "offsetof(PathConstants, jitter_words), &kept_eyes_.jitter.words, sizeof(kept_eyes_.jitter.words));", 1},
                                            {"dlaa_helper\\rt_lights_pixel.hlsli", "StartPast(RayOrigin(start_place, normal, planar), start_place);", 1},
@@ -5114,8 +5115,8 @@ int main(int argc, char** argv) {
                                            {"dlaa_helper\\rt_di_surface.hlsli", "StartPast(RayOrigin(start_place, normal,", 1},
                                            {"dlaa_helper\\rt_neeat_first.hlsl", "StartPast(RayOrigin(start_place, normal,", 1},
                                            {"dlaa_helper\\rt_sun_pixel.hlsli", "PixelSunStart(StartPlace(float4(position.xyz + spot, position.w)), depth_normal, toward)", 1},
-                                           {"dlaa_helper\\rt_path.hlsli", "BounceOrigin(StartPlace(position), normal,", 1},
-                                           {"dlaa_helper\\rt_path.hlsli", "BounceOrigin(StartPlace(position), leaving,", 1},
+                                           {"dlaa_helper\\rt_path.hlsli", "BounceOrigin(start_place, normal, Planar(int2(pixel), position, normal), view_projection[1], view_projection[3]);", 1},
+                                           {"dlaa_helper\\rt_path.hlsli", "if (all(face.normal == 0.f)) origin = BounceOrigin(start_place, leaving, PlanarOf(position, leaving, neighbours),", 1},
                                            {"dlaa_helper\\rt_path.hlsli", "BounceOrigin(start_place, normal, planar, view_projection[1], view_projection[3]), start_place);", 1},
                                            {"dlaa_helper\\rt_cache_fill.cs_6_5.hlsl", "StartPlace(position);", 1},
                                            {"dlaa_helper\\rt_rtxdi_pt_bridge.hlsli", "surface.position = start_place.xyz;", 1},
@@ -5134,7 +5135,11 @@ int main(int argc, char** argv) {
       const bool holds = count() == times;
       held += holds ? 1 : 0;
       if (!holds) std::printf("  14 %s: %zu of %zu \"%s\"\n", file, count(), times, text);
-      if (const size_t at = source.find(text); at != std::string::npos) source.erase(at, 1);
+      if (const size_t at = source.find(text); at != std::string::npos) {
+        source.erase(at, 1);
+      } else {
+        source += text;
+      }
       caught += (count() != times) ? 1 : 0;
     }
     const bool holds = held == pins.size() && caught == pins.size();
@@ -5959,14 +5964,14 @@ int main(int argc, char** argv) {
     {
       const std::wstring file = L"..\\..\\..\\..\\test\\tw_rt_open_sky\\texel_surface.cs_6_5.hlsl";
       const std::string from = "  normal = (dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(int2(pixel), position);\n"
-                               "  const float4 start_place = StartPlace(position);\n"
-                               "  const bool planar = !PlacesFromEye() && Planar(int2(pixel), position, normal);\n";
+                               "  const float4 start_place = StartPlace(position);\n";
+      const std::string planar = "const bool planar = !PlacesFromEye() && PlanarOf(position, normal, LoadNeighbours(int2(pixel)));";
       const std::array<Change, 2> changed = {{{"rt_path.hlsli",
                                                {{from, "  const Neighbours neighbours = LoadNeighbours(int2(pixel));\n"
                                                        "  normal = PixelNormalOf(pixel, position, guide, neighbours);\n"
-                                                       "  const float4 start_place = StartPlace(position);\n"
-                                                       "  const bool planar = PlanarOf(position, normal, neighbours);\n"}}},
-                                              {"rt_path.hlsli", {{"const bool planar = !PlacesFromEye() && Planar(int2(pixel), position, normal);", "const bool planar = false;"}}}}};
+                                                       "  const float4 start_place = StartPlace(position);\n"},
+                                                {planar, "const bool planar = PlanarOf(position, normal, neighbours);"}}},
+                                              {"rt_path.hlsli", {{planar, "const bool planar = false;"}}}}};
       std::array<Pass, 3> passes;  // the helper's, before the change, CONTROL
       for (size_t index = 0; index < passes.size(); ++index) {
         changes->change = (index == 0) ? nullptr : &changed[index - 1];
@@ -6792,23 +6797,26 @@ int main(int argc, char** argv) {
       for (size_t index = 0; index < texels.size(); ++index) texels[index] = value(static_cast<uint32_t>(index % WIDTH));
       return filled(format, texels);
     };
-    std::array<ComPtr<ID3D12Resource>, 2> places;  // [the ground, the wall]
-    for (const bool wall : {false, true}) {
+    // [the ground, the wall, the ground as a depth gives a drawn place: 1 um under its triangle]
+    std::array<ComPtr<ID3D12Resource>, 3> places;
+    for (size_t kind = 0; kind < places.size(); ++kind) {
+      const bool wall = kind == 1;
       std::vector<std::array<float, 4>> texels(size_t{WIDTH} * HEIGHT);
       for (uint32_t y = 0; y < HEIGHT; ++y) {
         for (uint32_t x = 0; x < WIDTH; ++x) {
           const double across = (x - (WIDTH - 1) * 0.5) * SPACING;
           const double up_picture = ((HEIGHT - 1) * 0.5 - y) * SPACING;
-          const Vec3 at = wall ? Vec3{across, up_picture, 0.0} : Vec3{across, 0.0, up_picture};
+          const Vec3 at = wall ? Vec3{across, up_picture, 0.0} : Vec3{across, (kind == 2) ? -1e-6 : 0.0, up_picture};
           const Vec3 to_camera = {camera.x - at.x, camera.y - at.y, camera.z - at.z};
           texels[size_t{y} * WIDTH + x] = {static_cast<float>(at.x), static_cast<float>(at.y), static_cast<float>(at.z), static_cast<float>(std::sqrt(Dot(to_camera, to_camera)))};
         }
       }
-      places[wall ? 1 : 0] = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, texels);
+      places[kind] = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, texels);
       CHECK(execute());
     }
     const auto ground_normals = columns(DXGI_FORMAT_R32G32B32A32_FLOAT, [](uint32_t) { return std::array{0.f, 1.f, 0.f, 0.f}; });
     const auto wall_normals = columns(DXGI_FORMAT_R32G32B32A32_FLOAT, [](uint32_t) { return std::array{0.f, 0.f, -1.f, 0.f}; });
+    const auto drawn_ground = columns(DXGI_FORMAT_R32_UINT, [](uint32_t) { return tw_test::DrawnNormal({0.0, 1.0, 0.0}, false); });
     CHECK(execute());
     std::vector<std::array<float, 4>> sun(16);
     sun[0] = {0.f, 1.f, 0.f, 0.f};
@@ -6872,6 +6880,7 @@ int main(int argc, char** argv) {
       ID3D12Resource* sun = nullptr;      // none: without the ground's colour
       ID3D12Resource* sky = nullptr;      // none: white
       bool wall = false;
+      bool drawn = false;                 // the ground's triangle is known: its rays leave from the drawn place
       bool nrd = false;                   // for REBLUR, else for Ray Reconstruction
     };
     struct Shown {
@@ -6883,7 +6892,7 @@ int main(int argc, char** argv) {
     const auto shown = [&](Pass* pass, const LimitRun& run) {
       std::map<std::string, ID3D12Resource*> bound = {{"scene", run.scene->tlas.Get()},
                                                       {"position_pool", run.scene->vertices.Get()},
-                                                      {"positions", places[run.wall ? 1 : 0].Get()},
+                                                      {"positions", places[run.wall ? 1 : (run.drawn ? 2 : 0)].Get()},
                                                       {"sun", (run.sun != nullptr) ? run.sun : no_ground.Get()},
                                                       {"guide_normals", (run.normals != nullptr) ? run.normals : (run.wall ? wall_normals : ground_normals).Get()},
                                                       {"guide_roughness", run.roughness},
@@ -6894,6 +6903,7 @@ int main(int argc, char** argv) {
                                                       {"reflection", light_texture.Get()},
                                                       {"specular_open", open_texture.Get()}};
       if (run.f0 != nullptr) bound["specular_f0_guide"] = run.f0;
+      if (run.drawn) bound["geo_normals"] = drawn_ground.Get();
       if (run.words != nullptr) bound["water_lobe"] = run.words;
       bind_pass(pass, bound);
       set_uint(pass, "Settings", "width", WIDTH);
@@ -6933,7 +6943,7 @@ int main(int argc, char** argv) {
       return make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_ONE_SAMPLE", L"REFLECT_WHOLE_FORM"}, pass, edits.empty() ? Fault() : Fault(edits));
     };
     const std::string past_line = "const bool past = !served && whole && traced && !waves && !mirror && f0_texel.a < 0.5f && PastShineLimit(id, saturate(raw_roughness));";
-    const std::string ray_line = "!OCCLUDED_KIND_A(origin, around, reflection_range, NO_GRASS_SMOKE)) {\n        float3 open_light";
+    const std::string ray_line = "!OCCLUDED_KIND_A_FROM(origin, around, ray_begin, reflection_range, NO_GRASS_SMOKE)) {\n        float3 open_light";
     Pass limited;
     Pass without;  // no such code
     CHECK(build(&limited));
@@ -7042,7 +7052,7 @@ int main(int argc, char** argv) {
     }
 
     // L3: against the ray's own light in an even sky: the open ground, closed in, and beside an endless wall. Of directions by the cosine round
-    // the normal the wall at `d` shades those whose part toward it is over d / 50: a segment of the unit disk. `d` is the strip's own: they stand side by side toward the wall.
+    // the normal the wall at `d` shades those whose part toward it is over d / 50: a segment of the unit disk. `d` is the strip's own: they stand side by side toward the wall. Once more from the drawn place.
     {
       constexpr std::array<float, 4> ROUGHNESS = {0.3f, 0.5f, 0.8f, 1.f};
       const auto strip = [](uint32_t x) { return std::min(x / (WIDTH / 8), 7u); };
@@ -7053,10 +7063,10 @@ int main(int argc, char** argv) {
         const double s = d / 50.0;
         return 1.0 - (std::acos(s) - s * std::sqrt(1.0 - s * s)) / PI;
       };
-      const auto strips_of = [&](Pass* pass, const Scene& scene, float limit) {
+      const auto strips_of = [&](Pass* pass, const Scene& scene, float limit, bool drawn = false) {
         std::array<Stats, 8> strips;
         for (uint32_t frame = 1; frame <= 4; ++frame) {
-          const Shown out = shown(pass, {.scene = &scene, .roughness = roughness.Get(), .limit = limit, .frame = frame, .f0 = f0.Get()});
+          const Shown out = shown(pass, {.scene = &scene, .roughness = roughness.Get(), .limit = limit, .frame = frame, .f0 = f0.Get(), .drawn = drawn});
           for (size_t index = 0; index < out.light.size(); ++index) strips[strip(index % WIDTH)].Add(out.light[index][1]);
         }
         return strips;
@@ -7065,10 +7075,13 @@ int main(int argc, char** argv) {
       struct Arm {
         const char* fault;
         std::vector<Edit> edits;
+        bool drawn = false;
       };
       const std::vector<Arm> arms = {{nullptr, {}},
-                                     {"the occlusion asked along the reflection", {{ray_line, "!OCCLUDED_KIND_A(origin, direction, reflection_range, NO_GRASS_SMOKE)) {\n        float3 open_light"}}},
-                                     {"a reach of 10 m", {{ray_line, "!OCCLUDED_KIND_A(origin, around, 10.f, NO_GRASS_SMOKE)) {\n        float3 open_light"}}},
+                                     {nullptr, {}, true},
+                                     {"the occlusion asked along the reflection", {{ray_line, "!OCCLUDED_KIND_A_FROM(origin, direction, ray_begin, reflection_range, NO_GRASS_SMOKE)) {\n        float3 open_light"}}},
+                                     {"a reach of 10 m", {{ray_line, "!OCCLUDED_KIND_A_FROM(origin, around, ray_begin, 10.f, NO_GRASS_SMOKE)) {\n        float3 open_light"}}},
+                                     {"the ray from a drawn place meets its own triangle", {{ray_line, "!OCCLUDED_KIND_A(origin, around, reflection_range, NO_GRASS_SMOKE)) {\n        float3 open_light"}}, true},
                                      {"the lobe's weight left out", {{"gathered += (weight * (material ?", "gathered += (1.f * (material ?"}}}};
       for (const Arm& arm : arms) {
         Pass planted;
@@ -7076,7 +7089,7 @@ int main(int argc, char** argv) {
         double worst = 0.0;
         double closed = 0.0;
         for (const auto& [scene, wall] : {std::pair{&open_scene, 0.0}, std::pair{&closed_scene, 0.0}, std::pair{&near_wall, 4.0}, std::pair{&far_wall, 40.0}}) {
-          const std::array<Stats, 8> sky = strips_of((arm.fault != nullptr) ? &planted : &limited, *scene, 0.2f);
+          const std::array<Stats, 8> sky = strips_of((arm.fault != nullptr) ? &planted : &limited, *scene, 0.2f, arm.drawn);
           for (size_t index = 0; index < sky.size(); ++index) {
             if (scene == &closed_scene) {
               closed = std::max(closed, sky[index].Mean());
@@ -7088,7 +7101,7 @@ int main(int argc, char** argv) {
           }
         }
         told((worst <= 0.005 && closed == 0.0 && ray[0].Mean() > 0.0) == (arm.fault == nullptr),
-             "L3 the sky x the open share: at most " + number(100.0 * worst) + " % off the ray's light, closed in " + number(closed) + ((arm.fault != nullptr) ? std::string(", CONTROL ") + arm.fault : ""));
+             (arm.drawn ? "L3 from the drawn place, the sky x the open share: at most " : "L3 the sky x the open share: at most ") + number(100.0 * worst) + " % off the ray's light, closed in " + number(closed) + ((arm.fault != nullptr) ? std::string(", CONTROL ") + arm.fault : ""));
       }
     }
 
@@ -7696,7 +7709,7 @@ int main(int argc, char** argv) {
       // each once.
       {
         const Look hazy_look = look_from(eye_at(low), {}, false, true);
-        const std::vector<Edit> smoke_bounce = {{"smoke = SmokeOnWay(start, direction, way, smoke_light);", "smoke = 0.5f;\n      smoke_light = 0.25f;"}};
+        const std::vector<Edit> smoke_bounce = {{"smoke = SmokeOnWay(smoke_start, direction, way, smoke_light);", "smoke = 0.5f;\n      smoke_light = 0.25f;"}};
         const std::vector<Edit> smoke_reflect = {{"smoke = SmokeAlong(origin, direction, min(first_distance, 1.0e4f) * 1.001f, origin - direction * position.w, smoke_light, flames);", "smoke = 0.5f;\n        smoke_light = 0.25f;"},
                                                  {"open_light *= SmokeAlong(origin, direction, 1.0e4f * 1.001f, origin - direction * position.w, smoke_light, 1.f - smoothstep(0.16f, 0.2f, sqrt(alpha)));",
                                                   "open_light *= 0.5f;\n            smoke_light = 0.25f;"}};

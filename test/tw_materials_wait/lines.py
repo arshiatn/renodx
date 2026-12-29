@@ -64,8 +64,8 @@ SUN_MARKS = "    if (sun_asked) last_scene_user_frame_ = frame;\n"
 SUN_WAITED = "      if (di_sun_refusal_.Waits(sun_bytes, frame)) sun_bytes = 0;"
 DECIDE = "materials_wait_.Decide(paths_room_ != 0 && !hit_materials_.Made()) != waited) {"
 WAIT_ENDS = "if (waited && !hit_materials_refused_ && LacksFirstMaterials(room, frame)) {"
-STALE = "    stale_ = stale_ || (!on && !refused);\n"
-FRESH = "    *fresh = on && (stale_ || helper != helper_);\n"
+STALE = "    stale_ = stale_ || (!(on && textures) && !refused);\n"
+FRESH = "    *fresh = on && ((textures && stale_) || helper != helper_);\n"
 ADDED = "      for (const dlaa_bridge::RtAddedCorners& added : std::span(shared.rt_added_corners)"
 COPIES = "    for (const auto& [first_corner, triangle, corner_triangles] : corner_copies) hit_materials_.CopyCorners(list, first_corner, triangle, corner_triangles);\n"
 CLEARED = "      for (Mesh& mesh : std::views::values(meshes_)) mesh.has_corner_values = false;\n"
@@ -114,10 +114,11 @@ CHECKS = (
     ("a play's restored scene has no wait of the one before", SCENE, lambda text: text.count("    materials_wait_ = {};\n") == 1,
      ("    materials_wait_ = {};\n", "")),
     ("the add-on sends none while they are refused", CORE,
-     lambda text: "(runtime.settings.path_tracing || runtime.settings.reflections), dlaa_bridge::RefusesHitMaterials(), &fresh)" in text,
-     (", dlaa_bridge::RefusesHitMaterials(), &fresh)", ", false, &fresh)")),
-    ("the helper's own word leaves the scene, a pause by the player does not", TABLE, lambda text: in_order(text, STALE, FRESH, "    stale_ = stale_ && !on;\n    on_ = on;\n"),
-     ("(!on && !refused);\n    *fresh", "(!on);\n    *fresh")),
+     lambda text: "runtime.settings.local_lights),\n                                                         dlaa_bridge::RefusesHitMaterials(), &fresh)" in text,
+     ("dlaa_bridge::RefusesHitMaterials(), &fresh)", "false, &fresh)")),
+    ("the helper's own word leaves the scene, a pause by the player does not", TABLE,
+     lambda text: in_order(text, STALE, FRESH, "    stale_ = stale_ && !(on && textures);\n    on_ = on;\n"),
+     ("(!(on && textures) && !refused);\n    *fresh", "(!(on && textures));\n    *fresh")),
     ("a new scene is not stale", TABLE, lambda text: "    stale_ = false;\n" in body(text, "  void ForgetScene() {"), ("    stale_ = false;\n", "")),
     ("one captured behind its added values leaves the list before the request", CORE,
      lambda text: in_order(text, ERASED, "  const dlaa_bridge::TraceRequest request = {\n", "  const bool traced = dlaa_bridge::TraceScene(native, request);\n"), (ERASED, "")),

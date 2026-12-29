@@ -367,6 +367,7 @@ struct Settings {
   bool guides_rewritten = false;  // its colour guides hold more than the surfaces' colours after it ran (anti_aliasing.hpp LastGuidesAsked)
   bool start_past = false;     // dlaa_bridge.h RT_START_PAST
   bool sheets_unselfed = false;  // dlaa_bridge.h RT_SHEETS_UNSELFED
+  uint32_t smooth_edges = 0;     // Smooth Shadow Edges: dlaa_bridge.h RT_SMOOTH_EDGES_VALUE
   // The lit particles streamed out with no ray tracing (smoke_map.hpp: any GPU, no helper).
   bool stream_particles = false;
   // The game's sun shadow map gets no casters (InstallShadowsOnly; with the ray-traced sun shadows): the rays alone cast.
@@ -382,6 +383,8 @@ struct Settings {
   bool debug_log = false;
   // Sprite Soldier Shadows: the flat far soldiers in the scene (SceneShader::sun_facing).
   bool sprite_shadows = false;
+  // Its Every Ray: every other ray meets them too, turned to it (RT_SCENE_SPRITES_EVERY_RAY; SceneShader::standing_cards).
+  bool sprite_every_ray = false;
   bool far_tree_shadows = false;
   bool terrain_outside_view = false;
   // The tessellated draws' triangle count read when the GPU has it, a frame or more late, in place of waiting for it at the trace.
@@ -538,6 +541,9 @@ struct SceneShader {
   // Placed, and the game draws it moving (last rows in its vertex shader: a soldier's weapons and armour): its rows every frame, none kept.
   bool moving = false;
   bool terrain = false;
+  // Its vertices follow the camera (Attila's ground, lifted by the distance to it), so a capture holds for its frame alone: taken
+  // every frame whatever the draw's vertex buffers are. Not `dynamic`, which gives a draw the units' share too.
+  bool follows_camera = false;
   bool dynamic = false;
   bool severed = false;  // its capture versions give the game's cut in the corner's fourth number (RT_SEVERED)
   bool foliage = false;
@@ -560,6 +566,7 @@ struct SceneShader {
   // campaign billboards: their shroud at t0).
   UINT sun_slot = 0;
   bool far_tree = false;  // a far tree's billboard (with sun_facing)
+  bool standing_cards = false;  // sprite soldiers whose capture keeps RT_STANDING_CARDS' corners (with sun_facing)
   bool still = false;       // placed foliage without wind (the campaign's trees): no swaying copies
   // Its alpha test's cut-off where it isn't 0.5 (Troy's campaign trees: 0.01). 0: 0.5.
   float alpha_cutoff = 0.f;
@@ -2097,6 +2104,7 @@ struct Runtime {
   UINT ambient_slot = 0;
   PositionConstants positions = {};       // the trace's positions pass's (the reflection pass runs it again for the water)
   std::array<float, 4> eye = {};          // the eye those places are from, w 1 (the requests' rt_eye); 0: the map's origin
+  bool faces_drawn = false;               // that pass read the drawn faces: a sprite soldier's pixel is marked (RT_SCENE_SPRITES_EVERY_RAY)
   std::array<float, 4> drawn_jitter = {};  // with it, the requests' rt_jitter
   ComPtr<ID3D11ShaderResourceView> game_ao;  // the AO it was made from, null: none bound (compared only; to the present: Update)
   std::array<UINT, 2> traced_size = {};   // the render size traced
@@ -3769,7 +3777,7 @@ void Capture(Context& command, const SceneShader& shader) {
   // with a record version by its first one (by its geometry it was a new mesh again and again; its instances' stream is
   // placed), any other by any (the terrain draws its pieces from a dynamic instance stream refilled in the same places:
   // keyed by it, pieces of earlier views stayed in the scene, black bands, pulsing shadows, ATN 2026-10-28).
-  bool dynamic = shader.dynamic || (shader.dynamic_row != nullptr && *shader.dynamic_row != 0.f)
+  bool dynamic = shader.dynamic || shader.follows_camera || (shader.dynamic_row != nullptr && *shader.dynamic_row != 0.f)
                  || (host.placed_row != nullptr && *host.placed_row == 0.f && !shader.rows_shader.empty());
   BoundInput input(native, shader.hash);
   if (StateCheck()) {
@@ -5000,6 +5008,7 @@ void Capture(Context& command, const SceneShader& shader) {
                          // Sprite soldiers and far trees let no light through where a path meets them, as grass.
                          | ((shader.grass || shader.sun_facing) ? dlaa_bridge::RT_GRASS : 0u)
                          | (shader.sun_facing ? dlaa_bridge::RT_SUN_ONLY : 0u) | (shader.far_tree ? dlaa_bridge::RT_SCATTERED : 0u)
+                         | (shader.standing_cards ? dlaa_bridge::RT_STANDING_CARDS : 0u)
                          // A rigid mesh the game's shadow pass alpha-tests too (a fence, a thatched house): as leaves a house let a
                          // quarter of the sun through.
                          | (cut_out ? dlaa_bridge::RT_SOLID_CUT_OUT : 0u) | (shader.severed ? dlaa_bridge::RT_SEVERED : 0u);
@@ -7092,6 +7101,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                  (camera.pixel_offsets.has_value() ? POSITIONS_FROM_EYE : 0u) | (host.ground_lifted ? POSITIONS_GROUND_LIFTED : 0u)},
     };
     runtime.eye = {};
+    runtime.faces_drawn = false;
     if (!host.positions_code.empty() && std::ranges::all_of(camera.position, [](float axis) { return std::isfinite(axis); })) {
       // For the depth from the far plane, z - 1, which float32 holds exactly [NV: the reversed depth of Donut's and RTXPT's
       // views]: clip z near 1 cancels the w row, and its own rounding moves the whole frame by up to a depth step.
@@ -7109,6 +7119,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     }
     if (runtime.eye[3] != 0.f) {
       const auto drawn = (host.drawn_surface != nullptr ? host.drawn_surface(native) : std::array<ComPtr<ID3D11ShaderResourceView>, 2>{});
+      runtime.faces_drawn = drawn[1] != nullptr;
       // The game's targets off for it, as for WriteMotion's (anti_aliasing.hpp): what it reads may be among them.
       BoundSlots<ID3D11RenderTargetView, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> game_targets;
       ComPtr<ID3D11DepthStencilView> game_depth_target;
@@ -7561,6 +7572,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                      | (runtime.bounce_sh_asked ? dlaa_bridge::RT_SCENE_BOUNCE_SH : 0u)
                      | (runtime.settings.river_real_water ? dlaa_bridge::RT_SCENE_RIVER_REAL_WATER : 0u)
                      | (runtime.settings.nrd_exact ? dlaa_bridge::RT_SCENE_NRD_EXACT : 0u)
+                     | ((runtime.settings.sprite_every_ray && runtime.faces_drawn) ? dlaa_bridge::RT_SCENE_SPRITES_EVERY_RAY : 0u)
                      | ((runtime.keep_seen && (host.moving_indexed != nullptr || host.unreal != nullptr || host.object_engine != nullptr)) ? dlaa_bridge::RT_SCENE_OWN_MOTION : 0u)
                      | (kept_cut ? dlaa_bridge::RT_SCENE_CAMERA_CUT : 0u)
                      | (camera_cut::untold_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_SCENE_RESET : 0u)
@@ -7592,6 +7604,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       .smoke_brightness = runtime.settings.smoke_brightness,
 #ifdef TWATTILA_HIT_MATERIALS
       .materials = rt_material::surfaces.Request(),
+      .smooth_edges = runtime.settings.smooth_edges | (rt_material::surfaces.CornersAlone() ? dlaa_bridge::RT_SMOOTH_EDGES_CORNERS_ALONE : 0u),
 #endif
   };
   part_done(3);
@@ -9967,9 +9980,12 @@ inline void Update(const Settings& settings) {
   // From the first frame that carries materials on (the end of the helper's wait) what the scene holds gets them as it is drawn. It goes, as at a new
   // battle's start, with a new helper, after the player's own pause and at his first asking in its middle (Surfaces::Begin).
   const bool carried = rt_material::surfaces.On();
+  const bool textures = carried && !rt_material::surfaces.CornersAlone();
   if (bool fresh = false; runtime.objects.device
                           && rt_material::surfaces.Begin(runtime.objects.device.Get(),
-                                                         (runtime.settings.path_tracing || runtime.settings.reflections), dlaa_bridge::RefusesHitMaterials(), &fresh)) {
+                                                         (runtime.settings.path_tracing || runtime.settings.reflections),
+                                                         runtime.settings.smooth_edges != 0 && (runtime.settings.sun_shadows || runtime.settings.local_lights),
+                                                         dlaa_bridge::RefusesHitMaterials(), &fresh)) {
     if (fresh) {
       runtime.known.clear();
       internal::ForgetWaiting();
@@ -9977,6 +9993,9 @@ inline void Update(const Settings& settings) {
       runtime.scene_gone = true;
       runtime.things.Clear();
       runtime.mesh_ranges.clear();
+    } else if (textures && rt_material::surfaces.CornersAlone()) {
+      // The corners stay for Smooth Shadow Edges; no hit reads the textures any more.
+      for (auto& known : std::views::values(runtime.known)) known.held.materials.clear();
     }
   } else if (carried) {
     // No hit reads them any more: their textures are let go (rt_material_table.hpp KeepAll).

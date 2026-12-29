@@ -9,6 +9,9 @@
 #define PT_LAST_SCENE_BUILD
 #define HIT_DECODED
 #include "./rt_path.hlsli"
+// Its one ray is a query of its own, which skips the flat soldiers' boxes: no hit of it is a card's.
+#undef HIT_CARD
+#define HIT_CARD(query) NO_CARD
 
 // rt_hit_read.hpp's.
 struct Ray {
@@ -53,7 +56,7 @@ RWStructuredBuffer<Decoded> answers : register(u0, space1);
 void main(uint3 id : SV_DispatchThreadID) {
   const Ray ray = rays.Load<Ray>(id.x * 32u);
   Decoded answer = (Decoded)0;
-  SCENE_QUERY(RAY_FLAG_FORCE_OPAQUE) query;
+  SCENE_QUERY(RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
   RayDesc desc;
   desc.Origin = ray.origin;
   desc.TMin = 0.f;

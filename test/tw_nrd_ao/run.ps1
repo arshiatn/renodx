@@ -26,6 +26,10 @@ $mutants = @(
   @('half/blade_up_normal', 'rt_ao_half.hlsl', 'if (card) start = position.xyz', 'if (false) start = position.xyz'),  # every ray from the near side
   @('half/sail_from_behind', 'rt_ao_half.hlsl', 'NrdNormal(guide, depth_normal, sun[uint2(1, 0)].xyz - position.xyz)', '((dot(guide, guide) > 0.5f) ? normalize(guide) : depth_normal)'),  # not turned: its front's
   @('half_no_grass/blade_up_normal', 'rt_ao_half.hlsl', 'if (card) start = position.xyz', "if (!card) continue;`n      start = position.xyz"),  # blocked without a ray
+  @('half_drawn/solid_at_45', 'rt_ao_half.hlsl', 'if (UnderFace(face, direction)) continue;', ''),  # a solid's ray under its triangle from the other side: 1
+  @('half_drawn/blade_up_normal', 'rt_scene.hlsli', 'return !face.plant && UnderTriangle(face, direction);', 'return UnderTriangle(face, direction);'),  # the plant's bit not asked
+  @('drawn/blade_up_normal', 'rt_trace.cs_6_5.hlsl', 'blade = face.plant;', 'blade = false;'),
+  @('drawn/solid_before_grass', 'rt_camera.hlsli', 'face = DrawnFaceOf(geo_normals[pixel], uint2(pixel), 0u);', 'face = DrawnFaceOf(0u);'),  # the drawn normals not read: 0.45 m off
   @('nvidia/hit_at_100_metres', 'rt_trace.cs_6_5.hlsl', '.w) * REBLUR_HIT_DISTANCE_PARAMETERS.y', '.w) * 0.f'),  # B left out
   @('reach_row/hit_at_10_metres', 'rt_trace.cs_6_5.hlsl', '.w) * REBLUR_HIT_DISTANCE_PARAMETERS.y', '.w) * 0.f'),  # one distance on every surface
   @('campaign/hit_at_10_metres', 'rt_trace.cs_6_5.hlsl', 'const float ray_range = ambient_range', 'const float ray_range = REBLUR_HIT_DISTANCE_PARAMETERS.x'),  # 3 world units
@@ -36,7 +40,7 @@ $mutants = @(
   @('nvidia/leaf_from_behind', 'rt_trace.cs_6_5.hlsl', 'leaf = ShowsCard(position, LEAVES);', 'leaf = false;'),  # leaves as solids
   @('nvidia/leaf_at_90', 'rt_trace.cs_6_5.hlsl', 'LEAF_THROUGH_SHARE = 0.25f', 'LEAF_THROUGH_SHARE = 1.f'),  # every draw of a leaf through it
   @('nvidia/leaf_from_behind', 'rt_trace.cs_6_5.hlsl', '          direction = -direction;', '          direction = direction;'),  # through, but not turned round
-  @('nvidia/solid_before_grass', 'rt_trace.cs_6_5.hlsl', 'TRACE_NEAREST(grass_hit, grass_ray, GRASS_STILL)', 'TRACE_NEAREST(grass_hit, grass_ray, 0u)'),  # grass no occluder
+  @('nvidia/solid_before_grass', 'rt_trace.cs_6_5.hlsl', 'grass_ray, scene_ray_flags, GRASS_STILL)', 'grass_ray, scene_ray_flags, 0u)'),  # grass no occluder
   @('nvidia/solid_guide_at_130', 'rt_nrd_normal.hlsli', 'GUIDE_BEHIND = -0.5f', 'GUIDE_BEHIND = -0.99f'),  # turned from 172 degrees only
   @('nvidia/solid_with_grass_behind', 'rt_camera.hlsli', 'const float reach = 2.f * SurfaceOffset', 'const float reach = 200.f * SurfaceOffset'),  # a card looked for too wide
   @('nvidia/solid_at_an_outline', 'rt_nrd_normal.hlsli', ' && dot(normal, to_camera) < 0.f', ''),  # turned by the depth's normal alone
@@ -47,7 +51,7 @@ $mutants = @(
   @('sun/solid_at_60', 'rt_scene.hlsli', '  while (query.Proceed()) {                                               \', '  uint query##_met = 0u; while (query.Proceed()) { if (++query##_met > 64u) { query.Abort(); break; } \'),
   @('nvidia/solid_at_60', 'rt_scene.hlsli', '  while (query.Proceed()) {                                               \', '  uint query##_met = 0u; while (query.Proceed()) { if (++query##_met > 64u) { query.CommitNonOpaqueTriangleHit(); break; } \'),
   @('half/solid_at_60', 'rt_scene.hlsli', '  while (query.Proceed()) {                                               \', '  uint query##_met = 0u; while (query.Proceed()) { if (++query##_met > 64u) { query.CommitNonOpaqueTriangleHit(); break; } \'),
-  @('sun_cards/solid_at_90', 'rt_scene.hlsli', '    } else if (CANDIDATE_PASSES(query)) {', '    } else {'),  # a clear card blocks
+  @('sun_cards/solid_at_90', 'rt_scene.hlsli', '    } else if (!OfStartCard(record_index, query.CandidatePrimitiveIndex())', '    } else if (!OfStartCard(record_index, query.CandidatePrimitiveIndex())) { query.CommitNonOpaqueTriangleHit(); if (!nearest) query.Abort(); } else if (!OfStartCard(record_index, query.CandidatePrimitiveIndex())'),  # a clear card blocks
   @('open_share/hit_at_10_metres', 'rt_trace.cs_6_5.hlsl', ' && (path_flags & PATH_AO_OPEN_SHARE) == 0u', ''),  # hit distances where the open share is asked
   @('nvidia/sail_from_behind', 'rt_nrd_normal.hlsli', '? -normal : normal', '? normal : normal'),  # the turn left out
   @('nvidia/blade_leaning_over_ground', 'rt_nrd_normal.hlsli', 'GUIDE_BEHIND = -0.5f', 'GUIDE_BEHIND = 0.f'),  # an up normal turned into the ground

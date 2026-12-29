@@ -158,7 +158,7 @@ static MaterialDecoded hit_decoded;  // rt_hit_decoded.hlsl reads it
 #endif
 
 struct HitMaterial {
-  bool there;  // false: a surface that has none (water, soldiers and animals, swaying plants, what the add-on could not send, ground without its join): HitColour's colour, the triangle's normal
+  bool there;  // false: a surface that has none (water, soldiers and animals, flat soldiers' cards, swaying plants, what the add-on could not send, ground without its join): HitColour's colour, the triangle's normal
   uint kind;   // MATERIAL_KIND_*
   float alpha;
   float opacity;  // MaterialDecoded's where the kind is a leaf's (SlotOf)
@@ -218,14 +218,8 @@ MaterialPoint ReadHitPoint(HitEntry entry, HitSurface surface, uint triangle_pla
   } else {
     corners = hit_corners[triangle_place];
   }
-  words = (MaterialWords)0;  // whole before its loop: dxc carries an unset one around the paths' vertex loop
-  for (uint i = 0u; i < 3u; ++i) {
-    words.low[i] = corners.words[2u * i];
-    words.high[i] = corners.words[(2u * i) + 1u];
-    words.rows[i] = entry.rows[i];
-  }
-  words.instance = entry.instance;
-  words.placement = object_to_world;
+  uint i;
+  HIT_CORNER_WORDS(words, i, corners, entry, object_to_world)
   return MaterialUnpack(words_kind, words, float3(1.f - barycentrics.x - barycentrics.y, barycentrics), place);
 }
 
@@ -245,19 +239,19 @@ void TakeHitColour(SurfacePoint surface_point, inout HitMaterial result) {
   result.surface.roughness = 1.f;
 }
 
-// Of a triangle hit: a trace's `query` (SurfaceHit or RayQuery) committed it, `surface_point` is HitSurfacePoint's there, `ray` the direction it
+// Of a trace's hit: its `query` (SurfaceHit or RayQuery) committed it, `surface_point` is HitSurfacePoint's there, `ray` the direction it
 // was met from, `cone` the path's there (ConeReaches).
 #define READ_HIT_MATERIAL(query, surface_point, ray, cone)                                                                              \
   ReadHitMaterial((query).CommittedInstanceIndex(), (query).CommittedInstanceID() + (query).CommittedGeometryIndex(),                     \
                   (query).CommittedPrimitiveIndex(), (query).CommittedTriangleBarycentrics(), (float3x3)(query).CommittedObjectToWorld3x4(), \
-                  (surface_point), (ray), (cone).width, (query).CommittedRayT())
+                  (surface_point), (ray), (cone).width, (query).CommittedRayT(), HIT_CARD(query) != NO_CARD)
 
 #if defined(HIT_MATERIAL_ROOM)
 #include HIT_MATERIAL_ROOM  // tests only: `bool RoomMaterial(float3 place, float3 face, out HitMaterial)`, a room's materials without the game's files
 #endif
 
 HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primitive, float2 barycentrics, float3x3 object_to_world, SurfacePoint surface_point,
-                            float3 ray, float cone_width, float ray_length) {
+                            float3 ray, float cone_width, float ray_length, bool card) {
   HitMaterial result = (HitMaterial)0;
   result.normals.face = surface_point.face_normal;
   result.normals.shading = surface_point.face_normal;
@@ -276,6 +270,12 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
   HitMaterial room;
   if (RoomMaterial(place, surface_point.face_normal, room)) return room;
 #endif
+  // `card`: a flat soldier's box, which stands behind the scene's own instances: at its place in the list is nobody's entry. As a surface without
+  // a material; what the sprite's own picture shows is no material of the game's.
+  [branch] if (card) {
+    TakeHitColour(surface_point, result);
+    return result;
+  }
 
   // The ground, by its record's mark: it has no surface, its material is the game's own join of the sums drawn from above [NV: dxvk-remix
   // a437ee8 rtx_terrain_baker.cpp:276-560], the bed of the sea its own texture. Without the game's join in this frame, or with a map that

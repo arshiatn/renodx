@@ -56,6 +56,7 @@ inline void Judged(std::string_view source, bool passed, const std::string& what
 #define Check(...) tw_rt_pt::Judged(#__VA_ARGS__, __VA_ARGS__)
 using tw_test::ChangedIncludes;
 using tw_test::TextChange;
+using Fault = TextChange;
 
 // A view of a resource: its format, a buffer's elements and stride, a texture's slices (0: a plain 2D texture).
 struct Bound {

@@ -22,6 +22,7 @@
 #error rt_sun_pixel.hlsli is a kernel main's body: define RT_SUN_PIXEL_BODY around its #include there
 #endif
 
+  sun_cards_only = true;  // SmokeTransmittance below asks the flat soldiers' own cards, turned to the sun
   const float4 toward_sun = sun[uint2(0, 0)];
   // The depth's normal: the AO's at every pixel (below). R-061: the AO took the triangle's normal where the sun's part
   // swapped it in (edge-on to the sun), so the AO changed with the sun's direction and the camera's distance (the band
@@ -34,6 +35,10 @@
   float3 normal = depth_normal;
   const float offset = SurfaceOffset(position.w);
   const bool sun_part = (flags & SUN_SHADOWS) != 0u && (flags & PART_AMBIENT) == 0u && toward_sun.w != 0.f;
+#if !defined(LATE_SURFACE)  // geo_normals holds what lies under this surface
+  // His own card of the sun's, which stands turned away from the drawn one, shades no pixel of his: at Sun Only too, without CARDS_MET.
+  if (sun_part && geo_normals[id.xy] == TEXEL_FLAT_SOLDIER) start_card = SoldierCardAt(position, position.xyz - sun[uint2(1, 0)].xyz);
+#endif
   // By the depth's normal such a surface turned to the sun and away pixel by pixel, frame by frame: whole facets of
   // round towers flickered between lit and shadowed, near and far (ATN's debug33-34). Exact where the depth's normal is
   // noise: every frame's jitter and the depth's steps turn that by a degree or more. The sun's part only (the AO pass,
@@ -110,8 +115,8 @@
 #if defined(NRD_AO_HIT_DISTANCE)
   // SIGMA (R-2378 N37): no ray where the sun's unshadowed light is 0, its input then blocked at distance 0 [NV: NRD-Sample
   // TraceOpaque.cs.hlsl:586 `Luminance( Ldirect ) != 0`, sandbox 515d0d5; NRD README.md "NoL <= 0"]. That light is 0 where
-  // the shading normal (the guides') faces away on a plain solid; cloth, leaves and near grass the game also lights from
-  // behind trace. So does skin: its light reaches past the horizon (tw_sun_light.hlsli: the wrap light, the highlight, the lobe from
+  // the shading normal (the guides') faces away on a plain solid; cloth, leaves and near grass trace too (Attila's
+  // standard light gives them none from behind, its skin light does). So does skin: its light reaches past the horizon (tw_sun_light.hlsli: the wrap light, the highlight, the lobe from
   // behind) [NV: NRD-Sample a4f1be9 TraceOpaque.cs.hlsl:458, :491: the light tested is made with LIGHTING | SSS;
   // RaytracingShared.hlsli:1263-1266: skin is not cut by its facing]; the guides carry a bit for the surfaces whose light, by the game's own
   // formula, is not 0 (GUIDE_LIT_BEHIND). Where a game's highlight has no end at the horizon (GUIDE_GLINT): no ray only where the sun's whole disk is
@@ -244,10 +249,11 @@
         toward = normalize(toward + DiskPoint(toward, sun_cone, disk));
 #endif
       }
+      float start_t_min = 0.f;  // where along it the ray begins (PixelSunStart)
 #if defined(LATE_SURFACE)
       const float3 spot = (rays > 1u) ? LateSpot(int2(id.xy), late, SpotOf(ray, turn)) : 0.f;
 #else
-      const float3 spot = (rays > 1u && planar) ? PixelSpot(int2(id.xy), SpotOf(ray, turn)) : 0.f;
+      const float3 spot = (rays > 1u && planar) ? PixelSpot(int2(id.xy), SpotOf(ray, turn), DrawnFaceAt(int2(id.xy), start_place)) : 0.f;
 #endif
 #if defined(CONTROL_SUN_START_TWO_STEPS)
       // Off along the normal and toward the sun; where not planar toward the camera. Grass apart, over the ray's first
@@ -266,18 +272,18 @@
       const bool asks = facing;
 #else
       const bool asks = true;
-#if defined(TEST_SUN_START_TRACED)
-      const float3 start = PixelSunStart(float4(position.xyz + spot, position.w), depth_normal, toward);  // each spot its own surface
+#if defined(LATE_SURFACE)
+      const float3 start = PixelSunStart(start_place, depth_normal, toward) + spot;  // geo_normals holds what lies under this surface
 #else
+      float3 start = PixelSunStart(int2(id.xy), start_place, depth_normal, toward, start_t_min) + spot;
       // Several rays a pixel on the ground: each spot asks for the traced ground under itself (no offset covers a slope beside it).
-      const float3 start = (rays > 1u && OnTracedGround(start_place)) ? PixelSunStart(StartPlace(float4(position.xyz + spot, position.w)), depth_normal, toward)
-                                                              : PixelSunStart(start_place, depth_normal, toward) + spot;
+      if (rays > 1u && OnTracedGround(start_place)) start = PixelSunStart(StartPlace(float4(position.xyz + spot, position.w)), depth_normal, toward);
 #endif
-      float2 result = SunRay(start, toward, NO_GRASS_SMOKE, unselfed ? sheet : NO_SHEET);
+      float2 result = SunRay(start, toward, NO_GRASS_SMOKE, unselfed ? sheet : NO_SHEET, start_t_min);
       if (unselfed && !sheets && sun_sheet_near) {
         if (!sheet_asked) sheet = ShownSheet(position);
         sheet_asked = true;
-        if (sheet != NO_SHEET) result = SunRay(start, toward, NO_GRASS_SMOKE, sheet);
+        if (sheet != NO_SHEET) result = SunRay(start, toward, NO_GRASS_SMOKE, sheet, start_t_min);
       }
 #endif
       if (asks && near_grass && result.x > 0.f) {
@@ -288,7 +294,7 @@
         grass_ray.TMax = min(GRASS_SHADOW_HEIGHT / max(toward.y, 1.0001413e-3f), GRASS_SHADOW_REACH);
         // One ray for the shadow and its distance: under SIGMA the nearest blade [NV: NRD README.md:526, accept-first "can't be used";
         // NRD-Sample RaytracingShared.hlsli:648-662], else the first one met ends it.
-        TRACE_TESTED(grass, RAY_FLAG_NONE, grass_ray, scene_ray_flags | (((flags & NRD_SUN) != 0u) ? RAY_FLAG_NONE : RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH), GRASS)
+        TRACE_TESTED(grass, RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, grass_ray, scene_ray_flags | (((flags & NRD_SUN) != 0u) ? RAY_FLAG_NONE : RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH), GRASS)
         if (grass.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
           // The first thing met, as SunRay's: cloth that hangs nearer than the blade keeps its distance (OP-285).
 #if defined(CONTROL_BLADE_OVER_CLOTH)  // tests only: the blade's distance, whatever hangs nearer
@@ -346,4 +352,6 @@
   origin_hash ^= origin_hash >> 8;
   visibility[id.xy] = float(origin_hash & 0xFFu) / 255.f;
 #endif
+  sun_cards_only = false;
+  start_card = NO_CARD;
 #undef SUN_TRACED

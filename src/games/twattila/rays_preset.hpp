@@ -38,6 +38,8 @@ constexpr float TORCH_LIGHT_DEFAULT = 0.f;
 constexpr float TORCH_LIGHT_DEFAULT = 1.f;
 #endif
 constexpr float TORCH_BRIGHTNESS_DEFAULT = 100.f;
+// Sprite Soldiers in Ray Tracing (graphics_page.hpp): 0 Off, 1 Sun Only, 2 Every Ray.
+constexpr float SPRITES_EVERY_RAY = 2.f;
 
 #if defined(RENODX_TW_TRACED_GI_FORM)
 // Swaying Trees at Any Distance (64-bit Attila), the row's default and every preset's: the maintainer's choice, this one line, after its

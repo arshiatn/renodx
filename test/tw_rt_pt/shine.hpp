@@ -291,6 +291,7 @@ class ShineTest {
   }
 
  protected:
+  friend class FaceTest;  // its sums (faces.hpp)
   using Vector = std::array<double, 3>;
   static constexpr double SKY = 2.;
   // The game's reflection cube, SKY from everywhere and no cloud before it (a 1), and the one of Case::uneven.

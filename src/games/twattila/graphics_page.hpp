@@ -181,6 +181,7 @@ struct Bindings {
   float* rays_faded_parts = nullptr;  // Instances the game fades out stay out of the rays (rt_core.hpp Host::faded_row); null: no such row
   float* rays_trunks_as_drawn = nullptr;  // Tree trunks captured every frame as drawn (rt_core.hpp SceneShader::dynamic_row); null: no such row
   float* rays_sheets_unselfed = nullptr;  // Cloth and sails don't shade themselves in the sun's rays; null: no such row
+  float* rays_smooth_edges = nullptr;  // The sun's and the torches' rays leave round things from their round shape; null: no such row
   float* engine_code = nullptr;  // Faster Game CPU Code (twattila/engine_code.hpp), any anti-aliasing; null: no such row
   Setting* pixel_trace = nullptr;      // The pixel trace's row, in the rays' extra options; null: elsewhere or none
   // The upscaler's optional inputs, rows under its More Options: Ray Reconstruction's, or a row's own is_visible.
@@ -231,6 +232,7 @@ struct Bindings {
   bool smoke_shadows_tested = true;  // false: the rays' Smoke Shadows Experimental and left out of RT/PT (its default the game's to set)
   bool far_cards_tested = true;  // false: Sprite Soldier and Far Tree Shadows the same (their defaults the game's to set)
   bool sprites_tested = true;  // false: Sprite Soldier Shadows Experimental and left out of RT/PT (its default the game's to set)
+  bool sprites_every_ray = false;  // the game's sprite soldiers can be met by every ray (SceneShader::standing_cards): that row Off, Sun Only, Every Ray
   bool water_caustics_tested = true;  // false: Water Caustics left out of RT/PT (its default the game's to set)
   float water_caustics_preset = 0.5f;  // Water Caustics in RT/PT
   bool banner_light_tested = true;  // false: Light Through All Banners left out of RT/PT (its default the game's to set)
@@ -741,6 +743,18 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     ClearSavedRows(1, {row.key}, row.revision_key, [&row](const std::string& preset) {
       float saved = 0.f;
       return reshade::get_config_value(nullptr, preset.c_str(), row.key, saved) && saved != 0.f;
+    });
+  }
+
+  // The default of 1 that was On (revision 1 above) is Every Ray now, an Off stays. A 1 saved from here on is Sun Only.
+  if (const auto sprites = std::ranges::find(*settings, "RayTracedSpriteShadows", &Setting::key); b.sprites_every_ray && sprites != settings->end()) {
+    Setting* const row = *sprites;
+    row->value_type = SettingValueType::INTEGER;
+    row->default_value = SPRITES_EVERY_RAY;
+    row->labels = {"Off", "Sun Only", "Every Ray"};
+    ClearSavedRows(2, {"RayTracedSpriteShadows"}, "SpriteShadowsRevision", [](const std::string& preset) {
+      float saved = 0.f;
+      return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedSpriteShadows", saved) && saved == 0.f;
     });
   }
 
@@ -1344,6 +1358,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     }
     for (auto& [key, value] : rays_values) {
       if (key == "WaterCaustics") value = b.water_caustics_preset;
+      if (key == "RayTracedSpriteShadows" && b.sprites_every_ray) value = SPRITES_EVERY_RAY;
     }
     auto* rays_preset = preset_button("RT/PT", b.texts->rays_tooltip, rays_values);
     // Ray Reconstruction where the player had it off: the presets leave the rest of the upscaler alone, and without it the rays
@@ -1791,8 +1806,13 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         });
       }
     }
-    page.Take({.match = "RayTracedSpriteShadows", .section = section, .shown = more_rays,
-               .label = (b.far_cards_tested && b.sprites_tested) ? "" : "Sprite Soldier Shadows (Experimental)"});
+    if (b.sprites_every_ray) {
+      page.Take({.match = "RayTracedSpriteShadows", .section = section, .shown = more(&more_shadows, ray_traced), .label = "Sprite Soldiers in Ray Tracing",
+                 .tooltip = "Flat far soldiers in shadows, ambient light, bounce light and reflections. Every Ray needs Object Motion.", .enabled = ray_traced});
+    } else {
+      page.Take({.match = "RayTracedSpriteShadows", .section = section, .shown = more_rays,
+                 .label = (b.far_cards_tested && b.sprites_tested) ? "" : "Sprite Soldier Shadows (Experimental)"});
+    }
     page.Take({.match = "RayTracedFarTreeShadows", .section = section, .shown = more_rays,
                .label = b.far_cards_tested ? "" : "Far Tree Shadows (Experimental)"});
     if (b.rays_replace_maps != nullptr) {
@@ -1923,6 +1943,19 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .label = "Smooth Banner Shadows",
           .section = section,
           .tooltip = "Banners and other cloth don't shade themselves: no blocky triangles on them. Shadows of other things stay.",
+          .is_visible = more_rays,
+      });
+    }
+    if (b.rays_smooth_edges != nullptr) {
+      page.Add(new Setting{
+          .key = "RayTracedSmoothEdges",
+          .binding = b.rays_smooth_edges,
+          .value_type = SettingValueType::INTEGER,
+          .default_value = 0.f,
+          .label = "Smooth Shadow Edges",
+          .section = section,
+          .tooltip = "Softens the hard edge between light and shade on round towers and columns.",
+          .labels = {"Off", "On", "NVIDIA"},
           .is_visible = more_rays,
       });
     }

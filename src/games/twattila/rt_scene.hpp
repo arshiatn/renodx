@@ -138,7 +138,7 @@ struct Sliders {
   float rays_reflections = 1.f;
   float rays_paths = 1.f;
   float debug_log = 0.f;           // the statistics in the log every 10 s
-  float sprite_shadows = 0.f;      // the flat far soldiers in the scene (graphics_page.hpp: on by default where tested)
+  float sprite_shadows = 0.f;      // the flat far soldiers in the scene (graphics_page.hpp: on by default where tested); 2: in every ray
   float far_tree_shadows = 0.f;    // the flat far trees in the scene (the same)
   float leaf_light = 0.f;          // Attila 64: percent; elsewhere nothing reads it
   float coloured_shadows = 1.f;    // Attila (its sun light shaders' colour)
@@ -210,6 +210,7 @@ struct Sliders {
   float faster_ao = 0.f;  // Faster AO (graphics_page's row): NRD's AO from the share of escaping rays
   float start_past = 0.f;  // Rays Start Past Hidden Shapes (Bindings::rays_start_past)
   float sheets_unselfed = 1.f;  // Smooth Banner Shadows (Bindings::rays_sheets_unselfed): on (DEBUG44's steps on sails)
+  float smooth_edges = 0.f;     // Smooth Shadow Edges (Bindings::rays_smooth_edges): off, on, NVIDIA's lift alone
   float light_bounce = 0.f;  // the Light Bounce's tracer: 0 its own (screen space), 1 rays, 2 paths
   float light_bounce_rays = LIGHT_BOUNCE_RAYS_DEFAULT;
 #if !defined(RENODX_TW_TRACED_GI_FORM)
@@ -524,11 +525,13 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
                           && (anti_aliasing::LastGuidesAsked().fogged || anti_aliasing::LastGuidesAsked().gray),
       .start_past = sliders.start_past != 0.f,
       .sheets_unselfed = sliders.sheets_unselfed != 0.f,
+      .smooth_edges = static_cast<uint32_t>(sliders.smooth_edges),
       .shadows_only = sliders.sun_shadows != 0.f && dlaa,
       .debug_view = static_cast<uint32_t>(sliders.debug_view),
       .scene_test = ((sliders.debug_view != 0.f) ? static_cast<uint32_t>(sliders.scene_test) : 0u),
       .debug_log = sliders.debug_log != 0.f,
       .sprite_shadows = sliders.sprite_shadows != 0.f,
+      .sprite_every_ray = sliders.sprite_shadows == 2.f,
       .far_tree_shadows = sliders.far_tree_shadows != 0.f,
       .keep_seen_casters = sliders.keep_seen_casters != 0.f,
   };

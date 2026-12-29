@@ -138,8 +138,12 @@ enum class LeafForm : uint8_t { ALPHA_TESTED,
 // x 0 (z above 0) and z 0 (x under 0), on the ground. RIDGE: two roof planes that meet at 45 degrees along z, no ground. GRASS: a mat of it
 // 0.1 m above the ground (x -4 to 0, z 0 to 7), met only by the rays that ask for grass.
 // With `grass` in WALL or HOUSE a level plate of GRASS_SIDE from GRASS_CORNER on, which only the rays that ask for grass meet.
+// OPEN's ground is two triangles of 6 km. The card finds a hit's distance from a triangle's corners, so its error there is that of kilometres,
+// larger than the step a ray takes off its drawn triangle (rt_scene.hlsli OffsetRay: the place's distance / 65536). FIELD: the same ground, its
+// triangles 4 m long up to 60 m around, for rays that leave from a drawn triangle.
 enum class SkyScene : uint8_t { OPEN,
                                 GRASS,
+                                FIELD,
                                 WALL,
                                 HOUSE,
                                 RIDGE };
@@ -315,6 +319,11 @@ class Picture {
   std::optional<uint32_t> hybrid_flags;
   float bounce_range = 50.f;
   float sky_range = 6.f;
+  // For the helper's other kernels (faces.hpp): the family's defines in place of the module's, more of b3.
+  std::vector<std::string> shared_defines = {"UNIFIED_PT", "PATH_REGIR"};  // every pass's
+  uint32_t more_path_flags = 0;
+  uint32_t path_samples = 1;
+  std::optional<Fault> fault;  // in every kernel run from here on
 
   // The lamps as real torches, spheres of 1.5 m whose light comes from the point a path picked (rt_light_point.hlsli); or not.
   void LightWithRealTorches(bool real) {
@@ -432,6 +441,16 @@ class Picture {
       for (const float side : {1.f, -1.f}) Quad({0.f, 0.f, -60.f}, {0.f, 0.f, 120.f}, {DOWN[0] * side, DOWN[1], 0.f});
       return Fill();
     }
+    if (scene == SkyScene::FIELD) {
+      constexpr float AROUND = 60.f;
+      constexpr float SIDE = 4.f;
+      for (float z = -AROUND; z < AROUND; z += SIDE) {
+        for (float x = -AROUND; x < AROUND; x += SIDE) Quad({x, 0.f, z}, {0.f, 0.f, SIDE}, {SIDE, 0.f, 0.f});
+      }
+      for (const float z : {-FAR_AWAY, AROUND}) Quad({-FAR_AWAY, 0.f, z}, {0.f, 0.f, FAR_AWAY - AROUND}, {2.f * FAR_AWAY, 0.f, 0.f});
+      for (const float x : {-FAR_AWAY, AROUND}) Quad({x, 0.f, -AROUND}, {0.f, 0.f, 2.f * AROUND}, {FAR_AWAY - AROUND, 0.f, 0.f});
+      return Fill();
+    }
     Quad({-FAR_AWAY, 0.f, -FAR_AWAY}, {0.f, 0.f, 2.f * FAR_AWAY}, {2.f * FAR_AWAY, 0.f, 0.f});
     if (scene == SkyScene::GRASS) {
       constexpr uint32_t GRASS_STILL_COPIES = 0x20;  // rt_scene.hlsli GRASS_STILL's
@@ -484,8 +503,10 @@ class Picture {
     if (!group_test) {
       defines.insert(defines.end(), more_defines.begin(), more_defines.end());
     }
-    if (file.empty() || !hybrid_flags) {
-      defines.insert(defines.end(), shared_defines_.begin(), shared_defines_.end());
+    if (file.empty()) {
+      defines.insert(defines.end(), {"UNIFIED_PT", "PATH_REGIR"});  // the picture's own units read the module's functions
+    } else if (!hybrid_flags) {
+      defines.insert(defines.end(), shared_defines.begin(), shared_defines.end());
       if (file.starts_with("rt_reference")) std::erase(defines, "UNIFIED_PT");  // as the recorder builds the exact picture (build.ps1)
     }
     if (!file.empty() && !group_test) {
@@ -503,11 +524,14 @@ class Picture {
     }
     std::string name = file;
     for (const std::string& define : defines) name += " " + define;
-    for (const TextChange& change : changes) name += " " + change.from + change.to;
+    std::vector<TextChange> planted;
+    if (!file.empty() || changed_units) planted = changes;
+    if (fault) planted.push_back(*fault);
+    for (const TextChange& change : planted) name += " " + change.from + change.to;
     auto kernel = kernels_.find(name);
     if (kernel == kernels_.end()) {
       Kernel compiled;
-      if (!gpu_->Compile(file.empty() ? units_ : helper_ + file, include_, defines, &compiled, (file.empty() && !changed_units) ? std::vector<TextChange>{} : changes)) return false;
+      if (!gpu_->Compile(file.empty() ? units_ : helper_ + file, include_, defines, &compiled, planted)) return false;
       kernel = kernels_.emplace(name, std::move(compiled)).first;
     }
     std::array<Row4, 16> sun = {};
@@ -534,10 +558,11 @@ class Picture {
     constexpr uint32_t LIGHTS_REGIR = 512;
     PathConstants paths = {.view_projection = now.registers,
                                  .previous_view_projection = before.registers,
-                                 .path_flags = PATH_TRACING | PATH_GUIDES | PATH_LOCAL_LIGHTS | (paths_sky ? PATH_AMBIENT : 0u) | (game_ambient_kept ? 0u : PATH_KEEP_LIGHT) | PATH_SUN_LIGHT | (game_sun_given ? PATH_LIGHT : 0u) | ((haze || leg_fog[0][3] != 0.f) ? PATH_REFLECT_FOG : 0u) | hybrid_flags.value_or(0u) | more_flags,
+                                 .path_flags = PATH_TRACING | PATH_GUIDES | PATH_LOCAL_LIGHTS | (paths_sky ? PATH_AMBIENT : 0u) | (game_ambient_kept ? 0u : PATH_KEEP_LIGHT) | PATH_SUN_LIGHT | (game_sun_given ? PATH_LIGHT : 0u) | ((haze || leg_fog[0][3] != 0.f) ? PATH_REFLECT_FOG : 0u) | hybrid_flags.value_or(0u) | more_flags | more_path_flags,
                                  .path_bounces = path_bounces,
                                  .bounce_range = bounce_range,
                                  .sky_range = sky_range,
+                                 .path_samples = path_samples,
                                  .lights_in_bounce = ((torch_light_in_paths || torch_cells) ? LIGHTS_IN_PATHS : 0u) | (torch_cells ? LIGHTS_REGIR : 0u),
                                  .probe_mode = probe_mode,
                                  .smoke_store = smoke_store};
@@ -793,6 +818,23 @@ class Picture {
   bool SetMotion(const std::vector<Row4>& motion) { return Set(motion_.Get(), motion); }
   bool SetSampleIds(const std::vector<uint32_t>& ids) { return Set(sample_ids_.Get(), ids); }
   bool SetDuplicationMap(const std::vector<std::array<uint8_t, 2>>& map) { return Set(duplication_map_.Get(), map); }
+  // The draws' triangle normals by pixel (tw_drawn_normal.hpp), this frame's and beside last frame's places; empty: a host without them.
+  bool SetDrawnNormals(const std::vector<uint32_t>& texels) {
+    if (texels.empty()) {
+      added.erase("geo_normals");
+      added.erase("previous_geo_normals");
+      return true;
+    }
+    if (geo_normals_ == nullptr) {
+      geo_normals_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32_UINT);
+      previous_geo_normals_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32_UINT, 3);
+    }
+    gpu_->Fill(geo_normals_.Get(), 0, texels.data(), 4);
+    for (uint32_t slice = 0; slice < 3; ++slice) gpu_->Fill(previous_geo_normals_.Get(), slice, texels.data(), 4);
+    added["geo_normals"] = {.resource = geo_normals_.Get(), .format = DXGI_FORMAT_R32_UINT};
+    added["previous_geo_normals"] = {.resource = previous_geo_normals_.Get(), .format = DXGI_FORMAT_R32_UINT};
+    return gpu_->Execute();
+  }
   // One of the two smoothed duplication maps (a frame's own: PtFrame::smoothed_set).
   bool SetSmoothed(uint32_t set, const std::vector<float>& map) { return Set(smoothed_[set].Get(), map); }
   std::vector<float> Smoothed(uint32_t set) { return As<float>(gpu_->ReadTexture(smoothed_[set].Get(), 4)); }
@@ -1057,7 +1099,6 @@ class Picture {
   std::string helper_;
   std::string units_;
   std::string include_;
-  std::vector<std::string> shared_defines_ = {"UNIFIED_PT", "PATH_REGIR"};  // every pass's but the hybrid's
   Scene last_;
   tw_test::SmokeScene smoke_;
   std::vector<float> corners_;
@@ -1093,7 +1134,7 @@ class Picture {
   std::array<ComPtr<ID3D12Resource>, 6> bottom_;
   ComPtr<ID3D12Resource> moving_leaves_, position_pool_, scene_vertices_, cluster_sets_;  // MOVING_LEAVES' (BuildMovingLeaves)
   ComPtr<ID3D12Resource> vertices_, records_, kept_light_, sun_, fog_sky_, top_, pool_, moving_corners_, cluster_, reservoirs_, rows_, sample_ids_, duplication_map_, motion_;
-  ComPtr<ID3D12Resource> positions_, previous_positions_, guide_normals_, guide_albedo_, guide_roughness_, specular_f0_, lobe_weight_, reflection_, hit_distance_, bounce_, own_sky_;
+  ComPtr<ID3D12Resource> positions_, previous_positions_, geo_normals_, previous_geo_normals_, guide_normals_, guide_albedo_, guide_roughness_, specular_f0_, lobe_weight_, reflection_, hit_distance_, bounce_, own_sky_;
   std::array<ComPtr<ID3D12Resource>, 3> previous_;
   std::array<ComPtr<ID3D12Resource>, 2> smoothed_;
   uint8_t lamp_kind_ = 0;

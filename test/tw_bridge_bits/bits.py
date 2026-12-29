@@ -36,7 +36,7 @@ NON_FLAGS = {"VERSION", "OLDEST_VERSION", "ADDED_CORNERS_VERSION", "RT_TRANSFER_
              "RT_CONSTANT_ROWS", "RT_CONSTANT_ROW_BYTES", "RT_SURFACE_REGISTERS", "RT_VERTEX_VALUE_BYTES", "RT_VERTEX_VALUES",
              "RT_INSTANCE_VALUE_BYTES", "RT_INSTANCE_VALUES", "RT_SURFACE_CONSTANT_BYTES", "RT_MATERIAL_CONSTANT_BYTES", "RT_FRAME_TIME",
              "RT_FRAME_WIND", "RT_FRAME_SNOW", "RT_FRAME_WEATHER", "RT_FRAME_RAIN_GLOSS", "RT_FRAME_RAIN_SPECULAR", "RT_FRAME_GRASS_FADE", "RT_FRAME_LEAF_LIGHT", "RT_FRAME_VALUES",
-             "GROUND_VERSION", "RT_GROUND_CONSTANTS_FIRST", "RT_GROUND_CONSTANT_BYTES", "RT_GROUND_SUMS", "RT_GROUND_LEVELS", "RT_GROUND_LEAST_SIZE", "RT_GROUND_MAPS", "RT_GROUND_REFUSED",
+             "GROUND_VERSION", "SMOOTH_EDGES_VERSION", "RT_SMOOTH_EDGES_VALUE", "RT_SMOOTH_EDGES_CORNERS_ALONE", "RT_GROUND_CONSTANTS_FIRST", "RT_GROUND_CONSTANT_BYTES", "RT_GROUND_SUMS", "RT_GROUND_LEVELS", "RT_GROUND_LEAST_SIZE", "RT_GROUND_MAPS", "RT_GROUND_REFUSED",
              "RR_LAST_GUIDES_VERSION", "FG_HUD_ALPHA_VERSION", "MOVING_VERSION", "RT_REFLECTION_LIMIT_VERSION", "RT_MOVING_SURFACES", "RT_ALL_SURFACES", "RT_MOVING_VALUES", "RT_FRAME_CONSTANTS_FIRST"}
 FIELDS = {"RT_SMOKE_QUALITY_SHIFT": 2, "RT_RESTIR_UNIFIED_QUALITY_SHIFT": 2, "RT_RESTIR_UNIFIED_RANGE_SHIFT": 2, "RT_RESTIR_SKY_FORM_SHIFT": 2, "RT_DI_TORCH_QUALITY_SHIFT": 3,
           "RT_DI_TORCH_LISTS_SHIFT": 2, "LIGHTS_NEEAT_CANDIDATES_SHIFT": 3, "LIGHTS_NEEAT_RAYS_SHIFT": 2, "LIGHTS_NEEAT_LISTS_SHIFT": 2,
@@ -49,7 +49,7 @@ RESERVED = {"rt_di_ok": {4: "column lists", 8: "smoke shadows", 64: "guided path
             "rt_di_flags": {256: "smoke fallback"}}
 HELPER_WORDS = {"TRACE_SMOKE": "rt_flags", "TRACE_NRD_AMBIENT": "rt_flags", "TRACE_PART_SUN": "rt_flags",
                 "TRACE_PART_AMBIENT": "rt_flags", "LIGHTS_GRADIENT_NOISE": "rt_flags", "TRACE_SHEETS": "rt_flags",
-                "TRACE_SUN_NOISE_STILL": "rt_flags",
+                "TRACE_SUN_NOISE_STILL": "rt_flags", "TRACE_CARDS_MET": "rt_flags",
                 "TRACE_NRD_BOUNCE": "bounce_word", "LIGHTS_IN_PATHS": "lights_in_bounce",
                 "LIGHTS_RATIO_BITS": "lights_in_bounce", "LIGHTS_REGIR": "lights_in_bounce",
                 "LIGHTS_TORCH_IRRADIANCE": "lights_in_bounce", "LIGHTS_TAIL_SKY": "lights_in_bounce",
@@ -66,6 +66,8 @@ BASELINE = [
    "RT_START_PAST is masked out of the trace's word; the helper pins TRACE_SHEETS to it (hab)"),
   (11, "RT_GPU_MICROMAPS", "TRACE_SUN_NOISE_STILL", r"static_assert\(TRACE_SUN_NOISE_STILL == dlaa_bridge::RT_GPU_MICROMAPS\)",
    "RT_GPU_MICROMAPS is masked out of the trace's word; the helper pins the still sun noise's bit to it (OP-066)"),
+  (10, "RT_PROFILE", "TRACE_CARDS_MET", r"static_assert\(TRACE_CARDS_MET == dlaa_bridge::RT_PROFILE\)",
+   "RT_PROFILE is masked out of the trace's word; the helper pins the flat soldiers' cards' bit to it"),
   (30, "TRACE_PART_SUN", "LIGHTS_GRADIENT_NOISE", r"on the local lights' dispatch alone \(rt_trace's PART_SUN there\)",
    "helper vs helper: PART_SUN on rt_trace's dispatch, GRADIENT_NOISE on rt_lights'; the bridge never claims bit 30")]
 # The trace's b0 word 1: the bridge's rt_flags without these.

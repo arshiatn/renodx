@@ -51,9 +51,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   Answer answer = (Answer)0;
   answer.frame = hit_frame[0];
 #if defined(OPACITY_MICROMAPS)
-  RayQuery<RAY_FLAG_FORCE_OPAQUE, RAYQUERY_FLAG_ALLOW_OPACITY_MICROMAPS> query;
+  RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, RAYQUERY_FLAG_ALLOW_OPACITY_MICROMAPS> query;
 #else
-  RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
+  RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
 #endif
   RayDesc desc;
   desc.Origin = ray.origin;

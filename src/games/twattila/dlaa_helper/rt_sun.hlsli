@@ -116,21 +116,21 @@ uint ShownSheet(float4 position) {
   sun_sheet_near = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT && query.CommittedRayT() < SHEET_SELF_REACH                 \
                    && ((records[query.CommittedInstanceID() + query.CommittedGeometryIndex()].z >> 16)                           \
                        & (RECORD_GRASS | RECORD_MASKED | RECORD_THIN)) == RECORD_THIN;
-float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
+float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet, float t_min = 0.f) {
   RayDesc ray;
   ray.Origin = origin;
   ray.Direction = direction;
-  ray.TMin = 0.f;
+  ray.TMin = t_min;
   ray.TMax = 1.0e4f;
   const bool nearest = sun_cone != 0.f && (flags & RECONSTRUCTED) == 0u;
   sun_sheet_near = false;
   if ((flags & SHEETS_MET) == 0u || ((flags & CLOTH_LIGHT) == 0u && sheet == NO_SHEET)) {
     if (!nearest) {
-      OCCLUDED_REACHING(sun_query, ray, instances)
+      TRACE_TESTED(sun_query, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, ray, scene_ray_flags, instances)
       SUN_SHEET_NEAR(sun_query)
       return float2((sun_query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? 0.f : 1.f, 0.f);
     }
-    TRACE_NEAREST_REACHING(query, ray, instances)
+    TRACE_TESTED(query, RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, ray, scene_ray_flags, instances)
     SUN_SHEET_NEAR(query)
     return (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? float2(0.f, query.CommittedRayT()) : float2(1.f, 0.f);
   }

@@ -26,7 +26,8 @@ void main(uint3 t : SV_DispatchThreadID) {
   float3 normal;
   SurfacePoint surface_point;
   bool inside;
-  const uint first = RefPrimary(t.xy, position, surface, normal, surface_point, inside, overflow);
+  bool masked;
+  const uint first = RefPrimary(t.xy, position, surface, normal, surface_point, inside, masked, overflow);
   const float3 wall_normal = float3(0.f, 0.f, -1.f);
   const float3 origin = RefOffset(position.xyz, wall_normal);
   const float3 to_light = lights[0].xyz - origin;

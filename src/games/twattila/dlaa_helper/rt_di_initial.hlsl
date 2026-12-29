@@ -8,6 +8,7 @@
 // rt_rtxdi_bridge.hlsli). This software contains source code provided by NVIDIA Corporation.
 // Build (build.ps1, RTXDI builds): dxc -T cs_6_5 -D PATH_DI -D PATH_REGIR -I <RTXDI>\Include -Fh rt_di_initial.h
 // -Vn RT_DI_INITIAL; with -T cs_6_9 -D OPACITY_MICROMAPS -Vn RT_DI_INITIAL_OMM.
+#define TW_POINT_LIGHT_PARTS
 #include "./rt_scene.hlsli"
 #include "./rt_camera.hlsli"
 #include "./rt_light_tiles.hlsli"
@@ -28,19 +29,34 @@ void main(uint3 id : SV_DispatchThreadID) {
     RTXDI_StoreDIReservoir(RTXDI_EmptyDIReservoir(), DiReservoirParameters(), id.xy, DI_INITIAL_ARRAY);
     return;
   }
-  // The pixel's rays' start, stored for every DI pass that loads this surface, as its own or as a neighbour, this trace or the next (B1).
+  // The pixel's rays' start, stored for every DI pass that loads this surface, as its own or as a neighbour, this trace or the next (B1): where the draw gave its
+  // place and its triangle's normal that place (w DRAWN_PLACE), from which each ray takes its own step (rt_scene.hlsli RayStart), the sun's and the sky's too;
+  // elsewhere DiRayStart's, and the sky's own (w DiSkyStep).
   const float4 position = float4(surface.position, surface.depth);
   const float3 normal = SurfaceNormal(int2(id.xy), position);
   const float4 start_place = StartPlace(position);
-  const float3 offset = DiRayStart(id.xy, position, start_place, normal);
-  const float sky_step = ((di_flags & DI_SKY) != 0u) ? DiSkyStep(id.xy, position, start_place, surface.normal) : 0.f;
-  di_origin[DiParity()][id.xy] = float4(offset, sky_step);
+  surface.face = DrawnFaceAt(int2(id.xy), start_place);
+  TurnToFace(surface);
+  const bool at_place = any(surface.face.normal != 0.f);
+  float3 offset;
+  if (at_place) {
+    const float3 start = PastHidden(start_place);
+    offset = f16tof32(f32tof16(start - position.xyz));
+    surface.face.lift = LiftOf(id.xy, false, surface.face, start - start_place.xyz);
+  } else {
+    offset = DiRayStart(id.xy, position, start_place, normal);
+  }
+  const float sky_step = (!at_place && (di_flags & DI_SKY) != 0u) ? DiSkyStep(id.xy, position, start_place, surface.normal) : 0.f;
+  di_origin[DiParity()][id.xy] = float4(offset, at_place ? DRAWN_PLACE : sky_step);
   surface.origin = position.xyz + offset;
-  surface.sky_origin = DiSkyStart(position.xyz, surface.normal, sky_step, sun[uint2(1, 0)].xyz, surface.origin);
+  surface.sky_origin = at_place ? surface.origin : DiSkyStart(position.xyz, surface.normal, sky_step, sun[uint2(1, 0)].xyz, surface.origin);
   if ((di_flags & DI_SUN) != 0u) {
-    float3 sun_start = PixelSunStart(start_place, normal, sun[uint2(0, 0)].xyz);
-    if (OnTracedGround(start_place)) sun_start += normal * (length(sun_start - position.xyz) * (1.f / 1024.f));
-    const float3 sun_offset = f16tof32(f32tof16(sun_start - position.xyz));
+    float3 sun_offset = offset;
+    if (!at_place) {
+      float3 sun_start = PixelSunStart(start_place, normal, sun[uint2(0, 0)].xyz);
+      if (OnTracedGround(start_place)) sun_start += normal * (length(sun_start - position.xyz) * (1.f / 1024.f));
+      sun_offset = f16tof32(f32tof16(sun_start - position.xyz));
+    }
     di_sun_origin[DiParity()][id.xy] = float4(sun_offset, 0.f);
     surface.sun_origin = position.xyz + sun_offset;
   }

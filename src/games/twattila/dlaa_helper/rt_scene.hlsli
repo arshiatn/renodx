@@ -12,6 +12,7 @@
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SCENE_HLSLI_
 
 #include "../stored_float.hlsli"
+#include "../rt_capture_imposter_picture.hlsli"
 #include "../torch_falloff.hlsli"
 #include "./rt_corner_places.h"
 #include "./rt_fade_word.hlsli"
@@ -53,7 +54,7 @@ static float3 pt_last_step = 0.f;  // from the eye that scene stands from to tod
 #endif
 Texture2D<float4> positions : register(t1);  // world position, its distance from the camera (rt_positions; 0: sky)
 Texture2D<float4> sun : register(t2);        // [0] toward the sun (w 1: valid), [1] the camera
-// The drawn triangles' own normals (the bridge's rt_geo_normal), and last frame's at previous_positions' slices; 0: none.
+// The drawn triangles' own normals (the bridge's rt_geo_normal), and last frame's: slices 0 and 1 as previous_positions', 2 as ambient_positions; 0: none.
 Texture2D<uint> geo_normals : register(t30);
 Texture2DArray<uint> previous_geo_normals : register(t31);
 // Per record: a still mesh's UV offset in uv_pool (0xFFFFFFFF: none, or it moves: TriangleUvs), its first triangle (rt_corner_places.h), its
@@ -116,15 +117,19 @@ cbuffer Settings : register(b0) {
   // reflections' request, which reads no such range: ReblurHitDistanceParameters' A.
   float grass_shadow_range;
   uint light_tile_row;       // the light mask's tiles' first row (v31, rt_lights; 0: none)
-#if defined(NOISE_SEED_TERM)
-  uint noise_seed;  // a harness seed (lab builds: rt_d3d12.hpp RENODX_TW_NOISE_SEED; 0: the game's noise): InterleavedGradientNoise's term
-#else
-  uint settings_padding;
-#endif
+  uint settings_last;        // bits 0 to 7: `smooth_edges`; lab builds: a harness seed
 };
 
+// `smooth_edges`: Smooth Shadow Edges (SMOOTH_EDGES_*, 0: off), read only in a helper built for it (SMOOTH_EDGES_BUILD through build.ps1's
+// RENODX_TW_CONTROL_DEFINES) until the row is a player's: the constant 0 takes the lift out of the rays' kernels.
 #if defined(NOISE_SEED_TERM)
+#define smooth_edges 0u
+#define noise_seed settings_last  // lab builds: rt_d3d12.hpp RENODX_TW_NOISE_SEED (0: the game's noise), InterleavedGradientNoise's term
 static const float NOISE_SEED_SLOPE = 1.f / 128.f;  // a seed's IGN tilt: at most half this many cycles a pixel each way (igs_spec.md)
+#elif defined(SMOOTH_EDGES_BUILD) || defined(TEST_LIFT_PLANTED)
+#define smooth_edges (settings_last & 0xFFu)
+#else
+#define smooth_edges 0u
 #endif
 
 static const uint SUN_SHADOWS = 1u;
@@ -137,6 +142,9 @@ static const uint FOG_LIGHTS = 512u;     // the local lights' light in the fog t
 // Fast Leaf Shadows (v18, dlaa_bridge.h RT_FAST_LEAVES): the rays toward the sun, the ambient's and the lights' take
 // micromapped leaves' unknown states as known (no alpha tests for them: SceneRayFlags).
 static const uint FAST_LEAVES = 8192u;
+// The level holds the flat far soldiers' boxes and every ray may meet them (the row Sprite Soldiers in Ray Tracing: Every Ray;
+// rt_d3d12.hpp TRACE_CARDS_MET).
+static const uint CARDS_MET = 1024u;
 // The leaves have their opacity micromaps (dlaa_bridge.h RT_MICROMAPS, the player's Opacity Micromaps (Leaves), while the
 // helper bakes them: rt_d3d12.hpp leaf_micromaps_). No kernel asks since R-2609 (TraceSurface); the bit stays the host's.
 static const uint LEAF_MICROMAPS = 128u;
@@ -195,6 +203,7 @@ static const uint RECORD_LEAF = 16u;   // a leaves' mesh (its instances LEAF_INS
 // In a record's last word, beside its cut-off (never negative: rt_d3d12.hpp cutoff_of): a corner of the cluster is cut, or a solid soldier
 // captured as drawn may be (dlaa_bridge.h RT_SEVERED).
 static const uint RECORD_SEVERED = 0x80000000u;
+static const uint RECORD_STANDING_CARDS = RECORD_GRASS | RECORD_LEAF;  // both: flat soldiers, whose corners B and D hold no UVs (dlaa_bridge.h)
 // How its mask is read (dlaa_bridge.h RT_MASK_*, moved up as one; rt_d3d12.hpp RecordWord).
 static const uint RECORD_CHANNEL_SHIFT = 5u;    // two bits
 static const uint RECORD_KEPT_BELOW = 128u;     // kept at or below the cut-off, else at or above
@@ -332,10 +341,26 @@ bool LightReal(uint index) { return (LightKind(index) & TORCH_REAL) != 0u; }
 // large triangle (rt_gi_bridge.hlsli GI_VISIBILITY_END).
 static const float SHADE_RAY_OFFSET = 0.01f;
 static const float REUSE_RAY_OFFSET = 0.001f;  // a visibility test inside reuse [NV: the same, :19, :34] or at a path's hit [NV: RAB_PathTracer.hlsli:365]
+// A path's first ray, the begin that belongs to OffsetRay's step [NV: vk_lod_clusters render_pathtrace_raygen.glsl:898-900]. RTXDI's 1e-5 belongs to its own,
+// larger one (RAB_PathTracer.hlsli:146-173, AdjustRayOrigin).
+static const float PATH_RAY_TMIN = 1e-4f;
 // A light nearer than two offsets gets a ray of no length and is seen: NVIDIA's same text holds the end at the offset, where its
 // rays begin (:24-25), so its ray is empty too; ours begin at 0. (Ended at the offset, they went past a near lamp's point into
 // the lit wall itself: a wall 3 to 5 m from the eye lost 9/10 of the light of a 0.25 m torch less than that before it.)
 float VisibilityReach(float reach, float offset) { return max(0.f, reach - 2.f * offset); }
+// Where the draw gave its place and its triangle's normal (DrawnFace) a pixel's ray begins SHADE_RAY_OFFSET or REUSE_RAY_OFFSET along it [NV: the same,
+// :19-29, :84] and ends no nearer than it begins (:25).
+float PlaceReach(float reach, float offset) { return max(offset, reach - 2.f * offset); }
+// The bounce's and the reflections' first ray, in metres [NV: RTXDI FullSample LightingPasses/BrdfRayTracing.hlsl:66-69].
+float BounceRayTMin(float distance_to_camera) { return 0.001f * max(1.f, 0.1f * distance_to_camera); }
+// The ambient's [NV: vk_lod_clusters render_pathtrace_raygen.glsl:343].
+static const float AMBIENT_RAY_TMIN = 0.001f;
+// Off the drawn place along its triangle's normal on the ray's side, by its distance from the eye [NV: vk_lod_clusters shaders/render_shading.glsl:548-562,
+// for the sun, the ambient and the paths: render_pathtrace_raygen.glsl:314, :343, :898]. RTXDI's shadow and bounce rays leave from the place itself, whose own
+// error past 3 km lets a third of them meet their own triangle.
+float3 OffsetRay(float3 place, float3 face, float3 direction) {
+  return place + ((dot(direction, face) >= 0.f) ? face : -face) * (length(place) / 65536.f);
+}
 // ours: the nearest a light's point may be to a ray's origin and still get a ray (metres; nearer, or a NaN distance, the ray
 // has no direction): rt_lights' reach test leaves such a light its bit and DiVisible reads it visible, one value for both.
 static const float LIGHT_RAY_FLOOR = 1.0003098e-3f;
@@ -573,6 +598,28 @@ float FadeNumber() {
   return (((frame & 32u) != 0u) ? masks.y : masks.x) * (255.f / 256.f);
 }
 
+// AlphaPassesAt: the picture's part, at a `uv` of `record`'s texture, which `mask` is the entry of; `share`: what is left of a thing that fades.
+bool AlphaPassesAt(uint4 record, HitTextureEntry mask, float2 uv, float share) {
+  const Texture2D<float4> view = hit_texture_views[NonUniformResourceIndex(mask.descriptor)];
+  const uint record_flags = record.z >> 16;
+#if defined(OPACITY_MICROMAPS)
+  // The mask's own sampler by the record's two address modes (rt_d3d12.hpp mask_samplers_): one read for all of them [NV: falcor2
+  // 897e642 texture_manager.slang:89-94, :118-124; RTX Remix a437ee8 texture.slangh:26-40, common_bindings.slangh:57].
+  const SamplerState mask_sampler = SamplerDescriptorHeap[NonUniformResourceIndex((record_flags >> RECORD_ADDRESS_U_SHIFT) & 15u)];
+  const float4 texel = view.SampleLevel(mask_sampler, uv, 0.f);
+#else
+  const uint2 address = uint2(record_flags >> RECORD_ADDRESS_U_SHIFT, record_flags >> RECORD_ADDRESS_V_SHIFT) & 3u;
+  float4 texel;
+  SAMPLE_ADDRESSED(texel, view, address, uv, 0.f)
+#endif
+  // The channel by two choices: the compiler makes an array of an indexed vector, one more in every ray loop.
+  const uint channel = (record_flags >> RECORD_CHANNEL_SHIFT) & 3u;
+  const float2 pair = ((channel & 2u) != 0u) ? texel.zw : texel.xy;
+  const float value = ((channel & 1u) != 0u) ? pair.y : pair.x;
+  const float cutoff = asfloat(record.w & ~RECORD_SEVERED);
+  return or(mask.mips == 0u, select((record_flags & RECORD_KEPT_BELOW) != 0u, value <= cutoff, value * share >= cutoff));
+}
+
 // Whether a candidate (a leaf) is solid where the ray meets it: its material's own texture, channel and cut-off at level 0
 // [NV: falcor2 intersector.slang:65-78; RTXPT OmmBuildQueue.cpp:79-84], the mip the micromaps are baked from [NV: OMM SDK
 // integration_guide.md:343-352] (rt_d3d12.hpp BakeCutoff: the bake's same rule); level 0 is the finest mip that is there. Smoke never is solid (its UVs are no mask's: SmokeTransmittance reads them).
@@ -608,32 +655,163 @@ bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics, uint in
   if (pt_asks_last && record.y + primitive >= PLACED_TRIANGLES) return true;
 #endif
   const uint3 packed_uvs = TriangleUvs(record_index, primitive);  // a solid part's: its cut
-  float2 uv = UnpackUv(packed_uvs.x) * (1.f - barycentrics.x - barycentrics.y)
-              + UnpackUv(packed_uvs.y) * barycentrics.x + UnpackUv(packed_uvs.z) * barycentrics.y;
-  const Texture2D<float4> view = hit_texture_views[NonUniformResourceIndex(mask.descriptor)];
-  const uint record_flags = record.z >> 16;
-#if defined(OPACITY_MICROMAPS)
-  // The mask's own sampler by the record's two address modes (rt_d3d12.hpp mask_samplers_): one read for all of them [NV: falcor2
-  // 897e642 texture_manager.slang:89-94, :118-124; RTX Remix a437ee8 texture.slangh:26-40, common_bindings.slangh:57].
-  const SamplerState mask_sampler = SamplerDescriptorHeap[NonUniformResourceIndex((record_flags >> RECORD_ADDRESS_U_SHIFT) & 15u)];
-  const float4 texel = view.SampleLevel(mask_sampler, uv, 0.f);
-#else
-  const uint2 address = uint2(record_flags >> RECORD_ADDRESS_U_SHIFT, record_flags >> RECORD_ADDRESS_V_SHIFT) & 3u;
-  float4 texel;
-  SAMPLE_ADDRESSED(texel, view, address, uv, 0.f)
-#endif
-  // The channel by two choices: the compiler makes an array of an indexed vector, one more in every ray loop.
-  const uint channel = (record_flags >> RECORD_CHANNEL_SHIFT) & 3u;
-  const float2 pair = ((channel & 2u) != 0u) ? texel.zw : texel.xy;
-  const float value = ((channel & 1u) != 0u) ? pair.y : pair.x;
-  const float cutoff = asfloat(record.w & ~RECORD_SEVERED);
-  const bool passes = or(mask.mips == 0u, select((record_flags & RECORD_KEPT_BELOW) != 0u, value <= cutoff, value * share >= cutoff));
+  const bool passes = AlphaPassesAt(record, mask,
+                                    UnpackUv(packed_uvs.x) * (1.f - barycentrics.x - barycentrics.y) + UnpackUv(packed_uvs.y) * barycentrics.x
+                                        + UnpackUv(packed_uvs.z) * barycentrics.y,
+                                    share);
   return and(StandsAt(packed_uvs, leaf, barycentrics), or(!asks_mask, passes));
 }
 
 #define CANDIDATE_PASSES(query) \
   AlphaPasses((query).CandidateInstanceID() + (query).CandidateGeometryIndex(), (query).CandidatePrimitiveIndex(), (query).CandidateTriangleBarycentrics(), \
               (query).CandidateInstanceContributionToHitGroupIndex())
+
+// The game's flat far soldiers: each is one picture on an upright card, which the game turns to its camera. A ray meets a box for it
+// (rt_cards.hlsl; -1 to 1 on each axis, z where the soldier looks, y up), and the card inside stands square to the ray's own flat way
+// [NV: RTX Remix, the method alone: her upright strips are boxes too, billboard.slangh, rtx_accel_manager.cpp]. Hers have one picture, the game
+// has eight of a man, one each 45 degrees with a width of its own: a ray meets the one of the side it comes from [REF: Tecchia, Loscos,
+// Chrysanthou, "Visualizing Crowds in Real-Time", CGF 21(4) 2002, 5.1: a man's shadow takes the stored picture the light sees, not the
+// viewer's]. [OURS OP-525: every other ray does so too, by its way; the pick is the game's own for its camera, so a ray from there meets
+// the man as he is drawn.]
+// A card's name is its first corner's place in scene_vertices: one number for all of this frame's readers.
+static const uint NO_CARD = 0xFFFFFFFFu;
+// The card a ray starts on: passed over, by its name [NV: Ray Tracing Gems 6.2.2.1; "Solving Self-Intersection Artifacts in DirectX
+// Raytracing": a flat primitive is excluded by its identifier]. Set by whoever shoots, from the surface the ray leaves.
+static uint start_card = NO_CARD;
+// The rays of a pass that asks the sun's own cards (smoke_scene) too: never both forms for one ray.
+static bool sun_cards_only = false;
+// A ray toward a kept point: the point and its stored normal (EndOn).
+static bool ends_on_card = false;
+static float3 end_place = 0.f;
+static float3 end_normal = 0.f;
+
+// The runtime flags beside a loop's own: without boxes to meet their skip flag, in the loops that know boxes no template's.
+uint CardRayFlags() {
+#if defined(PT_LAST_SCENE_BUILD)
+  if (pt_asks_last) return RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES;  // its cards' corners are gone: scene_vertices holds this frame's
+#endif
+  return (sun_cards_only || (flags & CARDS_MET) == 0u) ? RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES : RAY_FLAG_NONE;
+}
+
+uint CardName(uint record_index, uint number) { return position_pool.Load(CORNER_PLACES_OFFSET + record_index * 8u) + 6u * number; }
+// A corner's fourth number, as the capture packed it. A card's six corners: A (-, -), B (-, +), C (+, +), then A C D (+, -): A's and C's UV,
+// CARD_CELL, a picture's size in the atlas, and CARD_TURN, how he stands to the sun and how deep he is (dlaa_bridge.h RT_STANDING_CARDS).
+uint CornerWord(uint place) { return scene_vertices.Load(place * 16u + 12u); }
+static const uint CARD_CELL = 1u;
+static const uint CARD_TURN = 5u;
+
+// The card's right half for a ray, in the box's space (x, z): square to the ray's flat way, the right of who looks along it, as wide as the
+// `picture` he has on the side it comes from. `turn`: the card's CARD_TURN. 0 straight up or down.
+float2 CardSide(float3x4 object_to_world, uint turn, float3 direction, out uint picture) {
+  const float2 from = -float2(direction.x * object_to_world[0].x + direction.z * object_to_world[2].x,
+                              direction.x * object_to_world[0].z + direction.z * object_to_world[2].z);
+  const float flat = dot(from, from);
+  picture = 0u;
+  if (!(flat > 0.f)) return 0.f;
+  const float deeper = f16tof32(turn);
+#if defined(CONTROL_CARDS_DRAWN_PICTURE)
+  // Tests only: RTX Remix's form, the one picture the camera sees for every ray. Past 90 degrees from the camera its right side stays where it is drawn.
+  const float3 to_camera = sun[uint2(1, 0)].xyz - float3(object_to_world[0].w, object_to_world[1].w, object_to_world[2].w);
+  const float2 drawn_from = float2(to_camera.x * object_to_world[0].x + to_camera.z * object_to_world[2].x,
+                                   to_camera.x * object_to_world[0].z + to_camera.z * object_to_world[2].z);
+  picture = uint(RtSpritePicture(0.f, drawn_from));
+  const float sense = (dot(from, drawn_from) < 0.f) ? -1.f : 1.f;
+#else
+  picture = uint(RtSpritePicture(0.f, from));
+  const float sense = 1.f;
+#endif
+  return float2(-from.y, from.x) * (sense * RtSpriteWidth(picture, deeper) / (RtSpriteBox(deeper) * sqrt(flat)));
+}
+
+// Where a ray (`direction` its way in the world, `origin` and `way` it in the box's space, which keeps t) meets the card in a box: `at` -1 to 1
+// to the right and up. DXR asks no distance of a box's hit, so this does.
+bool CardMet(float3x4 object_to_world, uint turn, float3 direction, float3 origin, float3 way, float t_min, float t_max, out float2 at, out float t,
+             out uint picture) {
+  at = 0.f;
+  t = 0.f;
+  const float2 side = CardSide(object_to_world, turn, direction, picture);
+  if (all(side == 0.f)) return false;
+  t = -dot(origin.xz, way.xz) / dot(way.xz, way.xz);
+  at = float2(dot(origin.xz, side) / dot(side, side), origin.y + way.y * t);
+  return all(abs(at) < 1.f) && t >= t_min && t <= t_max;
+}
+
+// Whether a triangle of the sun's own cards (smoke_scene) is of the card the ray starts on: the two of a card share its six corners.
+bool OfStartCard(uint record_index, uint primitive) {
+#if defined(MUTANT_SUN_CARD_OWN)
+  return false;  // tests only
+#else
+  return start_card != NO_CARD && CardName(record_index, 0u) + 3u * primitive - start_card < 6u;
+#endif
+}
+
+// Whether `picture` is solid at the card's `at`. The atlas holds a man's eight one after the other to the left, on over its edge a picture higher at
+// the other end [REF: the game's own vertex shader], and the corners the one the sun sees; 0.98 and 0.99 of each are the card's [REF: the same].
+bool CardPasses(uint record_index, uint card, uint turn, uint picture, float2 at) {
+  const uint4 record = records[record_index];
+  if (((record.z >> 16) & RECORD_MASKED) == 0u) return true;
+  const float2 cell = UnpackUv(CornerWord(card + CARD_CELL));
+  float2 low_left = UnpackUv(CornerWord(card));
+  low_left.x += (float((turn >> 26) & 7u) - float(picture)) * cell.x;
+  const float row = (low_left.x < -0.48f * cell.x) ? 1.f : ((low_left.x > 1.f - 0.48f * cell.x) ? -1.f : 0.f);
+  low_left += float2(row, -row * cell.y);
+  return AlphaPassesAt(record, hit_texture_table[record.z & 0xFFFFu],
+                       low_left + float2(0.5f + 0.5f * at.x, -0.5f - 0.5f * at.y) * cell * float2(0.98f, 0.99f), 1.f);
+}
+// The same of a triangle of the sun's own cards (smoke_scene): a flat soldier's by its corners A and C alone, a far tree's by its three.
+bool SunCardPasses(uint record_index, uint primitive, float2 barycentrics, uint instance_word) {
+  const uint4 record = records[record_index];
+  if (((record.z >> 16) & RECORD_STANDING_CARDS) != RECORD_STANDING_CARDS) return AlphaPasses(record_index, primitive, barycentrics, instance_word);
+  const uint card = CardName(record_index, primitive >> 1u);
+  const float both = barycentrics.x + barycentrics.y;
+  return AlphaPassesAt(record, hit_texture_table[record.z & 0xFFFFu],
+                       lerp(UnpackUv(CornerWord(card)), UnpackUv(CornerWord(card + 2u)),
+                            ((primitive & 1u) == 0u) ? float2(barycentrics.y, both) : float2(both, barycentrics.x)), 1.f);
+}
+
+// The end of the next rays: a kept point. A card's is known by its stored normal, always level: the ray that found it turned the card, so
+// a ray from elsewhere would meet the soldier just before his own point. That the end's own primitive does not count is NVIDIA's rule [NV:
+// "Solving Self-Intersection Artifacts in DirectX Raytracing", connection rays: by its identifier]. [OURS OP-465: which card it is: the one that,
+// turned to that normal, with the picture he has on that side, holds the point within 5 cm; the reservoirs keep no identifier.]
+void EndOn(float3 place, float3 normal) {
+  end_place = place;
+  end_normal = normal;
+  ends_on_card = dot(normal, normal) > 0.25f && abs(normal.y) < 0.02f;
+}
+// Whether a path's first hit keeps its normal where the screen or a cache answers its light: the Light Bounce's (`bounce`), and a flat soldier's
+// in the reflections too, for EndOn knows him by it alone. `start_card` is the hit's by now.
+bool KeepsHitNormal(bool bounce) { return bounce || start_card != NO_CARD; }
+bool CardHoldsEnd(float3x4 object_to_world, float3x4 world_to_object, uint turn) {
+#if defined(MUTANT_CARD_END_RULE_OFF)
+  return false;  // tests only
+#else
+  const float3 place = mul(world_to_object, float4(end_place, 1.f));
+  uint picture;
+  const float2 side = CardSide(object_to_world, turn, -end_normal, picture);
+  const float half_box = length(float2(object_to_world[0].x, object_to_world[2].x));
+  return abs(dot(place.xz, normalize(float2(side.y, -side.x)))) * half_box <= 0.05f && abs(dot(place.xz, side)) < dot(side, side) && abs(place.y) < 1.f;
+#endif
+}
+
+// A loop's first question: a box is no triangle, and the nearest solid spot of either kind is the hit [NV: Falcor 2 897e642
+// render/intersector.slang intersect, is_occluded: one loop for both kinds].
+#define CARD_CANDIDATE(query)                                                                                                            \
+  if ((query).CandidateType() == CANDIDATE_PROCEDURAL_PRIMITIVE) {                                                                       \
+    float2 card_at;                                                                                                                      \
+    float card_t;                                                                                                                        \
+    uint card_picture;                                                                                                                   \
+    const uint card_record = (query).CandidateInstanceID();                                                                              \
+    const uint card_name = CardName(card_record, (query).CandidateInstanceContributionToHitGroupIndex());                                \
+    const uint card_turn = CornerWord(card_name + CARD_TURN);                                                                            \
+    if (card_name != start_card                                                                                                          \
+        && CardMet((query).CandidateObjectToWorld3x4(), card_turn, (query).WorldRayDirection(), (query).CandidateObjectRayOrigin(),      \
+                   (query).CandidateObjectRayDirection(), (query).RayTMin(), (query).CommittedRayT(), card_at, card_t, card_picture)     \
+        && !(ends_on_card && CardHoldsEnd((query).CandidateObjectToWorld3x4(), (query).CandidateWorldToObject3x4(), card_turn))          \
+        && CardPasses(card_record, card_name, card_turn, card_picture, card_at)) {                                                       \
+      (query).CommitProceduralPrimitiveHit(card_t);                                                                                      \
+    }                                                                                                                                    \
+    continue;                                                                                                                            \
+  }
 
 // The share of the light left at which smoke counts as dark: its ray goes no further [NV: RTX Remix a437ee8 rtx_options.h:719
 // resolveOpaquenessThreshold, 254 / 255; visibility.slangh:415-436].
@@ -686,6 +864,7 @@ static const uint GRASS_STILL = 0x28u;
 // A static solid cut-out's instances (rt_d3d12.hpp CUT_OUT_INSTANCE: a rigid mesh the game alpha-tests): every ray that
 // meets the solids meets them, alpha-tested; the rays that cull alpha tests ask them apart (OccludedSolid).
 static const uint CUT_OUTS = 0x40u;
+static const uint SOLIDS = 0x01u;  // the flat soldiers' boxes among them
 // Metres: grass's share of the ambient's rays (the AO's and PT AO's). LAB_GRASS_AMBIENT_RANGE=<metres> (tests only, a lab
 // helper's RENODX_TW_CONTROL_DEFINES): NR11's truth for the screen AO, which sees grass at its real size (R-2354).
 #if defined(LAB_GRASS_AMBIENT_RANGE)
@@ -774,7 +953,9 @@ float SmokeTransmittance(float3 origin, float3 direction, float range, bool near
           if (transmittance <= dark) query.Abort();
         }
       }
-    } else if (CANDIDATE_PASSES(query)) {
+    } else if (!OfStartCard(record_index, query.CandidatePrimitiveIndex())
+               && SunCardPasses(record_index, query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics(),
+                                query.CandidateInstanceContributionToHitGroupIndex())) {
       // A sprite soldier or far tree with it (RT_SUN_ONLY) blocks where its alpha test passes.
       query.CommitNonOpaqueTriangleHit();
       if (!nearest) query.Abort();
@@ -808,20 +989,33 @@ bool SunCardsBlock(float3 origin, float3 direction, float range) {
   SMOKE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
   query.TraceRayInline(smoke_scene, RAY_FLAG_NONE, SUN_CARDS, ray);
   while (query.Proceed()) {
-    if (CANDIDATE_PASSES(query)) query.CommitNonOpaqueTriangleHit();
+    const uint record_index = query.CandidateInstanceID() + query.CandidateGeometryIndex();
+    if (!OfStartCard(record_index, query.CandidatePrimitiveIndex())
+        && SunCardPasses(record_index, query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics(),
+                         query.CandidateInstanceContributionToHitGroupIndex())) {
+      query.CommitNonOpaqueTriangleHit();
+    }
   }
   return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
 
-// Every ray of the scene that meets cut-outs (leaves, grass, fences, cloth by their masks): each candidate is asked, each pass committed,
-// until the search is over. No limit on the clear ones [NV: RTXPT 303b408 PathTracerBridgeDonut.hlsli:119-182 traceVisibilityRay,
+// Every ray of the scene that meets cut-outs (leaves, grass, fences, cloth by their masks) or flat soldiers: each candidate is asked, each
+// pass committed, until the search is over. No limit on the clear ones [NV: RTXPT 303b408 PathTracerBridgeDonut.hlsli:119-182 traceVisibilityRay,
 // traceScatterRay; RTXDI fdbd9b3 FullSample RAB_VisibilityTest.hlsli:82-139 GetFinalVisibility; NRD-Sample RaytracingShared.hlsli:631-662].
 // What keeps it short is hers too: micromaps answer most holes in the hardware, and a shadow ray ends at its first solid spot.
-// `query` stays, committed: CommittedStatus says whether something was met.
+// `query` stays, committed: CommittedStatus says whether something was met; a flat soldier is no COMMITTED_TRIANGLE_HIT.
+// One loop for triangles and soldiers' boxes [NV: Falcor 2 897e642 render/intersector.slang intersect, is_occluded]. With
+// RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES in `query_flags` it meets no box and has no code for one [NV: RTX Remix a437ee8 algorithm/resolve.slangh:1013]:
+// for rays among grass alone, where no box stands, and the sun's, which ask the soldiers' own cards. No other caller may give it: the ray's own
+// flags can't take a query's back (DXR: the two are OR'd).
+#define MEETS_CARDS(query_flags) (((query_flags) & RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) == 0u)
 #define TRACE_TESTED(query, query_flags, ray, ray_flags, instances)       \
-  SCENE_QUERY((query_flags) | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query; \
-  SCENE_TRACE(query, ray_flags, instances, ray)                           \
+  SCENE_QUERY(query_flags) query;                                         \
+  SCENE_TRACE(query, (ray_flags) | (MEETS_CARDS(query_flags) ? CardRayFlags() : RAY_FLAG_NONE), instances, ray) \
   while (query.Proceed()) {                                               \
+    if (MEETS_CARDS(query_flags)) {                                       \
+      CARD_CANDIDATE(query)                                               \
+    }                                                                     \
     if (CANDIDATE_PASSES(query)) query.CommitNonOpaqueTriangleHit();      \
   }
 
@@ -834,16 +1028,17 @@ bool SunCardsBlock(float3 origin, float3 direction, float range) {
 
 // Whether anything among `instances` lies along `direction` from `origin` within `range`. Static: a library
 // (rt_path_ser.lib_6_9) emits unused external functions too.
-static bool Occluded(float3 origin, float3 direction, float range, uint instances) {
+static bool Occluded(float3 origin, float3 direction, float range, uint instances, float t_min = 0.f) {
   RayDesc ray;
   ray.Origin = origin;
   ray.Direction = direction;
-  ray.TMin = 0.f;
+  ray.TMin = t_min;
   ray.TMax = range;
   OCCLUDED_REACHING(query, ray, instances)
-  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+  return query.CommittedStatus() != COMMITTED_NOTHING;
 }
 #define OCCLUDED_KIND_A(origin, direction, range, instances) Occluded(origin, direction, range, instances)
+#define OCCLUDED_KIND_A_FROM(origin, direction, t_min, range, instances) Occluded(origin, direction, range, instances, t_min)
 
 // The old rays' (CONTROL_SURFACE_LEAVES_CULLED, CONTROL_SUN_START_TWO_STEPS), no player's since R-2609:
 // whether a solid surface lies along a ray: alpha-tested ones are culled in the hardware (the solid parts of leaves with
@@ -854,16 +1049,16 @@ static bool Occluded(float3 origin, float3 direction, float range, uint instance
 // without a known micromap state (its bake on its way; a wall's triangle over more than a texture's width is unknown
 // opaque, rt_omm_uvs) let the sun through onto what faces away in its shadow (ATN's debug41). Told apart from leaves'
 // candidates in one query's loop, dense leaves cost the paths 2 to 4 times as much (4K harness leaf storm).
-bool OccludedSolid(float3 origin, float3 direction, float range) {
+bool OccludedSolid(float3 origin, float3 direction, float range, float t_min = 0.f) {
   RayDesc ray;
   ray.Origin = origin;
   ray.Direction = direction;
-  ray.TMin = 0.f;
+  ray.TMin = t_min;
   ray.TMax = range;
   SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) query;
   query.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE, ray);
   query.Proceed();
-  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT || Occluded(origin, direction, range, CUT_OUTS);
+  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT || Occluded(origin, direction, range, CUT_OUTS, t_min);
 }
 
 // The rays of the Light Bounce, the paths and the reflections: the nearest pass, by the micromaps' four states whatever Fast Leaf Shadows says.
@@ -877,18 +1072,23 @@ bool OccludedSolid(float3 origin, float3 direction, float range) {
 // site made before, so the control compiles to the same bytes.
 #if defined(OPACITY_MICROMAPS) && defined(CONTROL_SURFACE_LEAVES_CULLED)
 #define SURFACE_OCCLUDED(origin, direction, range) OccludedSolid((origin), (direction), (range))
+#define SURFACE_OCCLUDED_FROM(origin, direction, t_min, range) OccludedSolid((origin), (direction), (range), (t_min))
 #else
 #define SURFACE_OCCLUDED(origin, direction, range) Occluded((origin), (direction), (range), NO_GRASS_SMOKE)
+#define SURFACE_OCCLUDED_FROM(origin, direction, t_min, range) Occluded((origin), (direction), (range), NO_GRASS_SMOKE, (t_min))
 #endif
 
 // The nearest surface along a ray of the Light Bounce, its paths or the reflections (its query, committed:
 // CommittedStatus says whether one was; the smoke and the grass left out): alpha-tested, uncapped (TRACE_SURFACE_TESTED), in
 // every build. R-2609: with opacity micromaps it was solid surfaces only, for the cost of the alpha tests (up to 30 ms a frame,
 // ATN 2026-10-29, with the grass still in this query).
-#if defined(OPACITY_MICROMAPS) && !defined(CONTROL_SURFACE_CUT_OUTS_CULLED)
-// TRACE_SURFACE's hit with opacity micromaps, read as a RayQuery's committed one (its callers' query.Committed*()).
+#if !defined(OPACITY_MICROMAPS) || !defined(CONTROL_SURFACE_CUT_OUTS_CULLED)
+// TRACE_SURFACE's hit, read as a RayQuery's committed one (its callers' query.Committed*()): in every build, so that a hit can
+// carry what no query answers: `card`, the flat soldier it lies on (NO_CARD: a triangle's). His barycentrics are the card's `at` (CardMet).
+// At a miss every answer is 0, CommittedRayT too (a RayQuery's is the ray's TMax): ask the status first.
 struct SurfaceHit {
   uint status;
+  uint card;
   float ray_t;
   uint instance_id;
   uint instance_index;
@@ -924,23 +1124,45 @@ struct SurfaceHit {
 // In the sorted builds TraceSurface also hands back the committed hit's HitObject, for PATH_SORT.
 #if defined(PATH_REORDER)
 #define SURFACE_HIT_OBJECT
-#define SURFACE_TAKE_HIT_OBJECT(query) hit_object = dx::HitObject::FromRayQuery(query);
+// A box's hit is no triangle's: its kind and its attributes come from here [NV: DXR spec, HitObject::FromRayQuery's second form].
+struct CardAttributes {
+  float2 at;
+};
+#define SURFACE_TAKE_HIT_OBJECT(hit, query)                          \
+  if (hit.card != NO_CARD) {                                         \
+    CardAttributes card_attributes;                                  \
+    card_attributes.at = hit.barycentrics;                           \
+    hit_object = dx::HitObject::FromRayQuery(query, 0u, card_attributes); \
+  } else {                                                           \
+    hit_object = dx::HitObject::FromRayQuery(query);                 \
+  }
 #else
-#define SURFACE_TAKE_HIT_OBJECT(query)
+#define SURFACE_TAKE_HIT_OBJECT(hit, query)
 #endif
-// A query's committed triangle hit into a SurfaceHit.
+// A query's committed hit into a SurfaceHit. The card's place is worked out again: a box's hit has no barycentrics.
 #define SURFACE_TAKE(hit, query)                                \
-  hit.status = COMMITTED_TRIANGLE_HIT;                          \
+  hit.status = query.CommittedStatus();                         \
   hit.ray_t = query.CommittedRayT();                            \
   hit.instance_id = query.CommittedInstanceID();                \
   hit.instance_index = query.CommittedInstanceIndex();          \
   hit.geometry_index = query.CommittedGeometryIndex();          \
-  hit.primitive_index = query.CommittedPrimitiveIndex();        \
   hit.object_to_world = query.CommittedObjectToWorld3x4();      \
   hit.world_to_object = query.CommittedWorldToObject3x4();      \
-  hit.barycentrics = query.CommittedTriangleBarycentrics();     \
+  if (hit.status == COMMITTED_PROCEDURAL_PRIMITIVE_HIT) {       \
+    const uint card_number = query.CommittedInstanceContributionToHitGroupIndex(); \
+    float card_t;                                               \
+    uint card_picture;                                          \
+    hit.card = CardName(hit.instance_id, card_number);          \
+    CardMet(hit.object_to_world, CornerWord(hit.card + CARD_TURN), query.WorldRayDirection(), query.CommittedObjectRayOrigin(), \
+            query.CommittedObjectRayDirection(), 0.f, 0.f, hit.barycentrics, card_t, card_picture); \
+    hit.primitive_index = 2u * card_number;                     \
+  } else {                                                      \
+    hit.card = NO_CARD;                                         \
+    hit.primitive_index = query.CommittedPrimitiveIndex();      \
+    hit.barycentrics = query.CommittedTriangleBarycentrics();   \
+  }                                                             \
   SURFACE_TAKE_CENSUS(hit, query)                               \
-  SURFACE_TAKE_HIT_OBJECT(query)
+  SURFACE_TAKE_HIT_OBJECT(hit, query)
 
 // R-2609: every candidate the micromaps do not decide is alpha-tested, the leaves' too [NV: RTXPT PathTracerBridgeDonut.hlsli
 // :156-182 traceScatterRay, :119-154 traceVisibilityRay: mask 0xff, no cull; NRD-Sample RaytracingShared.hlsli CastRay]. Culled
@@ -957,9 +1179,10 @@ SurfaceHit TraceSurface(RayDesc ray, out dx::HitObject hit_object) {
 SurfaceHit TraceSurface(RayDesc ray) {
 #endif
   SurfaceHit hit = (SurfaceHit)0;
-#if !defined(CONTROL_SURFACE_LEAVES_CULLED)
+  hit.card = NO_CARD;
+#if !defined(OPACITY_MICROMAPS) || !defined(CONTROL_SURFACE_LEAVES_CULLED)
   TRACE_SURFACE_TESTED(tested, ray)
-  if (tested.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+  if (tested.CommittedStatus() != COMMITTED_NOTHING) {
     SURFACE_TAKE(hit, tested)
   }
 #else
@@ -982,13 +1205,13 @@ SurfaceHit TraceSurface(RayDesc ray) {
 #else
 #define TRACE_SURFACE(query, ray) SurfaceHit query = TraceSurface(ray);
 #endif
-#elif defined(OPACITY_MICROMAPS)
+#define HIT_CARD(query) query.card
+#else
+#define HIT_CARD(query) NO_CARD  // its query skips the boxes
 #define TRACE_SURFACE(query, ray)                                                    \
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) query; \
   query.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE, (ray));                 \
   query.Proceed();
-#else
-#define TRACE_SURFACE(query, ray) TRACE_SURFACE_TESTED(query, ray)
 #endif
 
 // Shader execution reordering at the surface TRACE_SURFACE's `query` met (PATH_REORDER: the builds as ray generation shaders), after
@@ -1168,13 +1391,28 @@ struct SurfacePoint {
 #endif
 };
 
-SurfacePoint HitSurfacePoint(uint record_index, uint primitive, float2 barycentrics, float3x4 object_to_world, float3 direction) {
+// `card` (HIT_CARD; NO_CARD: a triangle's): a flat soldier's point is the card's as this ray turned it, its normal level and toward the ray's
+// start; the corners kept of him are turned to the sun, no ray's. His error scale: the place with his box's half sizes.
+SurfacePoint HitSurfacePoint(uint record_index, uint primitive, float2 barycentrics, float3x4 object_to_world, float3 direction, uint card = NO_CARD) {
+  SurfacePoint surface_point;
+  if (card != NO_CARD) {
+    uint picture;
+    const float2 side = CardSide(object_to_world, CornerWord(card + CARD_TURN), direction, picture);
+    surface_point.position = mul(object_to_world, float4(side.x * barycentrics.x, barycentrics.y, side.y * barycentrics.x, 1.f));
+    const float3 half_sizes = mul(abs((float3x3)object_to_world), float3(1.f, 1.f, 1.f));
+    surface_point.error_scale = max(abs(surface_point.position.x), max(abs(surface_point.position.y), abs(surface_point.position.z)))
+                                + max(half_sizes.x, max(half_sizes.y, half_sizes.z));
+    surface_point.face_normal = -float3(direction.x, 0.f, direction.z) / length(direction.xz);
+#if defined(PT_BODY_POINTS)
+    surface_point.turned = false;
+#endif
+    return surface_point;
+  }
   float3 v0;
   float3 v1;
   float3 v2;
   SCENE_CORNERS(record_index, primitive, v0, v1, v2);
   const float3 object_position = v0 * (1.f - (barycentrics.x + barycentrics.y)) + v1 * barycentrics.x + v2 * barycentrics.y;
-  SurfacePoint surface_point;
   surface_point.position = mul(object_to_world, float4(object_position, 1.f));
   const float3 extent = mul(abs((float3x3)object_to_world), max(abs(v0), max(abs(v1), abs(v2))));
   surface_point.error_scale = max(max(abs(surface_point.position.x), max(abs(surface_point.position.y), abs(surface_point.position.z))),
@@ -1192,7 +1430,8 @@ SurfacePoint HitSurfacePoint(uint record_index, uint primitive, float2 barycentr
 
 // The drawn triangle's own normal out of its texel, an octahedron of 16 bits a part, 0 to 65534 [NV: Donut (MIT)
 // include/donut/shaders/utils.hlsli:80-119 octToNdirUnorm32; RTXDI FullSample RAB_Surface.hlsli:130]. False: the draw gave none (0), or
-// its plane is no surface of what it shows (from 0xFFFF0000 on, which no packed normal reaches: ../surface_targets.hpp FaceMark).
+// its plane is no surface of what it shows (from 0xFFFF0000 on, which no packed normal reaches: ../surface_targets.hpp FaceMark). Bit 16
+// says whether the draw is a plant's (../rt_positions.cs_5_0.hlsl) and is read with the number: one step of its 65534 at most, which turns no normal by more than 0.75e-4 rad.
 bool UnpackFace(uint texel, out float3 face) {
   const float2 octahedron = saturate(float2(texel & 0xFFFFu, texel >> 16) / 65534.f) * 2.f - 1.f;
   face = float3(octahedron, 1.f - abs(octahedron.x) - abs(octahedron.y));
@@ -1204,6 +1443,104 @@ bool UnpackFace(uint texel, out float3 face) {
 // This frame's at a pixel. It looks to the camera's side: the draw's own derivatives gave it.
 bool FaceNormal(int2 pixel, out float3 face) {
   return UnpackFace(geo_normals[pixel], face);
+}
+
+// What the draw gave a pixel's own rays: its triangle's normal, to the camera's side (0: none, then a start is a finished one and its ray begins at 0),
+// and whether it is a plant's, whose matt light comes from both sides.
+// `soldier`: the flat far soldier it shows: his card's name + 1, 0 none. Or a question, which costs a ray and so waits until its rays are
+// shot (rt_camera.hlsli KnowSoldier): SOLDIER_ASK, the pixel in x and y << 15, SOLDIER_BEFORE: of last frame's picture.
+struct DrawnFace {
+  float3 normal;
+  bool plant;
+  uint soldier;
+  float3 lift;  // TerminatorLift, for the rays toward the lights (rt_camera.hlsli LiftOf; 0: none)
+};
+static const uint SOLDIER_ASK = 1u << 31;
+static const uint SOLDIER_BEFORE = 1u << 30;
+static const DrawnFace NO_DRAWN_FACE = (DrawnFace)0;  // for a caller with a finished start
+DrawnFace DrawnFaceOf(uint texel) {
+  DrawnFace face;
+  if (!UnpackFace(texel, face.normal)) face.normal = 0.f;
+  face.lift = 0.f;
+  face.plant = texel == 0xFFFFFFFFu || (texel < 0xFFFF0000u && (texel & 0x10000u) != 0u);  // a far tree's card is one without a normal
+  face.soldier = 0u;
+  return face;
+}
+static const uint TEXEL_FLAT_SOLDIER = 0xFFFFFFFEu;  // ../surface_targets.hpp FaceMark
+// The same of a pixel, whose flat soldier can be asked for then (KnowSoldier). `picture`: SOLDIER_BEFORE last frame's, 0 this one's.
+DrawnFace DrawnFaceOf(uint texel, uint2 pixel, uint picture) {
+  DrawnFace face = DrawnFaceOf(texel);
+  if (texel == TEXEL_FLAT_SOLDIER) face.soldier = SOLDIER_ASK | picture | (pixel.y << 15) | pixel.x;
+  return face;
+}
+// Whether `direction` leaves under the drawn triangle.
+bool UnderTriangle(DrawnFace face, float3 direction) { return any(face.normal != 0.f) && dot(direction, face.normal) <= 0.f; }
+// A solid takes no light from under its triangle, whatever its shading normal says [NV: RTXDI FullSample RAB_Surface.hlsli:230, :316]. A plant's
+// matt light may come through it, its shine asks UnderTriangle
+// [NV: dx12_forest scene\light_sampling.h:141-187, a torch by the triangle's normal: a leaf's matt light alone; NRD-Sample_1222 RaytracingShared.hlsli:1037, :1229 the same by the vertex normal].
+bool UnderFace(DrawnFace face, float3 direction) { return !face.plant && UnderTriangle(face, direction); }
+// The triangle for a ray toward `direction` off a surface that lets the share `through` pass (0: none): on a sheet's other side it is turned, so that the rule above asks
+// each side by itself [NV: RTXDI FullSample RAB_Surface.hlsli:316, by both normals on one side].
+DrawnFace FaceToward(DrawnFace face, float3 normal, float3 direction, float through) {
+  if (through > 0.f && dot(normal, direction) < 0.f) face.normal = -face.normal;
+  return face;
+}
+// Where a pixel's ray leaves from (where it begins: rt_camera.hlsli RayBegin): `start` its kept start (at the drawn place: that place).
+// A ray toward a point is aimed again from there, its length too [NV: RTXPT Rtxpt\RTXDI\RtxdiApplicationBridge.hlsli:572-590], else it goes through
+// the point's own surface.
+float3 RayStart(float3 start, DrawnFace face, float3 direction) { return any(face.normal != 0.f) ? OffsetRay(start, face.normal, direction) : start; }
+// The start of a ray toward a lamp or the sun at the surface on screen, and nowhere else, on a flat triangle that is painted round (R-2638): NVIDIA's lift, how
+// much of it a ray takes by Blender Cycles' rule. For the ray's start alone: the light, its chance and its distance stay those of the place itself
+// [NV: vk_gltf_renderer gltf_pathtrace.slang:823-841]. `toward`: of length 1.
+
+// How far the round surface stands over the triangle at `weights`, along the corners' blended normal: length and direction in one vector
+// [NV: RTX Remix surface_interaction.slangh:172-201, :481-505, :520-521; the same formula without Remix's two size limits: vk_lod_clusters
+// render_shading.glsl:568-585, vk_gltf_renderer get_hit.h.slang:142-152 (Hanika 2021, "Hacking the Shadow Terminator")].
+// `corners`, `normals`: the triangle's, in the rays' space, normals of any length; `face`: DrawnFace::normal, toward the camera.
+float3 TerminatorLift(float3 corners[3], float3 normals[3], float3 weights, float3 face) {
+  const float3 place = corners[0] * weights.x + corners[1] * weights.y + corners[2] * weights.z;
+  float3 lift = 0.f;
+  float3 painted = 0.f;
+  [unroll]
+  for (uint corner = 0u; corner < 3u; ++corner) {
+    const float size = dot(normals[corner], normals[corner]);
+    float3 normal = (size > 1e-12f) ? (normals[corner] * rsqrt(size)) : face;  // none, or no number: the triangle's [NV: Remix :489-496]
+    if (dot(normal, face) < 0.f) normal = -normal;                             // [NV: Remix :499-502]
+    lift -= weights[corner] * min(0.f, dot(place - corners[corner], normal)) * normal;
+    painted += weights[corner] * normal;
+  }
+  painted = (dot(painted, painted) > 1e-12f) ? normalize(painted) : face;  // [NV: Remix :504 safeNormalize]
+  return max(0.f, dot(lift, painted)) * painted;
+}
+
+// The share of `lift` a ray along `toward` takes: all where the flat side looks away from the light, none from 0.1 (about 6 degrees) inside
+// its lit half on: a lifted ray there starts past the small things that stand on the surface. [Blender Cycles, Apache-2.0:
+// kernel/light/sample.h shadow_ray_offset; 0.1 is its default.] 0 where the light is behind the painted surface [NV: gltf_pathtrace.slang:826-828].
+static const uint SMOOTH_EDGES_RULE = 1u;    // `smooth_edges` (b0's last word; 0: off): the edge rule
+static const uint SMOOTH_EDGES_NVIDIA = 2u;  // the whole lift
+static const uint SMOOTH_EDGES_KEPT = 4u;    // terminator_lift has two slices, this trace's and the last one's
+static const uint SMOOTH_EDGES_FRESH = 8u;   // the last one's is of no use: rt_lift.hlsl clears it
+float LiftShare(float3 lift, float3 face, float3 toward) {
+  if (!any(lift != 0.f)) return 0.f;
+  const float painted_side = dot(normalize(lift), toward);
+  if (painted_side <= 0.f) return 0.f;
+  if ((smooth_edges & 3u) == SMOOTH_EDGES_NVIDIA) return 1.f;  // the row's second choice: NVIDIA's lift alone
+  static const float EDGE = 0.1f;
+  const float flat_side = dot(face, toward);
+  return saturate((painted_side < EDGE) ? (2.f - (flat_side + painted_side) / EDGE) : (1.f - flat_side / EDGE));
+}
+
+// RayStart with the lift. A lifted ray's step off the face goes to the camera's side, not to the ray's
+// [NV: gltf_pathtrace.slang:826-829; Remix ray.slangh:50-60]: on the ray's side it is back under the facets beside it from about 100 m on.
+float3 LightRayStart(float3 start, DrawnFace face, float3 toward) {
+  const float share = LiftShare(face.lift, face.normal, toward);
+  return (share > 0.f) ? (OffsetRay(start, face.normal, face.normal) + face.lift * share) : RayStart(start, face, toward);
+}
+
+// UnderFace for a light: a lifted surface asks its painted side, as Remix does
+// [NV: RtxdiApplicationBridge.slangh:873, :903 with surface_interaction.slangh:505-507, :524].
+bool UnderLitFace(DrawnFace face, float3 toward) {
+  return UnderFace(face, toward) && !(LiftShare(face.lift, face.normal, toward) > 0.f);
 }
 
 Neighbours LoadNeighbours(int2 pixel) {
@@ -1412,11 +1749,13 @@ float3 DiskPoint(float3 axis, float radius, float2 u) {
 
 // A spot of the surface a planar pixel shows, `spot` (each -0.5 to 0.5) across it, from its centre: several rays a pixel
 // (Ray Tracing at Output Resolution) start from the output pixels it stands for. Half its neighbours' span each way.
-float3 PixelSpot(int2 pixel, float2 spot) {
+// Several spots a pixel [Cook 1984, Distributed Ray Tracing]. On the drawn triangle's own plane where there is one, else a spot between two triangles starts under its own.
+float3 PixelSpot(int2 pixel, float2 spot, DrawnFace face) {
   const int2 last = int2(width, height) - 1;
   const float3 across = positions[clamp(pixel + int2(1, 0), 0, last)].xyz - positions[clamp(pixel - int2(1, 0), 0, last)].xyz;
   const float3 down = positions[clamp(pixel + int2(0, 1), 0, last)].xyz - positions[clamp(pixel - int2(0, 1), 0, last)].xyz;
-  return (across * spot.x + down * spot.y) * 0.5f;
+  const float3 off = (across * spot.x + down * spot.y) * 0.5f;
+  return off - face.normal * dot(off, face.normal);
 }
 
 // The `ray`th of a pixel's spots (R2 sequence turned by `turn`), each axis -0.5 to 0.5.

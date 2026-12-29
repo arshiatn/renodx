@@ -78,8 +78,8 @@ $HelperFaults = @(
       'float3(1.f - barycentrics.x - barycentrics.y, barycentrics.yx), place);')) },
   # Wiring: a placed copy's corners' vectors stay as the mesh keeps them. Its line says how many of the turned second copies are wrong, the first ones stay right.
   # The matrix comes from a value dxc cannot know: of a constant one it makes an i96, which its own validator refuses (1.9.2609, seven kernels with micromaps: the first pass, the paths, the reflections).
-  @{ Name = 'placement'; Cells = 'decoded'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('  words.placement = object_to_world;',
-      "  const float one = (object_to_world[0].x > 1e30f ? 2.f : 1.f);`n  words.placement = float3x3(one, one - 1.f, one - 1.f, one - 1.f, one, one - 1.f, one - 1.f, one - 1.f, one);")) },
+  @{ Name = 'placement'; Cells = 'decoded'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('  HIT_CORNER_WORDS(words, i, corners, entry, object_to_world)',
+      "  const float one = (object_to_world[0].x > 1e30f ? 2.f : 1.f);`n  HIT_CORNER_WORDS(words, i, corners, entry, float3x3(one, one - 1.f, one - 1.f, one - 1.f, one, one - 1.f, one - 1.f, one - 1.f, one))")) },
   # A hit of last frame's scene reads this trace's entries.
   @{ Name = 'last_scene'; Cells = 'decoded'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @("  if (pt_asks_last) return false;`n", '')) },
   # The second colour map: its level is left out; its read is not counted, so the card keeps what the colour map's coarser level asks for.

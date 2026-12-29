@@ -84,6 +84,7 @@ float3 CacheUpdatePath(uint2 pixel, uint2 cell, uint3 seed, float4 registers[4],
   const float3 along = cross(registers[0].xyz - ndc.x * registers[3].xyz, registers[1].xyz - ndc.y * registers[3].xyz);
   float3 direction = normalize((dot(along, registers[3].xyz) < 0.f) ? -along : along);
   float3 origin = camera;
+  start_card = NO_CARD;
   float3 leaving_normal = 0.f;
   float3 throughput = 1.f;
   float3 arriving = 0.f;
@@ -105,7 +106,7 @@ float3 CacheUpdatePath(uint2 pixel, uint2 cell, uint3 seed, float4 registers[4],
     ray.TMax = SHARC_RAY_LENGTH;
     TRACE_SURFACE(query, ray)
     fade_pixel = cell;
-    if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
+    if (query.CommittedStatus() == COMMITTED_NOTHING) {
       SER_CHECK(0u)
       if (vertex != 0u) {
 #if defined(SHARC_ROOM)
@@ -135,7 +136,8 @@ float3 CacheUpdatePath(uint2 pixel, uint2 cell, uint3 seed, float4 registers[4],
     }
     const uint record_index = query.CommittedInstanceID() + query.CommittedGeometryIndex();
     const SurfacePoint surface_point = HitSurfacePoint(record_index, query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(),
-                                                       query.CommittedObjectToWorld3x4(), direction);
+                                                       query.CommittedObjectToWorld3x4(), direction, HIT_CARD(query));
+    start_card = HIT_CARD(query);
     const float3 position = surface_point.position;
     const float3 normal = surface_point.face_normal;
 #if defined(PATH_FIREFLY) || defined(RT_HIT_MATERIALS)

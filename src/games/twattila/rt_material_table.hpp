@@ -140,20 +140,23 @@ class Surfaces {
     constants_code_ = constants_shader;
   }
 
-  // Whether this frame's draws carry their materials: `asked`: its request has paths or reflections; `refused`: the helper takes none (dlaa_bridge.hpp
-  // RefusesHitMaterials). What stands in the scene without them stays: each mesh gets its corners' values as it is drawn (rt_core.hpp Capture).
-  // `*fresh`: after a pause by the player, his first asking in the middle of a scene, and with another helper the scene must come in again, as at a
-  // new battle's start [OURS OP-570: what is out of view names materials whose textures were let go].
-  bool Begin(ID3D11Device* device, bool asked, bool refused, bool* fresh) {
-    const bool on = asked && !refused && row != 0.f && !values_.empty() && dlaa_bridge::bridge.material_data != nullptr && Prepare(device);
+  // Whether this frame's draws carry their materials: `hits`: its request has paths or reflections; `corners`: Smooth Shadow Edges needs the triangles'
+  // own normals (without the hits' materials: them alone, no textures); `refused`: the helper takes none (dlaa_bridge.hpp RefusesHitMaterials). What
+  // stands in the scene without them stays: each mesh gets its corners' values as it is drawn (rt_core.hpp Capture).
+  // `*fresh`: after a pause of the hits' materials by the player, his first asking in the middle of a scene, and with another helper the scene must come
+  // in again, as at a new battle's start [OURS OP-570: what is out of view names materials whose textures were let go].
+  bool Begin(ID3D11Device* device, bool hits, bool corners, bool refused, bool* fresh) {
+    const bool textures = hits && !refused && row != 0.f;
+    const bool on = (textures || (corners && !refused)) && !values_.empty() && dlaa_bridge::bridge.material_data != nullptr && Prepare(device);
     const uint32_t helper = dlaa_bridge::bridge.restarts;
     // Off by the helper's own word (its wait, a refusal) it holds none, and what stands gets its values as it is drawn. Off by the player, from the
     // scene's start on too: its cut-outs were built without the flag that lets a fading one leave its micromaps out (rt_d3d12.hpp OmmsOff). With them
-    // on from the start nothing comes in twice: without a helper, the only other reason, nothing was traced.
-    stale_ = stale_ || (!on && !refused);
-    *fresh = on && (stale_ || helper != helper_);
-    stale_ = stale_ && !on;
+    // on from the start nothing comes in twice: without a helper, the only other reason, nothing was traced. Corners alone are off, too: they name no texture.
+    stale_ = stale_ || (!(on && textures) && !refused);
+    *fresh = on && ((textures && stale_) || helper != helper_);
+    stale_ = stale_ && !(on && textures);
     on_ = on;
+    corners_alone_ = on && !textures;
     helper_ = helper;
     // Off, whatever the reason (no room in the helper, the row): the buffers go once the helper is done with the last request that named them, for it
     // opens them by their handles [NV: KickstartRT interop_d3d11/src/PersistentWorkingSet.cpp:116-169, :172-203: a D3D11 buffer opened in D3D12 goes
@@ -169,6 +172,7 @@ class Surfaces {
     return on;
   }
   [[nodiscard]] bool On() const { return on_; }
+  [[nodiscard]] bool CornersAlone() const { return corners_alone_; }
 
   // The side of the ground's levels (rt_terrain_bake.hpp Use), from the budget that the helper has for the hits' textures: the largest that
   // leaves room for a median battle frame's textures whole, never larger again within a scene. 0: this frame's rays ask for no materials, or
@@ -182,7 +186,7 @@ class Surfaces {
     const auto* shared = dlaa_bridge::bridge.shared;
     const bool refused = shared != nullptr
                          && std::atomic_ref(const_cast<uint32_t&>(shared->rt_ground_held)).load(std::memory_order_acquire) == dlaa_bridge::RT_GROUND_REFUSED;
-    if (!on_ || budget == 0 || refused) {
+    if (!on_ || corners_alone_ || budget == 0 || refused) {
       ground_size_ = 0;
       return 0;
     }
@@ -833,7 +837,7 @@ class Surfaces {
     if (writer.samplers != 0) native->PSGetSamplers(0, writer.samplers, samplers.data());
     dlaa_bridge::RtMaterial record = {.form = form};
     const bool floor = (form & MATERIAL_KIND) == MATERIAL_KIND_FLOOR;
-    for (size_t index = 0; index < (floor ? 1u : MATERIAL_MAPS); ++index) {
+    for (size_t index = 0; index < (corners_alone_ ? 0u : (floor ? 1u : MATERIAL_MAPS)); ++index) {
       const auto role = static_cast<size_t>(RoleOf(index));
       const uint8_t slot = writer.map.textures[role];
       if (slot == NO_SLOT || views[slot] == nullptr) {
@@ -913,6 +917,7 @@ class Surfaces {
   ComPtr<ID3D11Buffer> moving_values_;    // RT_MOVING_VALUES corners of a frame's moving draws
   std::array<uint64_t, 4> handles_ = {};
   uint32_t values_generation_ = 0;
+  bool corners_alone_ = false;  // Begin
   Streamed constants_shader_;
   std::unordered_map<uint32_t, Shaders> shaders_;  // by the game's vertex shader
   std::unordered_map<uint32_t, std::unique_ptr<Writer>> writers_;  // by the game's pixel shader; null: it has no material

@@ -14,9 +14,11 @@
 #include "./rt_gi_bridge.hlsli"
 #define RTXDI_LoadGIReservoir     GiLoadReservoir
 #define RTXDI_CombineGIReservoirs GiCombineReservoirs
+#define RAB_GetTemporalConservativeVisibility(surface, previous, place) GiVisibleTemporal(surface, previous, place, curReservoir.normal)
 #include "Rtxdi/GI/TemporalResampling.hlsli"
 #undef RTXDI_LoadGIReservoir
 #undef RTXDI_CombineGIReservoirs
+#undef RAB_GetTemporalConservativeVisibility
 #include "./rt_pt_boiling.hlsli"
 #include "Rtxdi/GI/BoilingFilter.hlsli"
 
@@ -36,7 +38,8 @@ void main(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThreadID) {
     const uint2 packed = PackGiSurface(surface_normal[texel].xyz, guides ? guide_albedo[pixel].rgb : UNSEEN_ALBEDO, guides ? guide_roughness[pixel] : 1.f,
                                        guides ? Luminance(guide_specular_albedo[pixel].rgb) : 0.f);
     gi_surfaces[REUSE_SET][texel] = packed;
-    surface = GiWithBack(GiSurface(surface_origins[REUSE_SET][texel], packed, false), texel, surface_origins[REUSE_SET][texel], false);
+    const float4 start = surface_origins[REUSE_SET][texel];
+    surface = GiWithBack(GiSurface(start, packed, DrawnFaceAt(int2(pixel), start), false), texel, start, false);
   }
   RTXDI_GIReservoir reservoir = RTXDI_EmptyGIReservoir();
   if (RAB_IsSurfaceValid(surface)) {
