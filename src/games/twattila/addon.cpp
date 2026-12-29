@@ -4275,6 +4275,31 @@ void ConfigureAddon() {
         .labels = {"Off", "On"},
         .is_enabled = [] { return aa_sliders.dlss_input == 0.f; },
     });
+    // Before the page takes its rows: these two stand beside its other shadow rows, and wait for the plugin as they do.
+    settings.insert(std::ranges::find(settings, "GraphicsShadowMapSize", &renodx::utils::settings::Setting::key),
+                    new renodx::utils::settings::Setting{
+                        .key = "GraphicsSteadyShadowMaps",
+                        .binding = &steady_shadow_maps_row,
+                        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+                        .default_value = STEADY_SHADOW_MAPS_DEFAULT,
+                        .label = "Steady Shadow Maps",
+                        .section = "Graphics (Experimental)",
+                        .tooltip = "Shadow edges stay still while the camera moves. Shadows farther than about 50 m get softer and\n"
+                                   "start a little away from their objects: Shadow Map Size 8192 makes up for it, 2048 (until a\n"
+                                   "restart, or with the UI 4K mod) makes it stronger. In battles, without ray-traced shadows.",
+                        .labels = {"Off", "On"},
+                    });
+    settings.push_back(new renodx::utils::settings::Setting{
+        .key = "RayTracingSoldiersOutOfView",
+        .binding = &soldiers_out_of_view_row,
+        .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+        .default_value = twattila::soldier_reach::DEFAULT_PLACE,
+        .label = "Soldiers Out of View",
+        .section = "Graphics (Experimental)",
+        .tooltip = "Battles: soldiers up to this far outside the picture still cast shadows and show in reflections.\n"
+                   "Farther: heavier. In very big battles the distance shrinks by itself.",
+        .labels = {"Off", "50 m", "100 m", "200 m", "All"},
+    });
   }
   // Graphics 1 of 2's layout (graphics_page.hpp), then Settings Mode's pages.
   twattila::graphics_page::Apply(&settings, {.aa = &aa_sliders, .sss = &sss_sliders, .rt = &rt_sliders, .ssao_mode = &shader_injection.ssao_mode,
@@ -4360,30 +4385,6 @@ void ConfigureAddon() {
                         .tint = RESTART_TINT,
                         .is_visible = [] { return twattila::attila64_plugin_link::ValuesPending(); },
                     });
-    settings.insert(std::ranges::find(settings, "GraphicsShadowMapSize", &renodx::utils::settings::Setting::key),
-                    new renodx::utils::settings::Setting{
-                        .key = "GraphicsSteadyShadowMaps",
-                        .binding = &steady_shadow_maps_row,
-                        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-                        .default_value = STEADY_SHADOW_MAPS_DEFAULT,
-                        .label = "Steady Shadow Maps",
-                        .section = "Graphics (Experimental)",
-                        .tooltip = "Shadow edges stay still while the camera moves. Shadows farther than about 50 m get softer and\n"
-                                   "start a little away from their objects: Shadow Map Size 8192 makes up for it, 2048 (until a\n"
-                                   "restart, or with the UI 4K mod) makes it stronger. In battles, without ray-traced shadows.",
-                        .labels = {"Off", "On"},
-                    });
-    settings.push_back(new renodx::utils::settings::Setting{
-        .key = "RayTracingSoldiersOutOfView",
-        .binding = &soldiers_out_of_view_row,
-        .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-        .default_value = twattila::soldier_reach::DEFAULT_PLACE,
-        .label = "Soldiers Out of View",
-        .section = "Graphics (Experimental)",
-        .tooltip = "Battles: soldiers up to this far outside the picture still cast shadows and show in reflections.\n"
-                   "Farther: heavier. In very big battles the distance shrinks by itself.",
-        .labels = {"Off", "50 m", "100 m", "200 m", "All"},
-    });
     // Shadow Map Size's restart note, right after its row and in its section (the plugin patches the sizes at the next
     // start): while the row shows.
     const auto shadow_map_row = std::ranges::find(settings, "GraphicsShadowMapSize", &renodx::utils::settings::Setting::key);

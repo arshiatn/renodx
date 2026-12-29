@@ -15,7 +15,8 @@
 // D8 (12-25) other cards. Without DXR 1.1 (the helper's NO_RAY_TRACING): no ray-traced effect asked for, one line under each of
 //    the four methods and no other reason beside it (without an upscaler either), no scene for a game's own Settings; with it no such
 //    line. DLSS refused: Ray Reconstruction counts as off,
-//    the page says why FSR runs. The rows of swaying copies (Mega Geometry's) under More Options on NVIDIA alone.
+//    the page says why FSR runs. The rows of swaying copies (Mega Geometry's) under More Options on NVIDIA alone. (12-29) The rows of the
+//    game's shadow maps with Ray-Traced Shadows chosen: hidden while the rays run, shown where none can (no upscaler, the card).
 // D9 (12-24, OLD25 S1) Grass Shadow Fix, NRD's: greyed while Ray Reconstruction denoises, not where it is only chosen (nothing ray-traced,
 //    its DLL missing, DLSS refused).
 // D10 (12-24, OLD25 S2) one Custom Render Scale, shown under Custom alone; the live slider of its key, which made the upscaler start again
@@ -79,6 +80,7 @@ static std::vector<Setting*> Rows(feature::AaSliders* sliders, page::Bindings bi
   feature::AppendAa(&settings, sliders, render_scale, render_scale, !render_scale);
   twattila::rt_scene::AppendSettings(&settings, &ray_sliders, sliders, true, true, feature::AA_SECTION, &strength);
   settings.push_back(new Setting{.key = "ssao_sky", .value_type = renodx::utils::settings::SettingValueType::BOOLEAN, .section = twattila::lighting_settings::AO_SECTION});
+  settings.push_back(new Setting{.key = "GraphicsShadowMapSize", .value_type = renodx::utils::settings::SettingValueType::INTEGER, .section = "Graphics (Experimental)"});
   settings.push_back(new Setting{.key = "SharperGround", .binding = &sharper_ground, .value_type = renodx::utils::settings::SettingValueType::BOOLEAN, .section = feature::AA_SECTION});
   bindings.aa = sliders;
   bindings.sss = &shadows;
@@ -262,6 +264,16 @@ int main() {
   bridge.rays_refused = false;
   Check(lines("need an upscaler") == 4 && lines("can't trace rays") == 0, "D8 a card with rays, no upscaler: the upscaler's reason alone");
   Check(!scene_refused && twattila::rt_scene::internal::Enabled(), "D8 rays asked for by a game's own Settings: no scene for a card without them");
+  const Setting* const map_size = find(other_cards, "GraphicsShadowMapSize");
+  const auto maps_shown = [&](float method, bool rays_refused) {
+    sliders.method = method;
+    bridge.rays_refused = rays_refused;
+    const bool shown = map_size != nullptr && map_size->is_visible();
+    bridge.rays_refused = false;
+    return shown;
+  };
+  Check(!maps_shown(6.f, false) && maps_shown(0.f, false) && maps_shown(6.f, true),
+        "D8 Ray-Traced Shadows chosen: Shadow Map Size hidden while the rays run, shown without an upscaler and on a card without rays");
   sliders.method = 5.f;
   sliders.ray_reconstruction = 1.f;
   const bool reconstructs = feature::Reconstructing(sliders);

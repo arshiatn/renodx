@@ -252,6 +252,11 @@
 - Fixed: one broken pixel could stay as a growing black or bright spot (TAA, Global Illumination, reflections, Smoke Light).
   (Not run in game.)
 
+## Dev, fewer rows on the Graphics pages (2026-12-29; 64-bit; built only, not installed, not run in game)
+
+- Fixed (64-bit): **Steady Shadow Maps** and **Soldiers Out of View** stand on Graphics 1 of 2, with the other shadow rows. (Not run in
+  game.)
+
 ## Dev, RT/PT Quality (2026-12-25; 64-bit; written only, not built, not run in game)
 
 - Under the presets **Reset**, **No RT/PT** and **RT/PT**: the row's levels are the tables in `rays_preset.hpp` (`LEVEL_TABLES`), its rule for

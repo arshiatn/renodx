@@ -1446,10 +1446,11 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                           [shadow_methods](int place) { ChooseShadows(shadow_methods[place]); }));
     add_rays_notes(section, [b] { return ShadowMethodOf(b) == SHADOW_RAYS; });
     // The game's shadow maps' size and the UI 4K mod's lock on it (Graphics 2 of 2's before v120): Bend's shadows draw over
-    // the game's maps too, and so do the rays where they multiply them (always, or with Rays Replace Shadow Maps off). Of
-    // Bend's rows only Length on the page, the rest and the smoke's shadows without rays under More Options (ATN).
+    // the game's maps too, and so do the rays where they multiply them (always, or with Rays Replace Shadow Maps off). The maps
+    // also stay where Ray-Traced is chosen and no ray can run (no upscaler, the card, the game's MSAA). Of Bend's rows only
+    // Length on the page, the rest and the smoke's shadows without rays under More Options (ATN).
     const auto game_maps = [b] {
-      return ShadowMethodOf(b) != SHADOW_RAYS || b.rays_multiply_maps || (b.rays_replace_maps != nullptr && *b.rays_replace_maps == 0.f);
+      return !rt_scene::SettingsOf(*b.rt, *b.aa, 1.f).sun_shadows || b.rays_multiply_maps || (b.rays_replace_maps != nullptr && *b.rays_replace_maps == 0.f);
     };
     page.Take({.match = "GraphicsSteadyShadowMaps", .section = section, .shown = game_maps, .only_some_games = true});
     page.Take({.match = "GraphicsShadowMapSize", .section = section, .shown = game_maps, .only_some_games = true});
