@@ -314,6 +314,7 @@ class Picture {
     return places;
   }
   uint32_t smoke_store = 0;   // rt_camera.hlsli's: whether a pass meets PutSmoke's cards, and what lights them
+  uint32_t more_lights_in_bounce = 0;  // PathConstants', beside the picture's own
   // The Light Bounce's own paths and ReSTIR GI's passes (sheet_hybrid.hpp) in ReSTIR PT's place: built without its defines, these flags beside the
   // rest. And the reaches of the paths (PathConstants').
   std::optional<uint32_t> hybrid_flags;
@@ -563,7 +564,7 @@ class Picture {
                                  .bounce_range = bounce_range,
                                  .sky_range = sky_range,
                                  .path_samples = path_samples,
-                                 .lights_in_bounce = ((torch_light_in_paths || torch_cells) ? LIGHTS_IN_PATHS : 0u) | (torch_cells ? LIGHTS_REGIR : 0u),
+                                 .lights_in_bounce = ((torch_light_in_paths || torch_cells) ? LIGHTS_IN_PATHS : 0u) | (torch_cells ? LIGHTS_REGIR : 0u) | more_lights_in_bounce,
                                  .probe_mode = probe_mode,
                                  .smoke_store = smoke_store};
     paths.others[6] = std::bit_cast<uint32_t>(cone_voxels);

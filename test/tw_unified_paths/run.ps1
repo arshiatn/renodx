@@ -190,7 +190,9 @@ $mutants = @(
   @{ N = 82; Gate = 1; File = 'rt_scene.hpp'; What = 'whole reflections ask their own ReSTIR'; Anchor = '.reflection_own = !internal::WholeReflections() && ('
      Edit = '.reflection_own = (!internal::WholeReflections() || tw_unified_mutant == 82) && (' },
   @{ N = 83; Gate = 1; File = 'rt_scene.hpp'; What = 'Far Water From Waves without whole reflections'; Anchor = 'const bool far_water = internal::WholeReflections() && '
-     Edit = 'const bool far_water = (internal::WholeReflections() || tw_unified_mutant == 83) && ' },
+     Edit = 'const bool far_water = (internal::WholeReflections() || tw_unified_mutant == 83) && (!unified || tw_unified_mutant != 344) && ' },
+  # 344's edit is mutant 83's line, as 84's is 81's.
+  @{ N = 344; Gate = 1; File = 'rt_scene.hpp'; What = 'Far Water rests with ReSTIR PT'; Anchor = '.flat_water = far_water && '; Edit = '.flat_water = far_water && ' },
   # 84's edit is mutant 81's line.
   @{ N = 84; Gate = 9; File = 'rt_scene.hpp'; What = 'the bounce shares its samples for whole reflections'; Anchor = '.far_water = far_water,'; Edit = '.far_water = far_water,' },
   @{ N = 90; Gate = 11; File = 'graphics_page.hpp'; What = 'Faster AO there at Half Resolution'; Anchor = 'b.rt->ambient_quarter != 2.f && '

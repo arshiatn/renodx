@@ -11889,6 +11889,7 @@ class RtScene12 {
             water_words.smoke_store = constants.smoke_store;  // this request's, as the structure bound with it
             water_words.flags &= ~(torches ? 0u : PATH_LOCAL_LIGHTS);
             water_words.lights_in_bounce &= ~((torch_light ? 0u : LIGHTS_IN_PATHS) | (regir ? 0u : LIGHTS_REGIR));
+            water_words.lights_in_bounce |= constants.lights_in_bounce & LIGHTS_WATER_LOBE;
 #if defined(CONTROL_WATER_OWN_WORDS)
             water_words.lights_in_bounce = constants.lights_in_bounce & ~(LIGHTS_IN_PATHS | LIGHTS_REGIR);  // tests only: the reflections' own without their torch row
 #endif

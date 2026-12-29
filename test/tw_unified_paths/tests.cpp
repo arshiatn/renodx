@@ -532,8 +532,8 @@ static bool Rows(Scene* /*scene*/) {
 #endif
     EXPECT(map() == want);
   }
-  // Far Water From Waves: beside the whole reflections alone, whose sky a river's rays bring; in ReSTIR PT, or without water reflections, the row
-  // changes nothing. Whole, neither reuse is asked, whatever the row says.
+  // Far Water From Waves: beside the whole reflections alone, whose sky a river's rays bring; in ReSTIR PT too, whose water pass draws
+  // the same facets. Without water reflections the row changes nothing. Whole, neither reuse is asked, whatever the row says.
   static constexpr std::array<uint8_t, 1> ANY_COPY = {};
   auto& copy = core::internal::host.environment_copy;
   const auto host_copy = copy;
@@ -558,7 +558,12 @@ static bool Rows(Scene* /*scene*/) {
     want.flat_water = whole;  // Flatter Waves: the same request, another build of the water
     EXPECT(with(2.f) == want);
     sliders.unified = 1.f;
-    EXPECT(with(1.f) == with(0.f) && with(2.f) == with(0.f) && with(1.f).reflection_own == (!whole && reuse != 0.f));
+    want = with(0.f);
+    EXPECT(!want.far_water && want.unified && want.reflection_own == (!whole && reuse != 0.f));
+    want.far_water = whole;
+    EXPECT(with(1.f) == want);
+    want.flat_water = whole;
+    EXPECT(with(2.f) == want);
     sliders.unified = 0.f;
     sliders.water_reflections = 0.f;
     EXPECT(with(1.f) == with(0.f) && with(2.f) == with(0.f));

@@ -370,7 +370,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
     }
   }
   // Both forms: the split's sky is the environment along the pixel's one random wave: a river's rays bring theirs only whole.
-  const bool far_water = internal::WholeReflections() && sliders.far_water != 0.f && sliders.reflections != 0.f && sliders.water_reflections != 0.f && dlaa && !unified;
+  const bool far_water = internal::WholeReflections() && sliders.far_water != 0.f && sliders.reflections != 0.f && sliders.water_reflections != 0.f && dlaa;
   Settings settings = {
       .sun_shadows = sliders.sun_shadows != 0.f && dlaa,
       .ambient_occlusion = sliders.ambient_occlusion != 0.f && dlaa && !path_ambient,
@@ -4499,11 +4499,10 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
             .tooltip = "How rivers reflect when you look low over them.\n"
                        "From Waves: no specks far away, soft up close, the sun's path up to the horizon.\n"
                        "Flatter Waves: a calm mirror far away, sharper up close.\n"
-                       "Heavier. Not with ReSTIR PT.",
+                       "Heavier.",
             .labels = {"Off", "From Waves", "Flatter Waves"},
             .is_enabled = [sliders, aa] {
-              return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f && sliders->water_reflections != 0.f
-                     && !SettingsOf(*sliders, *aa, 1.f).unified;
+              return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f && sliders->water_reflections != 0.f;
             },
             .is_visible = [] { return internal::water_lobe_written != nullptr; },
         },

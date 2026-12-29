@@ -6,11 +6,11 @@
 # -Rtxdi: RTXDI-Library's root (build\downloads' extracted b67f61cd). -Agility: the folder of the Agility SDK's D3D12Core.dll,
 # which the _omm form of the leaves with holes needs (without it Windows' own D3D12, and that form is not run). -Out: the
 # programs' folder. -Hard: the most seconds the card may take for a part (hits takes 1,800, sky_kept 900). -Parts: some of the card's parts (a,b; default $every). -BuildOnly: the programs and their shaders (in a build slot: tw_translate_ahead.ps1); -NoBuild: the tests with the programs as they are (so no build
-# slot waits for the card). -Other: another tree whose initial pass gives the same light (parts level, sky_same and sky_slots: the road before the picked sky), or whose passes know no sheet (part sheets; sheets_hybrid: the hybrid's).
+# slot waits for the card). -Other: another tree whose initial pass gives the same light (parts level, sky_same and sky_slots: the road before the picked sky), or whose passes know no sheet (part sheets; sheets_hybrid: the hybrid's) or no waves of far water (part water_waves).
 param([string]$Bin = '', [string]$Rtxdi = '', [string]$Agility = '', [string]$Out = '', [int]$Hard = 3600, [string[]]$Parts = @(), [switch]$BuildOnly, [switch]$NoBuild, [int]$AtOnce = 6, [string]$Other = '')
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\part_names.ps1')
-$every = 'module', 'temporal', 'spatial', 'light', 'uncovered', 'still', 'holes', 'nearing', 'sky', 'overhang', 'nrd', 'shine', 'plants', 'sheets', 'sheets_hybrid', 'dark', 'hits', 'slots', 'lights', 'level', 'leaf', 'water', 'water_smoke', 'haze', 'smoke', 'two_slots', 'forms', 'cells', 'sky_pick', 'sky_kept', 'sky_same', 'sky_slots', 'sky_slots_kept', 'sky_slots_same', 'faces', 'odd'
+$every = 'module', 'temporal', 'spatial', 'light', 'uncovered', 'still', 'holes', 'nearing', 'sky', 'overhang', 'nrd', 'shine', 'plants', 'sheets', 'sheets_hybrid', 'dark', 'hits', 'slots', 'lights', 'level', 'leaf', 'water', 'water_smoke', 'water_waves', 'haze', 'smoke', 'two_slots', 'forms', 'cells', 'sky_pick', 'sky_kept', 'sky_same', 'sky_slots', 'sky_slots_kept', 'sky_slots_same', 'faces', 'odd'
 $Parts = if ($Parts) { Get-PartNames $Parts $every } else { $every }
 $Parts = @($Parts | ForEach-Object { $_; if ($_ -eq 'shine') { 'shine_large' } })
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -28,7 +28,7 @@ if (-not $NoBuild) {
     Copy-Item -Path "$Agility\*.dll" -Destination (Join-Path $Out 'D3D12') -Force
   }
   # The words the helper gives the water's pass, by its own lines (water.hpp): their struct, the bits they name and the block that fills them;
-  # the line of the smoke left out where a planted fault says so.
+  # the line of the smoke or of far water's waves left out where a planted fault says so.
   $helper = [IO.File]::ReadAllText((Join-Path $repairRoot 'src\games\twattila\dlaa_helper\rt_d3d12.hpp')).Replace("`r`n", "`n")
   function Get-HelperText([string]$first, [string]$last) {
     $at = $helper.IndexOf($first, [StringComparison]::Ordinal)
@@ -37,13 +37,14 @@ if (-not $NoBuild) {
     if ($end -lt 0) { throw "rt_d3d12.hpp: no end of $first" }
     $helper.Substring($at, $end - $at + $last.Length)
   }
-  $bits = 'PATH_REFLECT_FOG', 'PATH_LOCAL_LIGHTS', 'LIGHTS_IN_PATHS', 'LIGHTS_REGIR' | ForEach-Object { Get-HelperText "static constexpr uint32_t $_ = " ';' }
+  $bits = 'PATH_REFLECT_FOG', 'PATH_LOCAL_LIGHTS', 'LIGHTS_IN_PATHS', 'LIGHTS_REGIR', 'LIGHTS_WATER_LOBE' | ForEach-Object { Get-HelperText "static constexpr uint32_t $_ = " ';' }
   $words = (Get-HelperText 'PathConstants water_words = pt_words_;' 'std::memcpy(slot.paths_data + PATHS_BYTES, &water_words').Replace('std::memcpy(slot.paths_data + PATHS_BYTES, &water_words', '')
   $smoke = 'water_words.smoke_store = constants.smoke_store;'
-  if (([regex]::Matches($words, [regex]::Escape($smoke))).Count -ne 1) { throw "rt_d3d12.hpp, the water's words: not found once: $smoke" }
+  $waves = 'water_words.lights_in_bounce |= constants.lights_in_bounce & LIGHTS_WATER_LOBE;'
+  foreach ($line in $smoke, $waves) { if (([regex]::Matches($words, [regex]::Escape($line))).Count -ne 1) { throw "rt_d3d12.hpp, the water's words: not found once: $line" } }
   $header = "#pragma once`n#include <array>`n#include <cstdint>`nnamespace tw_rt_pt::host {`n$($bits -join "`n")`n$(Get-HelperText 'struct PathConstants {' "`n  };")`n" +
-            "inline PathConstants WaterWords(const PathConstants& pt_words_, const PathConstants& constants, bool torches, bool torch_light, bool regir, bool smoke_left_out) {`n" +
-            "$($words.Replace($smoke, "if (!smoke_left_out) $smoke"))`nreturn water_words;`n}`n}  // namespace tw_rt_pt::host`n"
+            "inline PathConstants WaterWords(const PathConstants& pt_words_, const PathConstants& constants, bool torches, bool torch_light, bool regir, bool smoke_left_out, bool waves_left_out) {`n" +
+            "$($words.Replace($smoke, "if (!smoke_left_out) $smoke").Replace($waves, "if (!waves_left_out) $waves"))`nreturn water_words;`n}`n}  // namespace tw_rt_pt::host`n"
   [IO.File]::WriteAllText((Join-Path $Out 'helper_water_words.hpp'), $header, (New-Object System.Text.UTF8Encoding $false))
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
@@ -55,7 +56,7 @@ if (-not $NoBuild) {
   }
 }
 $exeOf = { param($part) Join-Path $Out $(switch ($part) { 'odd' { 'rt_pt_odd.exe' } 'shine_large' { 'rt_pt_large.exe' } default { 'rt_pt.exe' } }) }
-$argumentsOf = { param($part) @($repairRoot, $Bin, "$Rtxdi\Include", $part) + @($Other | Where-Object { $_ -and $part -in 'level', 'sheets', 'sheets_hybrid', 'sky_same', 'sky_slots' }) }
+$argumentsOf = { param($part) @($repairRoot, $Bin, "$Rtxdi\Include", $part) + @($Other | Where-Object { $_ -and $part -in 'level', 'sheets', 'sheets_hybrid', 'sky_same', 'sky_slots', 'water_waves' }) }
 if ($BuildOnly) {
   . (Join-Path $PSScriptRoot '..\tw_translate_ahead.ps1')
   Invoke-TranslateAhead -Folder $Out -Runs @($Parts | ForEach-Object { @{ Exe = & $exeOf $_; Arguments = & $argumentsOf $_; Note = $_ } })

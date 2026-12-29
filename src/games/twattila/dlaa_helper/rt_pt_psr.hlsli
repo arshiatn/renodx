@@ -34,8 +34,8 @@ RWTexture2D<float4> pt_psr_picture : register(u183);
 #else
 RWTexture2D<float> pt_psr_depth : register(u183);      // Matched ReSTIR Neighbours alone (else null): the picture's view depth
 #endif
-// Minus the stamp: the water's (rt_pt_water.hlsl), whose planes hold the share of the mirrored light in motion.x, the water's own specular
-// albedo in the normal's place, and what it mirrors in the others.
+// Minus the stamp: the water's (rt_pt_water.hlsl), whose planes hold the share of the mirrored light in motion.x, 1 + the roughness
+// of a river's waves in motion.z (0: near water), the water's own specular albedo in the normal's place, and what it mirrors in the others.
 #define PT_PSR_STAMP float((g_Const.runtime.frameIndex & 0x7FFFFFu) + 1u)
 
 struct PtPsr {

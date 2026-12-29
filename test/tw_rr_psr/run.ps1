@@ -1,5 +1,5 @@
 # The hand-over of what the mirrors show to Ray Reconstruction (tests.cpp), on the graphics card under a shared ticket of the maintainer's
-# GPU lock where there is one: the test, then its thirteen planted faults, each of which must fail at every check it names.
+# GPU lock where there is one: the test, then its fourteen planted faults, each of which must fail at every check it names.
 # -Bin: the folder of dxc.exe (the repository's bin; a worktree without one: the main checkout's). -Out: the programs' folder.
 # -BuildOnly: the programs only; -RunOnly: the tests with the programs as they are (a build slot is not held while the run waits).
 # -Helper <folder>: instead of those the fog and Shine Detail through that folder's renodx-tw-dlaa64.exe (helper.cpp), which needs nvngx_dlssd.dll beside it.
@@ -14,6 +14,7 @@ Set-Location -LiteralPath $Out
 $programs = @(@{ Name = 'rr_psr'; Define = @(); Line = '' },
               @{ Name = 'rr_psr_water_kept'; Define = @(); Shader = 'MUTANT_WATER_KEPT'; Line = "FAIL the water's third layer, R8G8B8A8_UNORM: " },
               @{ Name = 'rr_psr_water_turned'; Define = @(); Shader = 'MUTANT_WATER_COLOURS_TURNED'; Line = "FAIL the water's third layer, R8G8B8A8_UNORM: " },
+              @{ Name = 'rr_psr_water_waves_smooth'; Define = @(); Shader = 'MUTANT_WATER_WAVES_SMOOTH'; Line = "FAIL the water's third layer, R8G8B8A8_UNORM: " },
               @{ Name = 'rr_psr_water_sky_first'; Define = @(); Shader = 'MUTANT_WATER_SKY_FIRST'; Line = 'FAIL a sky in the water, R8G8B8A8_UNORM: ' },
               @{ Name = 'rr_psr_no_floor'; Define = @(); Shader = 'MUTANT_PSR_NO_FLOOR'; Line = 'FAIL the colour guides in R11G11B10_FLOAT' },
               @{ Name = 'rr_psr_frame_before'; Define = @('/DCONTROL_PSR_FRAME_BEFORE'); Line = 'FAIL the planes after them' },
@@ -85,5 +86,5 @@ foreach ($program in $programs) {
     }
   }
 }
-'MIRROR GUIDES: the hand-over, the fog and Shine Detail PASS, all thirteen planted faults seen'
+'MIRROR GUIDES: the hand-over, the fog and Shine Detail PASS, all fourteen planted faults seen'
 $global:LASTEXITCODE = 0  # the last program's was its planted fault's

@@ -394,7 +394,7 @@
 
 - New: **Far Water From Waves (Experimental)**, under Ray-Traced Water Reflections, off by default: rivers and water planes far away reflect as
   rough water, with all the waves a pixel holds, instead of one random wave a pixel, which glitters. NVIDIA WaveWorks' way to filter
-  waves; the rays and Ray Reconstruction (or the other denoisers) get the same waves. Not with ReSTIR PT.
+  waves; the rays and Ray Reconstruction (or the other denoisers) get the same waves. With ReSTIR PT too (since 2026-12-29).
   How much a far river reflects is the mean over the same waves too (the game's own curve), so it is about as bright as before (in some
   directions up to a fifth brighter), without the glitter. Near water, lakes and the sea keep the game's blur; on a river it fades out
   where a pixel holds many waves.
@@ -410,7 +410,7 @@
   dark rings can show on them. The sun's glitter stays the game's, on the same flatter waves: its path ends nearer to you. The river's bed looks as before.
 - Seas and lakes keep their waves. While the row is on, Ray Reconstruction, NRD or AMD's denoiser cleans all reflections alone:
   Steadier Water Reflections and our own smoothing rest too.
-- Tests: `test/tw_far_water`, `test/tw_rt_open_sky` part 17.
+- Tests: `test/tw_far_water`, `test/tw_rt_open_sky` part 17; with ReSTIR PT `test/tw_rt_pt` part water_waves and `test/tw_rr_psr`.
 
 ## Dev, water caustics from the game's own waves (2026-12-23; 64-bit; built and tested on the graphics card, not run in game; on since 12-26)
 
