@@ -17,6 +17,7 @@ cbuffer Frame : register(b0) {
   uint guide;             // what the shine guide holds, the GUIDE_ values
   float roughness_steps;  // of the roughness guide: 255 or 65535
   uint probe;             // 1: the squares 1 to 5 hold PROBED and a shine colour of 1, so that the guide holds the factor alone
+  float motion_sign;      // 1; planted fault: -1
 };
 
 static const uint GUIDE_PLAIN = 0u;   // the shine's colour, NVIDIA's guide
@@ -80,7 +81,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   if (guide == GUIDE_FACTOR || guide == GUIDE_ALPHA) shown = saturate(shown);
 
   depth[id.xy] = HardwareDepth(20.f);
-  motion[id.xy] = float2(-slide, 0.f);  // where it was, from where it is
+  motion[id.xy] = float2(-slide * motion_sign, 0.f);  // where it was, from where it is
   diffuse_albedo[id.xy] = RrDiffuseAlbedo(matte, shown);
   specular_albedo[id.xy] = shown;
   normals[id.xy] = float4(0.f, 0.f, -1.f, 0.f);

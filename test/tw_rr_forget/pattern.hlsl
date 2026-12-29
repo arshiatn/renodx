@@ -15,6 +15,7 @@ cbuffer Frame : register(b0) {
   uint marked_at;     // the frame of the squares' marks
   float mark;         // the mask's value there
   float mark_shift;   // planted fault: the marks this far to the right
+  float motion_sign;  // 1; planted fault: -1
 };
 
 static const float SLIDE = 3.f;  // the squares 7 and 8, a frame
@@ -48,7 +49,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   }
   color[id.xy] = float4(shown * OneRay(Random(id.xy, frame, seed, 0u).x), 1.f);
   depth[id.xy] = HardwareDepth(metres);
-  motion[id.xy] = float2((square == 8u) ? -SLIDE * (size.x / OUTPUT_WIDTH) : 0.f, 0.f);  // where it was, from where it is
+  motion[id.xy] = float2((square == 8u) ? -SLIDE * motion_sign * (size.x / OUTPUT_WIDTH) : 0.f, 0.f);  // where it was, from where it is
   diffuse_albedo[id.xy] = guide;
   specular_albedo[id.xy] = 0.04f;
   normals[id.xy] = float4(normal, 0.f);

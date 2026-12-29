@@ -16,13 +16,16 @@
 //   3 ARMOUR      as 1, a metal                                7 RANGE   roughness .084 to .32, Attila's own
 //   4 EDGE        roughness .05 beside .4                      8 WATER   roughness .03
 // The arms, a new feature each: g0 NVIDIA's guide, g0b again, g1 times the factor, ended at 1 (RTX Remix), g2 not ended, g3 a shine guide
-// of 0, g4 g1 with the roughness guide in 16 bits, f1 the factor of alpha (planted fault). Preset F at 3840 x 2160 and 2560 x 1440, two
+// of 0, g4 g1 with the roughness guide in 16 bits; planted faults: f1 the factor of alpha, j1 g0 with the jitter's sign turned, m1 g0 with
+// the motion's (where the wall slides). Preset F at 3840 x 2160 and 2560 x 1440, two
 // seeds, the wall still and sliding half a render pixel a frame; Default for g0 and g1 of the first: is it F, bit by bit?
 //
 // tests.exe judge: the measure and the bars alone, no card: made-up pictures and numbers.
 // tests.exe layer <folder of nvngx_dlssd.dll>: four frames of g1 with D3D12's debug layer.
-// tests.exe run <folder> <folder for the pictures> [alpha]: all arms and the verdict; `alpha` (run.ps1 -Fault alpha): g1 is f1, must be red.
-// Exit: 0 the controls hold (the answers are the text), 1 one does not, 2 setup, 3 out of time.
+// tests.exe run <folder> <folder for the pictures> [alpha | jitter | motion]: all arms and the verdict; with a word (run.ps1 -Fault): must be red.
+// `alpha`: g1 is f1. `jitter`, `motion`: the sign is turned in every arm, so that j1 or m1 is the one with the right sign.
+// Exit: 0 the controls hold (the answers are the text), 1 one does not (with a word: the one of that word), 2 setup, 3 out of time, 4 with a
+// word: another control.
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -77,12 +80,16 @@ struct Arm {
   std::string name;
   Guide guide = Guide::PLAIN;
   bool fine_roughness = false;  // R16_UNORM
+  float jitter_sign = 1.f;
+  float motion_sign = 1.f;
 };
 // The controls' three first: a blind test ends behind them.
 const std::vector<Arm> ARMS = {
     {.name = "g0"},
     {.name = "g0b"},
     {.name = "g3", .guide = Guide::NONE},
+    {.name = "j1", .jitter_sign = -1.f},
+    {.name = "m1", .motion_sign = -1.f},
     {.name = "g1", .guide = Guide::FACTOR},
     {.name = "g2", .guide = Guide::OPEN},
     {.name = "g4", .guide = Guide::FACTOR, .fine_roughness = true},
@@ -269,6 +276,21 @@ bool Sees(const Set& set) {
   return set.twice_the_same && none >= 1.10 * plain;
 }
 
+// [OURS] The signs the library gets are right: with the jitter's, or the motion's, turned the detail is worse by a tenth at least, as bar 0
+// asks of the guide. A wrong sign would only blur every arm alike and still look like an answer.
+bool SignHolds(const Set& set, const char* arm, const char* what) {
+  const double plain = set.arms.at("g0")[ARMOUR].detail;
+  const double turned = set.arms.at(arm)[ARMOUR].detail;
+  const bool holds = turned >= 1.10 * plain;
+  std::printf("%s %s, control: the %s turned makes the detail of %s worse: %.3f, as it is %.3f (at least a tenth worse)\n", holds ? "ok  " : "FAIL", set.title.c_str(), what, NAMES[ARMOUR], turned, plain);
+  return holds;
+}
+bool SignsHold(const Set& set) {
+  const bool jitter = SignHolds(set, "j1", "jitter");
+  const bool motion = !set.arms.contains("m1") || SignHolds(set, "m1", "motion");
+  return jitter && motion;
+}
+
 struct Verdict {
   bool fault_seen = false;
   std::array<bool, SQUARES> gain = {};
@@ -389,7 +411,7 @@ int JudgeTheJudge() {
     for (size_t index = 0; index < sets.size(); ++index) {
       sets[index].title = std::format("set {}", index);
       sets[index].twice_the_same = true;
-      for (const auto& [name, detail] : {std::pair{"g0", 0.5}, std::pair{"g0b", 0.5}, std::pair{"g3", 0.7}, std::pair{"g1", 0.495}, std::pair{"g2", 0.495}, std::pair{"g4", 0.495}, std::pair{"f1", 0.6}}) {
+      for (const auto& [name, detail] : {std::pair{"g0", 0.5}, std::pair{"g0b", 0.5}, std::pair{"g3", 0.7}, std::pair{"j1", 0.6}, std::pair{"m1", 0.6}, std::pair{"g1", 0.495}, std::pair{"g2", 0.495}, std::pair{"g4", 0.495}, std::pair{"f1", 0.6}}) {
         sets[index].arms[name].fill({.detail = detail, .level = 0.01, .noise = 0.02});
       }
       change(&sets[index], index);
@@ -400,6 +422,7 @@ int JudgeTheJudge() {
     std::string name;
     std::function<void(Set*, size_t)> change;
     bool sees = true;
+    bool signs = true;
     bool fault_seen = true;
     std::string answer;
   };
@@ -413,14 +436,21 @@ int JudgeTheJudge() {
       {.name = "better in ARMOUR, less detail in EVEN in one set", .change = [](Set* set, size_t index) { set->arms["g1"][ARMOUR].detail = 0.45; set->arms["g1"][4].detail = (index == 0) ? 0.511 : 0.5; }, .answer = "gain and harm"},
       {.name = "a library that does not read the guide", .change = [](Set* set, size_t) { set->arms["g3"] = set->arms["g1"] = set->arms["f1"] = set->arms["g0"]; }, .sees = false, .fault_seen = false, .answer = "no gain"},
       {.name = "one that is never the same twice", .change = [](Set* set, size_t index) { set->twice_the_same = index != 6; }, .sees = false, .answer = "no gain"},
+      {.name = "the jitter's sign wrong in one set", .change = [](Set* set, size_t index) { set->arms["j1"][ARMOUR].detail = (index == 2) ? 0.4 : 0.6; }, .signs = false, .answer = "no gain"},
+      {.name = "a motion that nobody reads", .change = [](Set* set, size_t) { set->arms["m1"] = set->arms["g0"]; }, .signs = false, .answer = "no gain"},
+      {.name = "a standing wall, no motion to turn", .change = [](Set* set, size_t) { set->arms.erase("m1"); }, .answer = "no gain"},
       {.name = "a factor of alpha that nobody sees", .change = [](Set* set, size_t) { set->arms["f1"] = set->arms["g1"]; }, .fault_seen = false, .answer = "no gain"},
   };
   for (const Case& made_up : cases) {
     const std::vector<Set> sets = made(made_up.change);
     bool sees = true;
-    for (const Set& set : sets) sees = Sees(set) && sees;
+    bool signs = true;
+    for (const Set& set : sets) {
+      sees = Sees(set) && sees;
+      signs = SignsHold(set) && signs;
+    }
     const Verdict verdict = Judge(sets);
-    right = Told(sees == made_up.sees && verdict.fault_seen == made_up.fault_seen && verdict.answer == made_up.answer, std::format("the judge on \"{}\": {}{}{}", made_up.name, verdict.answer, sees ? "" : ", blind", verdict.fault_seen ? "" : ", the planted fault unseen")) && right;
+    right = Told(sees == made_up.sees && signs == made_up.signs && verdict.fault_seen == made_up.fault_seen && verdict.answer == made_up.answer, std::format("the judge on \"{}\": {}{}{}{}", made_up.name, verdict.answer, sees ? "" : ", blind", signs ? "" : ", a sign is wrong", verdict.fault_seen ? "" : ", the planted fault unseen")) && right;
   }
   std::puts(right ? "PASS: the judge, no card" : "FAIL: the judge");
   return right ? 0 : 1;
@@ -435,6 +465,7 @@ struct Constants {
   Guide guide;
   float roughness_steps;
   uint32_t probe;
+  float motion_sign;
 };
 tw_rr::Feature FeatureOf(uint32_t preset, uint32_t height, const Arm& arm) {
   return {.preset = preset, .width = height * 16 / 9, .height = height, .roughness = arm.fine_roughness ? DXGI_FORMAT_R16_UNORM : DXGI_FORMAT_R8_UNORM};
@@ -447,8 +478,9 @@ bool Show(tw_rr::Library* library, const tw_rr::Feature& feature, const Arm& arm
                                .slide = slides ? 0.5f : 0.f,
                                .guide = arm.guide,
                                .roughness_steps = arm.fine_roughness ? 65535.f : 255.f,
-                               .probe = probe ? 1u : 0u};
-  return library->Frame(constants, constants.jitter, tw_rr::Extra::HIT_DISTANCE, false, boxes);
+                               .probe = probe ? 1u : 0u,
+                               .motion_sign = arm.motion_sign};
+  return library->Frame(constants, {arm.jitter_sign * constants.jitter[0], arm.jitter_sign * constants.jitter[1]}, tw_rr::Extra::HIT_DISTANCE, false, boxes);
 }
 
 // The shine guide in the middles of the squares 1 to 5, read back from the library's own input.
@@ -509,8 +541,14 @@ bool Save(const std::filesystem::path& path, const Truth& truth, const Errors& p
   return tw_rr::SavePictures(path, SIDE, SIDE, 3, pictures);
 }
 
-int RunAll(const std::filesystem::path& folder, const std::filesystem::path& out, bool alpha) {
+int RunAll(const std::filesystem::path& folder, const std::filesystem::path& out, std::wstring_view fault) {
   constexpr uint32_t F = NVSDK_NGX_RayReconstruction_Hint_Render_Preset_F;
+  const bool alpha = fault == L"alpha";
+  std::vector<Arm> arms = ARMS;
+  for (Arm& arm : arms) {
+    if (fault == L"jitter") arm.jitter_sign = -arm.jitter_sign;
+    if (fault == L"motion") arm.motion_sign = -arm.motion_sign;
+  }
   std::map<std::pair<uint32_t, bool>, Truth> truths;  // before the card's time starts
   if (!alpha) {
     for (const uint32_t height : {2160u, 1440u}) {
@@ -527,22 +565,26 @@ int RunAll(const std::filesystem::path& folder, const std::filesystem::path& out
   for (size_t index = 0; index < PROBED.size(); ++index) in_8_bits[index] = std::min(Factor(std::round(PROBED[index] * 255.) / 255.), 1.);
   std::array<uint32_t, 5> remix = {};
   std::array<uint32_t, 5> open = {};
-  std::array<uint32_t, 5> fault = {};
+  std::array<uint32_t, 5> of_alpha = {};
   if (!Probe(&library, {.guide = alpha ? Guide::ALPHA : Guide::FACTOR}, &remix) || !Probe(&library, {.guide = Guide::OPEN, .fine_roughness = true}, &open)
-      || !Probe(&library, {.guide = Guide::ALPHA}, &fault)) {
+      || !Probe(&library, {.guide = Guide::ALPHA}, &of_alpha)) {
     return 2;
   }
   std::printf("the library: %ls\n", tw_rr::Library::LoadedFile().c_str());
   bool controls = Told(Holds("g1", remix, in_8_bits), "control: 1, g1's guide holds the factor, ended at 1");
   controls = Told(Holds("g2, 16 bits of roughness", open, FACTORS), "control: 1, not ended it holds the brief's five numbers") && controls;
-  controls = Told(!Holds("f1", fault, in_8_bits), "control: 1, the factor of alpha is wrong there") && controls;
+  controls = Told(!Holds("f1", of_alpha, in_8_bits), "control: 1, the factor of alpha is wrong there") && controls;
   if (!controls) {
     std::puts("FAIL: a control is red, no word about the factor");
-    return 1;
+    return (fault.empty() || alpha) ? 1 : 4;
+  }
+  if (alpha) {
+    std::puts("The planted fault is not seen.");
+    return 0;
   }
 
   double longest = 0.;
-  const size_t all = (ARMS.size() * truths.size() * 2) + 2;
+  const size_t all = (arms.size() * truths.size() * 2) - 4 + 2;  // m1 only where the wall slides; two of Default's
   const auto play = [&](uint32_t preset, uint32_t height, const Arm& arm, uint32_t seed, bool slides, Errors* errors, uint64_t* hash) {
     const double before = seconds();
     if (before + longest > MOST_SECONDS) {
@@ -554,7 +596,20 @@ int RunAll(const std::filesystem::path& folder, const std::filesystem::path& out
     longest = std::max(longest, seconds() - before);
     return 0;
   };
+  if (!fault.empty()) {
+    const bool jitter = fault == L"jitter";
+    Set set = {.title = std::format("preset F, 2160 lines, seed 1, the {}'s sign turned in every arm", jitter ? "jitter" : "motion")};
+    for (const Arm& arm : arms) {
+      if (arm.name != "g0" && arm.name != (jitter ? "j1" : "m1")) continue;
+      Errors errors;
+      uint64_t hash = 0;
+      if (const int stopped = play(F, 2160, arm, 1, !jitter, &errors, &hash); stopped != 0) return stopped;
+      set.arms[arm.name] = Measure(errors, truths.at({2160, !jitter}));
+    }
+    return SignHolds(set, jitter ? "j1" : "m1", jitter ? "jitter" : "motion") ? 0 : 1;
+  }
   std::vector<Set> sets;
+  bool signs = true;
   std::map<std::string, uint64_t> first;  // the hashes of the first set
   for (const uint32_t height : {2160u, 1440u}) {
     for (const uint32_t seed : {1u, 2u}) {
@@ -564,8 +619,9 @@ int RunAll(const std::filesystem::path& folder, const std::filesystem::path& out
         std::map<std::string, uint64_t> hashes;
         std::map<std::string, Errors> kept;
         const Truth& truth = truths.at({height, slides});
-        for (size_t index = 0; index < ARMS.size(); ++index) {
-          const Arm& arm = ARMS[index];
+        for (size_t index = 0; index < arms.size(); ++index) {
+          const Arm& arm = arms[index];
+          if (arm.name == "m1" && !slides) continue;
           Errors errors;
           if (const int stopped = play(F, height, arm, seed, slides, &errors, &hashes[arm.name]); stopped != 0) return stopped;
           set.arms[arm.name] = Measure(errors, truth);
@@ -577,13 +633,14 @@ int RunAll(const std::filesystem::path& folder, const std::filesystem::path& out
             return 1;
           }
         }
+        signs = SignsHold(set) && signs;
         if (first.empty()) first = hashes;
         if (!Save(out / std::format("squares_1_3_4_7_{}_{}_{}.bmp", height, seed, slides ? "sliding" : "still"), truth, kept["g0"], kept["g1"])) return 2;
       }
     }
   }
   bool same = true;
-  for (const Arm& arm : ARMS) {
+  for (const Arm& arm : arms) {
     if (arm.name != "g0" && arm.name != "g1") continue;
     Errors errors;
     uint64_t hash = 0;
@@ -592,8 +649,8 @@ int RunAll(const std::filesystem::path& folder, const std::filesystem::path& out
   }
   const Verdict verdict = Judge(sets);
   std::printf("preset Default is F bit by bit (3840 x 2160, still, seed 1): %s\n", same ? "yes" : "no");
-  std::printf("%s (%.0f s, %.1f GB): with preset F the factor brings: %s\n", verdict.fault_seen ? "PASS: the controls hold" : "FAIL: a control is red", seconds(), tw_test::PrivateGb(true), verdict.answer.c_str());
-  return verdict.fault_seen ? 0 : 1;
+  std::printf("%s (%.0f s, %.1f GB): with preset F the factor brings: %s\n", verdict.fault_seen && signs ? "PASS: the controls hold" : "FAIL: a control is red", seconds(), tw_test::PrivateGb(true), verdict.answer.c_str());
+  return verdict.fault_seen && signs ? 0 : 1;
 }
 
 int Layer(const std::filesystem::path& folder) {
@@ -615,7 +672,9 @@ int wmain(int argc, wchar_t** argv) {
   const std::wstring_view what = (argc > 1) ? argv[1] : L"";
   if (what == L"judge") return JudgeTheJudge();
   if (what == L"layer" && argc == 3) return Layer(argv[2]);
-  if (what == L"run" && (argc == 4 || (argc == 5 && std::wstring_view(argv[4]) == L"alpha"))) return RunAll(argv[2], argv[3], argc == 5);
-  std::puts("tests.exe judge | layer <folder of nvngx_dlssd.dll> | run <that folder> <folder for the pictures> [alpha]");
+  if (what == L"run" && (argc == 4 || (argc == 5 && (std::wstring_view(argv[4]) == L"alpha" || std::wstring_view(argv[4]) == L"jitter" || std::wstring_view(argv[4]) == L"motion")))) {
+    return RunAll(argv[2], argv[3], argc == 5 ? argv[4] : L"");
+  }
+  std::puts("tests.exe judge | layer <folder of nvngx_dlssd.dll> | run <that folder> <folder for the pictures> [alpha | jitter | motion]");
   return 2;
 }
