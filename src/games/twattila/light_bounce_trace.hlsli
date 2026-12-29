@@ -365,7 +365,8 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
           // slice's line, on far ground many metres: there the ground's own texels stood over the horizon: single texels went dark,
           // or were lit by their own ground.
           // [OURS OP-316: that a bounce has it: NVIDIA's own takes a sample's light from 0 up (DeepGBufferRadiosity.pix:260-266) and closes
-          // nothing by it; here one mask does both, and a direction left open for the ambient light must not bring light too. And its arc ends at
+          // nothing by it; Godot's lights by the sine less 0.05 (ssil.glsl:182, :214, MIT). Here one mask does both, and a direction left open
+          // for the ambient light must not bring light too. And its arc ends at
           // that surface, it is not dropped: what lies under the surface a leaning normal still has covered.]
           if (dot(center_face, front) < 0.1f) {
             if (dot(arc_front, view_direction) > dot(side * surface_edge, view_direction)) arc_front = side * surface_edge;
