@@ -283,7 +283,7 @@ struct Tools {
     std::filesystem::create_directories(folder);
     for (const auto& entry : std::filesystem::directory_iterator(helper)) {
       const std::string own = entry.path().filename().string();
-      if (!own.starts_with("rt_hair_")) continue;
+      if (!own.starts_with("rt_hair_") && own != "rt_crossed_strips.hlsli") continue;
       std::ifstream source(entry.path(), std::ios::binary);
       std::string text{std::istreambuf_iterator<char>(source), std::istreambuf_iterator<char>()};
       std::erase(text, '\r');
