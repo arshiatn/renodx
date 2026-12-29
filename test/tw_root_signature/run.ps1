@@ -22,7 +22,7 @@ $plants = [ordered]@{
   fallback = @('root_signature.hpp', '  if (SUCCEEDED(result)) {', "  if (FAILED(result)) result = $export;`n  if (SUCCEEDED(result)) {", @('R6'))
   no_words = @('root_signature.hpp', $last, 'if (false && why != nullptr) {', @('R5', 'R6'))
   other_device = @('root_signature.hpp', $create, 'result = other_device->CreateRootSignature(', @('R3'))
-  place_back = @('fg_d3d12.hpp', 'MakeRootSignature(device_.Get(), root_desc, ui_signature_.GetAddressOf())',
+  place_back = @('fg_d3d12.hpp', 'MakeRootSignature(device_.Get(), root_desc, ui_signature_.GetAddressOf(), &why)',
     'D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, serialized.GetAddressOf(), nullptr)', @('R7'))
   pipeline_flag = @('', '/DCONTROL_PIPELINE_MICROMAPS', '', @('P1'))
 }
@@ -50,7 +50,7 @@ if ($Step -in '', 'build') {
     }
     $folder = Join-Path $Out "plant_$name"
     New-Item -ItemType Directory -Force -Path $folder | Out-Null
-    Get-ChildItem -LiteralPath $helper -File | Where-Object Extension -in '.hpp', '.cpp' | Copy-Item -Destination $folder -Force
+    Get-ChildItem -LiteralPath $helper -File | Where-Object Extension -in '.hpp', '.cpp', '.h' | Copy-Item -Destination $folder -Force
     $text = [IO.File]::ReadAllText((Join-Path $helper $file))
     if ([regex]::Matches($text, [regex]::Escape($from)).Count -ne 1) { throw "the planted fault $name does not find its text once in $file" }
     [IO.File]::WriteAllText((Join-Path $folder $file), $text.Replace($from, $to))

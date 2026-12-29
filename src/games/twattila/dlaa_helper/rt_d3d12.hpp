@@ -930,9 +930,14 @@ class RtScene12 {
       settings->SetPageFaultEnablement(enablement);
       settings->SetBreadcrumbContextEnablement(enablement);
     };
-    if (std::filesystem::exists(folder / L"D3D12" / L"D3D12Core.dll")
-        && SUCCEEDED(D3D12GetInterface(SDK_CONFIGURATION, IID_PPV_ARGS(configuration.GetAddressOf())))
-        && SUCCEEDED(configuration->CreateDeviceFactory(AGILITY_SDK_VERSION, AGILITY_SDK_PATH, IID_PPV_ARGS(factory.GetAddressOf())))) {
+    HRESULT agility = HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+    if (std::filesystem::exists(folder / L"D3D12" / L"D3D12Core.dll")) {
+      agility = D3D12GetInterface(SDK_CONFIGURATION, IID_PPV_ARGS(configuration.GetAddressOf()));
+      if (SUCCEEDED(agility)) {
+        agility = configuration->CreateDeviceFactory(AGILITY_SDK_VERSION, AGILITY_SDK_PATH, IID_PPV_ARGS(factory.GetAddressOf()));
+      }
+    }
+    if (SUCCEEDED(agility)) {
       factory->SetFlags(D3D12_DEVICE_FACTORY_FLAG_DISALLOW_STORING_NEW_DEVICE_AS_SINGLETON);
       if (ComPtr<ID3D12DeviceRemovedExtendedDataSettings1> settings;
           SUCCEEDED(factory->GetConfigurationInterface(DRED_CONFIGURATION, IID_PPV_ARGS(settings.GetAddressOf())))) {
@@ -954,7 +959,10 @@ class RtScene12 {
           }
         }
       }
-      if (SUCCEEDED(factory->CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(device_.GetAddressOf())))) sdk = "Agility SDK";
+      agility = factory->CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(device_.GetAddressOf()));
+      if (SUCCEEDED(agility)) {
+        sdk = "Agility SDK";
+      }
       if (device_ && SUCCEEDED(device_.As(&info_queue_))) {
         info_queue_->SetMessageCountLimit(UINT64_MAX);  // no limit: its own 1024 drops the ones after
       }
@@ -977,6 +985,9 @@ class RtScene12 {
         gpu_validation_reflections_ = SUCCEEDED(gpu_validation_result_);
       }
 #endif
+    }
+    if (FAILED(agility)) {
+      sdk = std::format("Windows' D3D12, the Agility SDK's failed: 0x{:08X}", static_cast<uint32_t>(agility));
     }
     if (ComPtr<ID3D12DeviceRemovedExtendedDataSettings1> settings;
         !device_ && SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(settings.GetAddressOf())))) {

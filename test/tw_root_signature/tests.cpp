@@ -35,6 +35,7 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_end_if_asked.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -74,6 +75,7 @@ namespace {
 int failed = 0;
 
 void Row(const char* name, bool right, const std::string& what) {
+  tw_test::EndIfAsked();
   failed += right ? 0 : 1;
   std::printf("%s %s: %s\n", right ? "ok  " : "FAIL", name, what.c_str());
 }
@@ -250,10 +252,10 @@ int main(int argc, [[maybe_unused]] char** argv) {
     uint32_t places = 0;
     for (const auto& file : std::filesystem::directory_iterator(argv[1])) {
       const std::filesystem::path& path = file.path();
-      if ((path.extension() != ".hpp" && path.extension() != ".cpp") || path.filename() == "root_signature.hpp") continue;
+      if ((path.extension() != ".hpp" && path.extension() != ".cpp" && path.extension() != ".h") || path.filename() == "root_signature.hpp") continue;
       std::ifstream stream(path, std::ios::binary);
       const std::string text((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
-      exports += count(text, "D3D12SerializeRootSignature(") + count(text, "D3D12SerializeVersionedRootSignature(");
+      exports += count(text, "SerializeRootSignature(") + count(text, "SerializeVersionedRootSignature(");  // Microsoft's D3DX12 one packs by the export too
       places += count(text, "MakeRootSignature(");
     }
     Row("R7 places", exports == 0 && places == 9, std::format("the export called {} times outside root_signature.hpp, MakeRootSignature {} times (0, 9)", exports, places));
