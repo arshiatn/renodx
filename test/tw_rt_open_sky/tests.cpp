@@ -187,8 +187,8 @@
 //    occlusion ray round the normal [NV: RTXPT IntroSample RTAOTrace.hlsl:63-93, DeferredLightingCombine.hlsl:75-91]). L1: without a limit, under
 //    its fade, on water, waves and what does not shine every bit stays. L2: on a ramp of roughness the share of pixels without a ray is the
 //    fade's within 1 point, the light the mix of both ways' within 1 %. L3: the light is the ray's x the open
-//    share within .5 %, closed in 0. L4: the colour of the ground (rt_ground.cs_5_0.hlsl, its own text) is the mean of the map's squares, and a
-//    wall seen from above shows the game's mix of sky and ground within 1 %; a ray's own light does not know it. L5: the hit distances. Each with its
+//    share within .5 %, closed in 0. L4: the colour of the ground (rt_ground.cs_5_0.hlsl, its own text) is the mean of the squares of the map's
+//    land, the white of its unpainted places left out, and a wall seen from above shows the game's mix of sky and ground within 1 %; a ray's own light does not know it. L5: the hit distances. Each with its
 //    planted faults. No room of NVIDIA's holds this: her sample has no limit, and her rooms bring no picture of a pixel without a ray.
 //    E1 to E14: the Light Bounce's ray that serves such a pixel's shine [NV: RTXDI BrdfRayTracing.hlsl:72-137, GI/FinalShading.hlsl:100-124]: the
 //    shine is its own ray's and the matte light the bounce's alone within 1 % (roughness, F0 and view by cells; cloth from both sides; a black
@@ -7105,23 +7105,30 @@ int main(int argc, char** argv) {
       }
     }
 
-    // L4: the ground's colour of a square map and one of 2 : 1 with all their levels, then a wall seen from above under a blue sky against the
-    // game's own mix; the rays' light with and without that texel bit for bit.
+    // L4: the ground's colour of a square map and one of 2 : 1 with all their levels, and of one as the game's: one level, three quarters of it
+    // the white of no land; then a wall seen from above under a blue sky against the game's own mix; the rays' light with and without that texel
+    // bit for bit.
     {
       std::mt19937 random(35);
-      std::uniform_real_distribution<float> range(0.05f, 1.f);
+      std::uniform_real_distribution<float> range(0.05f, 0.95f);  // land: never the white
       const std::array<float, 3> sun_colour = {250.f, 120.f, 40.f};
       const std::array<float, 3> sun_direction = {0.6f, -0.8f, 0.f};
       const float hdr_on = 1.f;
       constexpr UINT LEVELS = 7;
-      std::array<ComPtr<ID3D12Resource>, 2> maps;
-      std::array<std::array<double, 3>, 2> wanted = {};
-      for (size_t map = 0; map < maps.size(); ++map) {
+      struct GroundMap {
+        UINT width;
+        UINT height;
+        UINT levels;
+        ComPtr<ID3D12Resource> texture = {};
+        std::array<double, 3> wanted = {};
+      };
+      std::array<GroundMap, 3> maps = {{{64, 64, LEVELS}, {64, 32, LEVELS}, {256, 256, 1}}};
+      for (GroundMap& map : maps) {
         const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
-        const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = 64, .Height = (map == 0) ? 64u : 32u, .DepthOrArraySize = 1, .MipLevels = LEVELS,
+        const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = map.width, .Height = map.height, .DepthOrArraySize = 1, .MipLevels = static_cast<UINT16>(map.levels),
                                           .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {.Count = 1}, .Flags = D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS};
-        CHECK(SUCCEEDED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&maps[map]))));
-        for (UINT level = 0; level < LEVELS; ++level) {
+        CHECK(SUCCEEDED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&map.texture))));
+        for (UINT level = 0; level < map.levels; ++level) {
           D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint;
           UINT rows = 0;
           uint64_t row_bytes = 0;
@@ -7129,39 +7136,49 @@ int main(int argc, char** argv) {
           device->GetCopyableFootprints(&desc, level, 1, 0, &footprint, &rows, &row_bytes, &total);
           std::vector<float> texels(total / 4);
           for (float& texel : texels) texel = range(random);
-          if (level == 3) {  // 8 texels on the longer side: every one of them as often
-            for (UINT y = 0; y < rows; ++y) {
-              for (size_t x = 0; x < row_bytes / 16; ++x) {
-                for (size_t channel = 0; channel < 3; ++channel) {
-                  const double texel = texels[y * footprint.Footprint.RowPitch / 4 + x * 4 + channel];
-                  wanted[map][channel] += texel * texel * sun_colour[channel] * 0.8 * 0.004 / (rows * (row_bytes / 16));
-                }
+          const size_t columns_there = row_bytes / 16;
+          const size_t patch = std::max<size_t>(columns_there / 32, 1);  // one colour each: 32 places a side meet every one as often
+          double land = 0.0;
+          std::array<double, 3> sum = {};
+          for (size_t y = 0; y < rows; ++y) {
+            for (size_t x = 0; x < columns_there; ++x) {
+              float* const texel = &texels[(y * footprint.Footprint.RowPitch / 4) + (x * 4)];
+              std::copy_n(&texels[(y / patch * patch * footprint.Footprint.RowPitch / 4) + (x / patch * patch * 4)], 4, texel);
+              if (map.levels == 1 && (x < columns_there / 4 || x >= columns_there * 3 / 4 || y < rows / 4 || y >= rows * 3 / 4)) {
+                std::fill_n(texel, 4, 1.f);  // no land: the rim round the battle
+                continue;
               }
+              land += 1.0;
+              for (size_t channel = 0; channel < 3; ++channel) sum[channel] += double{texel[channel]} * texel[channel] * sun_colour[channel] * 0.8 * 0.004;
             }
           }
+          if (columns_there == 32 || map.levels == 1) {  // the level that is read
+            for (size_t channel = 0; channel < 3; ++channel) map.wanted[channel] = sum[channel] / land;
+          }
           staging.push_back(upload(texels.data(), total));
-          const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = maps[map].Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = level};
+          const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = map.texture.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = level};
           const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = staging.back().Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = footprint};
           list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
         }
         CHECK(execute());
       }
-      const Mutation square_places = {L"rt_ground.cs_5_0.hlsl", "/ PLACES * float2(size));", "/ PLACES * 8.f);"};
-      const Mutation late_square = {L"rt_ground.cs_5_0.hlsl", "sum += SunlitMap(t_terrain.Load(int3(texel, level)).rgb);",
-                                    "sum += t_terrain.Load(int3(texel, level)).rgb; if (place == PLACES * PLACES - 1u) sum = SunlitMap(sum / (PLACES * PLACES)) * (PLACES * PLACES);"};
+      const Mutation square_places = {L"rt_ground.cs_5_0.hlsl", "/ PLACES * float2(size));", "/ PLACES * 32.f);"};
+      const Mutation late_square = {L"rt_ground.cs_5_0.hlsl", "sum += SunlitMap(map);", "sum += map; if (place == PLACES * PLACES - 1u) sum = SunlitMap(sum / (land + 1u)) * (land + 1u);"};
+      const Mutation white_taken = {L"rt_ground.cs_5_0.hlsl", "if (all(map > 0.97f)) continue;", ""};
+      const Mutation white_counted = {L"rt_ground.cs_5_0.hlsl", "sum / max(land, 1u)", "sum / (PLACES * PLACES)"};
       const Mutation not_squared = {L"ssr_environment.hlsli", "return map * map * sun_colour", "return map * sun_colour"};
       const Mutation no_scale = {L"ssr_environment.hlsli", "? 0.004f : 1.f", "? 1.f : 1.f"};
-      std::array<ComPtr<ID3D12Resource>, 2> lit;
+      std::array<ComPtr<ID3D12Resource>, 3> lit;
       for (const auto& [fault, mutation] : std::initializer_list<std::pair<const char*, const Mutation*>>{
                {nullptr, nullptr}, {"the square map's places", &square_places}, {"squared after the mean", &late_square}, {"not squared", &not_squared},
-               {"without the game's .004", &no_scale}}) {
+               {"without the game's .004", &no_scale}, {"the white of no land taken along", &white_taken}, {"the white left out and counted", &white_counted}}) {
         Pass pass;
         CHECK(make_pass(L"..\\rt_ground.cs_5_0.hlsl", {}, &pass, Fault(mutation)));
         double worst = 0.0;
         bool marked = true;
         for (size_t map = 0; map < maps.size(); ++map) {
           const auto target = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, sun, 16, 1);
-          bind_pass(&pass, {{"t_terrain", maps[map].Get()}, {"sun", target.Get()}});
+          bind_pass(&pass, {{"t_terrain", maps[map].texture.Get()}, {"sun", target.Get()}});
           set_constant(&pass, "lighting_VS_PS", "sun_direction", sun_direction.data(), 12);
           set_constant(&pass, "lighting_VS_PS", "sun_colour", sun_colour.data(), 12);
           set_constant(&pass, "lighting_VS_PS", "g_hdr_on", &hdr_on, 4);
@@ -7169,24 +7186,27 @@ int main(int argc, char** argv) {
           const std::vector<uint8_t> bytes = read(target.Get(), 16);
           std::array<std::array<float, 4>, 16> texels;
           std::memcpy(texels.data(), bytes.data(), sizeof(texels));
-          for (size_t channel = 0; channel < 3; ++channel) worst = std::max(worst, std::abs(texels[14][channel] / wanted[map][channel] - 1.0));
+          for (size_t channel = 0; channel < 3; ++channel) worst = std::max(worst, std::abs(texels[14][channel] / maps[map].wanted[channel] - 1.0));
           marked = marked && texels[14][3] == 1.f && std::memcmp(texels.data(), sun.data(), 14 * 16) == 0 && std::memcmp(&texels[15], &sun[15], 16) == 0;
           if (fault == nullptr) lit[map] = target;
         }
-        told((worst <= 1e-3 && marked) == (fault == nullptr), "L4 the ground's colour at most " + number(100.0 * worst) + " % off the map's mean, a square one and one of 2 : 1"
+        told((worst <= 1e-3 && marked) == (fault == nullptr), "L4 the ground's colour at most " + number(100.0 * worst) + " % off the land's mean, a square map, one of 2 : 1 and one three quarters white"
                                                                  + ((fault != nullptr) ? std::string(", CONTROL ") + fault : ""));
       }
       {
-        // A pass without a map: the texel says so.
+        // A pass without a map, or with one without land: the texel says so.
         Pass pass;
         CHECK(make_pass(L"..\\rt_ground.cs_5_0.hlsl", {}, &pass));
-        const auto target = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, sun, 16, 1);
-        bind_pass(&pass, {{"sun", target.Get()}});
-        CHECK(dispatch(&pass, 1, 1));
-        const std::vector<uint8_t> bytes = read(target.Get(), 16);
-        std::array<float, 4> texel;
-        std::memcpy(texel.data(), bytes.data() + 14 * 16, 16);
-        told(texel == std::array{0.f, 0.f, 0.f, 0.f}, "L4 no map bound: the texel 0, its mark too");
+        const auto no_land = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, std::vector<std::array<float, 4>>(32 * 32, {1.f, 1.f, 1.f, 1.f}), 32, 32);
+        for (const auto& [name, map] : {std::pair<const char*, ID3D12Resource*>{"no map bound", nullptr}, {"a map without land", no_land.Get()}}) {
+          const auto target = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, sun, 16, 1);
+          bind_pass(&pass, {{"t_terrain", map}, {"sun", target.Get()}});
+          CHECK(dispatch(&pass, 1, 1));
+          const std::vector<uint8_t> bytes = read(target.Get(), 16);
+          std::array<float, 4> texel;
+          std::memcpy(texel.data(), bytes.data() + 14 * 16, 16);
+          told(texel == std::array{0.f, 0.f, 0.f, 0.f}, std::string("L4 ") + name + ": the texel 0, its mark too");
+        }
       }
       constexpr std::array<double, 4> ROUGHNESS = {0.3, 0.5, 0.8, 1.0};
       const auto strip = [](uint32_t x) { return std::min(x / (WIDTH / 4), 3u); };
@@ -7209,7 +7229,7 @@ int main(int argc, char** argv) {
         double worst = 0.0;
         for (size_t index = 0; index < strips.size(); ++index) {
           for (size_t channel = 0; channel < 3; ++channel) {
-            const double mix_there = down[index] * wanted[1][channel] + ((channel == 2) ? 1.0 - down[index] : 0.0);
+            const double mix_there = down[index] * maps[1].wanted[channel] + ((channel == 2) ? 1.0 - down[index] : 0.0);
             worst = std::max(worst, std::abs(strips[index][channel].Mean() / mix_there - 1.0));
           }
         }

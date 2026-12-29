@@ -328,6 +328,9 @@ int main(int argc, char** argv) {
   gpu::Device gpu(argv[2]);
   Variants variants(helper, argv[6]);
 
+  // Ahead of the card (tw_translate_ahead.hpp) no cell runs: the builds they ask for are translated side by side at the end.
+  std::vector<std::pair<std::string, std::vector<std::string>>> asked;
+
   // build.ps1's rt_path_one_nrd, its _neeat twin and rt_path_sharc_one_nrd; `reservoir`: the _gi_nrd ones, whose texels are ReSTIR GI's.
   enum class Build { GRID, LISTS, READER };
   const std::map<Build, const char*> names = {{Build::GRID, "grid"}, {Build::LISTS, "lists"}, {Build::READER, "reader"}};
@@ -338,7 +341,10 @@ int main(int argc, char** argv) {
     if (build == Build::READER) flags.insert(flags.end(), {"-T", "cs_6_6", "-I", argv[4], "-D", "SHARC", "-D", "SHARC_QUERY=1"});
     // The files on the way to a changed one are in its folder too: each include is looked for beside its file first.
     for (const char* file : {"rt_path.cs_6_5.hlsl", "rt_path.hlsli"}) changes[file];
-    return gpu.Compile(variants.Copy(changes) + "\\rt_path.cs_6_5.hlsl", "main", flags);
+    const std::string file = variants.Copy(changes) + "\\rt_path.cs_6_5.hlsl";
+    if (!tw_test::TranslatesAhead()) return gpu.Compile(file, "main", flags);
+    asked.emplace_back(file, flags);
+    return gpu::Pass{};
   };
   const auto pass_of = [&](Build build, bool reservoir = false, const Files& changes = {}) {
     std::vector<std::string> defines = {"NRD_HIT_CLAMP", "PATH_ONE_SAMPLE"};
@@ -355,7 +361,10 @@ int main(int argc, char** argv) {
   const gpu::Views empty_cache = {{"sharc_keys", {.resource = cache[0].Get(), .elements = SHARC_ENTRIES, .stride = 8}},
                                   {"sharc_accumulated", {.resource = cache[1].Get(), .elements = SHARC_ENTRIES, .stride = 16}},
                                   {"sharc_resolved", {.resource = cache[2].Get(), .elements = SHARC_ENTRIES, .stride = 16}}};
-  const auto run = [&](Stage* stage, gpu::Pass* pass, const Settings& settings) { return stage->Run(pass, settings, empty_cache); };
+  const auto run = [&](Stage* stage, gpu::Pass* pass, const Settings& settings) {
+    if (tw_test::TranslatesAhead()) return Picture{.light = std::vector<Texel>(TEXELS), .direction = std::vector<Texel>(TEXELS)};
+    return stage->Run(pass, settings, empty_cache);
+  };
 
   // The stages. The camera looks straight down on 0.2 x 0.2 m of ground but for `plate` (up at a face over it) and `street`.
   const Eye down = {.place = {0.f, 1.f, 0.f}, .ahead = {0.f, -1.f, 0.f}, .up = {0.f, 0.f, 1.f}, .lens = 0.1f};
@@ -719,6 +728,10 @@ int main(int argc, char** argv) {
                    {{"rt_path.hlsli", {{"FireflyShare(environment_light, path_start.firefly_k)", "FireflyShare(environment_light, 1.f)"}}}}, sky, Build::GRID, false);
   reflection_fault("a mirror's sky is cut too", "g, the sky in a mirror", {{"rt_path.hlsli", {{"if (!mirror) environment_light *=", "environment_light *="}}}},
                    [&](gpu::Pass* pass) { return uncut(pass, pass, &open_floor, REFLECTION, 0.f); }, Build::GRID, false);
+  if (tw_test::TranslatesAhead()) {
+    tw_test::InParallel(asked.size(), [&](size_t index) { gpu.Compile(asked[index].first, "main", asked[index].second); }, 4);  // a compiler takes about 700 MB
+    return tw_test::AtTheEnd(0);
+  }
   std::printf("%d failure(s), %.1f s\n", failures, std::chrono::duration<double>(std::chrono::steady_clock::now() - begun).count());
   return (failures == 0) ? 0 : 1;
 }
