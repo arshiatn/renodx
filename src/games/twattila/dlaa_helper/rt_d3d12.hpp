@@ -14037,7 +14037,7 @@ class RtScene12 {
   // R-2379 (tests: RENODX_TW_TEST_REGIR_CELL=2).
   static constexpr float REGIR_CELL_SIZE = 0.5f;
   // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/ReGIR/ReGIR.h:78 lightsPerCell 512 (swd_1211 C5, host 31; 16 before, the
-  // lab cost gate's pick [G-1125-123]). The cells: 2229 x 512 x 8 B = 8.7 MiB, the power tiles before them 1 MiB.
+  // lab cost gate's pick [G-1125-123]). The cells: 2229 x 512 x 8 B = 8.7 MiB, the power tiles and the sky's before them 1 MiB each.
   static constexpr uint32_t REGIR_LIGHTS_PER_CELL = 512;
   // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/ReGIR/ReGIR.h:141 regirNumBuildSamples 8.
   static constexpr uint32_t REGIR_BUILD_SAMPLES = 8;
@@ -30449,8 +30449,9 @@ class RtScene12 {
   // queue after its list and before its fence value (the addon's next writes wait for that); a trace's scene digest: its
   // TLAS's descs with each BLAS named (a mesh by its key) order-free, the static records, the meshes and sets.
   // Path-Traced Torch Light (format 2, while the block asks RT_DI_LIGHTS; RTXDI builds): the DI request's inputs are the
-  // light surface alone (the addon writes nothing else between a frame's trace and its DI request; recorded there, a
-  // changed guide would leave the next frame's requests, where the harness's recording mode takes each frame's view) and
+  // light surface and, with the sky in its memory, the sky's cube (the addon writes nothing else between a frame's trace
+  // and its DI request; recorded there, a changed guide would leave the next frame's requests, where the harness's recording
+  // mode takes each frame's view) and
   // its outputs the two DI textures (no ResourceRows row: one would change RecordingLayout and refuse every older
   // state.bin); the recording's first request also holds the light surface and the DI textures, from which the player
   // makes its own (LoadPlayback). A throw on its way (no memory at the commit limit) fails the recording, never the

@@ -10,6 +10,7 @@
 // Build (build.ps1, with its RTXDI copy): dxc -T cs_6_5 -D PATH_REGIR -I <RTXDI>\Include -Fh rt_sky_tiles.h -Vn RT_SKY_TILES.
 #include "./rt_scene.hlsli"
 #include "./rt_env.hlsli"
+#define SKY_TILES
 #include "./rt_rtxdi_bridge.hlsli"
 
 // The library's name for the texture it walks down, as rt_env.hlsli declares this one.

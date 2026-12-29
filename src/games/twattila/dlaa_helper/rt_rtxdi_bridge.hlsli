@@ -370,6 +370,7 @@ RTXDI_RISBufferSegmentParameters RegirLightTiles() {
   tiles.tileCount = 128u;
   return tiles;
 }
+#if defined(PATH_DI) || defined(SKY_TILES)  // a function that a build never calls gives it other bytes too
 // The sky's tiles, picks of its map's texels by their importance (rt_sky_tiles.hlsl): as many, between the power tiles and the cells.
 // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/ImportanceSamplingContext.h:35 environmentLightRISBufferParams {1024, 128},
 // Source/ImportanceSamplingContext.cpp:51-56, :65 the order.
@@ -378,6 +379,7 @@ RTXDI_RISBufferSegmentParameters SkyTiles() {
   tiles.bufferOffset = tiles.tileSize * tiles.tileCount;
   return tiles;
 }
+#endif
 
 #if defined(LAST_SCENE_PASS) && defined(SMOKE_READ)
 #error "the last trace's scene and the smoke share one root address: no pass reads both"
