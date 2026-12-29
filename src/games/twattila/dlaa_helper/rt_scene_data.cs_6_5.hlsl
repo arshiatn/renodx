@@ -191,9 +191,12 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
         const uint surface = drawn.x & 0xFFFFu;
         const uint corners = hit_surfaces[surface].instance_corners;
         if (local == 0u) hit_words_written[placement.x] = uint2(surface, capture.w);
-        // An instance's first triangle's thread writes its entry; a rigid one's rows are four texels.
-        if ((local * 3u) % corners == 0u) {
-          const uint instance = local * 3u / corners;
+        // An instance's first triangle's thread writes its entry; a rigid one's rows are four texels. A rope's strips: four of theirs are two of
+        // the drawn ribbon's, which the surface counts.
+        const bool strips = ((placement.y >> 16) & (RECORD_MASKED | RECORD_STRIPS)) == RECORD_STRIPS;
+        const uint drawn_corner = strips ? (local >> 1) * 3u : local * 3u;
+        if (drawn_corner % corners == 0u && (!strips || (local & 1u) == 0u)) {
+          const uint instance = drawn_corner / corners;
           HitEntry entry = (HitEntry)0;
           entry.surface = surface;
           if (drawn.z != NO_INSTANCE_VALUES) {

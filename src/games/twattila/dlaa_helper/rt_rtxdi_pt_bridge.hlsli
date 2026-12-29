@@ -2191,12 +2191,12 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
 #endif
 #if defined(PT_BODY_POINTS)
     // The hit as a triangle of its body: a new path's kept point, and with last frame's tables what a mirror shows. A flat soldier's box is no body: it
-    // turns with every ray and stands in no table of last frame's.
+    // turns with every ray and stands in no table of last frame's. Nor does a rope: the point stays a place in the world [NV: RTXDI, a path's points are places].
     uint4 hit_body = 0u;
 #if PT_BODY_POINTS == 3
-    [branch] if ((initial || (user_data.psr.enabled && user_data.psr.active)) && HIT_CARD(query) == NO_CARD) {
+    [branch] if ((initial || (user_data.psr.enabled && user_data.psr.active)) && HIT_CARD(query) == NO_CARD && !IsRope(query.CommittedInstanceID() + query.CommittedGeometryIndex())) {
 #else
-    if (initial && HIT_CARD(query) == NO_CARD) {
+    if (initial && HIT_CARD(query) == NO_CARD && !IsRope(query.CommittedInstanceID() + query.CommittedGeometryIndex())) {
 #endif
       const uint record = query.CommittedInstanceID() + query.CommittedGeometryIndex();
       const uint first_cluster = body_map.Load(BODY_MAP_FIRST_CLUSTER_RECORD);

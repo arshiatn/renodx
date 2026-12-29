@@ -205,7 +205,8 @@ bool HitSceneIsNow() {
 
 #if !defined(WATER_WAY_ALONE)  // a pass whose rays read the water's numbers and no material (rt_di_shade.hlsl) needs nothing below
 // The entry of the thing that was hit and its surface (entry.surface 0: none), and its triangle: a still mesh's in hit_corners; of what is
-// captured as drawn, whose surface has instance_corners, its first corner in hit_moving_values.
+// captured as drawn, whose surface has instance_corners, its first corner in hit_moving_values. Of a rope: the first of the drawn ribbon's two
+// triangles at that piece, whose four strips' triangles are here (rt_rope_strips.hlsl).
 void ReadHitEntry(uint instance_index, uint record_index, uint primitive, out HitEntry entry, out HitSurface surface, out uint triangle_place) {
   entry = (HitEntry)0;
   surface = (HitSurface)0;
@@ -216,8 +217,9 @@ void ReadHitEntry(uint instance_index, uint record_index, uint primitive, out Hi
       // Its record may be a cluster's, which starts anywhere in the draw: the vertex says the corner.
       const uint2 word = hit_words[record_index];
       surface = hit_surfaces[word.x];
+      const uint drawn = IsRope(record_index) ? (primitive >> 2) * 2u : primitive;
       const uint corner = (position_pool.Load(CORNER_PLACES_OFFSET + record_index * 8u) & CORNER_IN_PIECE) - (surface.first_vertex & CORNER_IN_PIECE)
-                          + primitive * 3u;
+                          + drawn * 3u;
       entry = hit_entries[word.y + corner / max(surface.instance_corners, 1u)];
       triangle_place = surface.first_value + corner;
     } else {
@@ -347,7 +349,29 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
 
     const uint words_kind = HIT_LAYOUT_KINDS[surface.layout];
     MaterialWords words;
-    MaterialPoint hit = ReadHitPoint(entry, surface, triangle_place, words_kind, barycentrics, object_to_world, place, words);
+    const bool rope = IsRope(record_index);
+    float2 weights = barycentrics;
+    if (rope) {
+      // In the ribbon's first triangle (its corners: the pair at the piece's start, one at its end), in the middle of the ribbon.
+      const float share = ((primitive & 1u) == 0u) ? barycentrics.x + barycentrics.y : barycentrics.y;
+      weights = float2(0.5f - 0.5f * share, share);
+    }
+    MaterialPoint hit = ReadHitPoint(entry, surface, triangle_place, words_kind, weights, object_to_world, place, words);
+    if (rope) {
+      // The ribbon as if it were turned to this ray: the place across it comes from the round normal, which the decode then makes again out of it
+      // [NV: RTX Remix a437ee8 resolve.slangh:1027-1038]. The rope's way is its strips' [NV: RTXCR samples/pathtracer/shaders/morphTargetAnimation.cs.hlsl:200-208,
+      // the frame out of the moved piece]: the game's word has it as the ship's mesh does, not turned with the ship (3926A823), and only tells which of
+      // the two ways it is, so that `across` points to the side at which the picture has its right edge.
+      float4 start;
+      float4 end;
+      RopePiece(record_index, primitive, start, end);
+      const float3 way = normalize(mul(object_to_world, end.xyz - start.xyz));
+      hit.along = (dot(hit.along, way) < 0.f) ? -way : way;
+      hit.across = normalize(cross(ray, hit.along));
+      hit.normal = normalize(cross(hit.across, hit.along));
+      if (dot(hit.normal, ray) > 0.f) hit.normal = -hit.normal;
+      hit.uv.x = 0.5f + 0.5f * dot(surface_point.face_normal, hit.across);
+    }
 
     // One level for all textures of the material, by the cone against the flat triangle.
     float3 positions_there[3];

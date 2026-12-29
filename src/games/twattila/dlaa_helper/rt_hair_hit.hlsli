@@ -15,7 +15,7 @@
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_HAIR_HIT_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_HAIR_HIT_HLSLI_
 
-#include "rt_hair_strands.h"
+#include "rt_crossed_strips.hlsli"
 
 struct HairHit {
   uint mesh;                  // its row in hair_meshes
@@ -43,32 +43,8 @@ HairHit HairPiece(uint strip_triangle, float2 barycentrics, float3 ray_start, fl
   hit.radius = lerp(start.w, end.w, hit.share) * HAIR_STORED_RADIUS;
   hit.direction = normalize(end.xyz - start.xyz);
 
-  // The ray against the endless cone round the two ends' spheres, near side [NV: RTXCR-Geometry-Library geometry.hlsli
-  // AdjustGeometryNormalDOTS]. In parts along and across the strand: `narrowing` = how much the radius loses over a metre, the
-  // sine of the cone's angle; at the height h over the start its skin is (radius - narrowing h) / cosine off the axis. The ray is
-  // followed from where it passes the piece's start: far from its own start.
-  const float start_radius = start.w * HAIR_STORED_RADIUS;
-  const float narrowing = (start_radius - (end.w * HAIR_STORED_RADIUS)) / distance(start.xyz, end.xyz);
-  const float cosine = sqrt(max(1.f - (narrowing * narrowing), 1e-6f));
-  const float to_start = dot(ray_direction, start.xyz - ray_start);
-  const float3 origin = (ray_start - start.xyz) + (ray_direction * to_start);
-  const float height = dot(origin, hit.direction);
-  const float rise = dot(ray_direction, hit.direction);
-  const float3 across = origin - (hit.direction * height);
-  const float3 across_way = ray_direction - (hit.direction * rise);
-  const float skin = (start_radius - (narrowing * height)) / cosine;
-  const float skin_way = -(narrowing * rise) / cosine;
-  const float a = dot(across_way, across_way) - (skin_way * skin_way);
-  const float b = dot(across, across_way) - (skin * skin_way);
-  const float c = dot(across, across) - (skin * skin);
-  const float root = (b * b) - (a * c);
-  // No hit, or no cone (a short piece whose one end's sphere holds the other's): the ray's own way, as hers.
-  float3 normal = ray_direction;
-  if (abs(narrowing) < 1.f && root >= 0.f && abs(a) > 1e-12f) {
-    const float way = -(b + sqrt(root)) / a;
-    // The skin's sign turns the part along the strand over behind the cone's tip.
-    if (way + to_start >= 0.f) normal = normalize(((across + (across_way * way)) * cosine) + (hit.direction * (narrowing * (skin + (skin_way * way)))));
-  }
+  float3 normal;
+  MeetsRoundPiece(float4(start.xyz, start.w * HAIR_STORED_RADIUS), float4(end.xyz, end.w * HAIR_STORED_RADIUS), ray_start, ray_direction, normal);
   hit.place = lerp(start.xyz, end.xyz, hit.share) + (normal * hit.radius);
   hit.normal = (dot(normal, ray_direction) > 0.f) ? -normal : normal;
 

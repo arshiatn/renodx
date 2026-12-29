@@ -748,6 +748,9 @@ constexpr uint32_t RT_OWN_CUTOFF = 1024;
 // A unit's compact draw (skinned soldiers and horses: a dynamic draw that is no grass, cloth or terrain): past
 // `rt_units_range` its instances leave the scene (older helpers ignore it).
 constexpr uint32_t RT_UNIT = 2048;
+// A rope the game draws as a ribbon turned to its camera, a triangle strip with a pair of corners at each of the rope's places (with RT_DYNAMIC):
+// the helper makes the round rope's strips of it (rt_rope_strips.hlsl). An older helper traces the ribbon (it ignores the flag).
+constexpr uint32_t RT_ROPE = 524288;
 // A draw whose corners' fourth number says what the game cuts off (a soldier's lost arm; rt_capture.hlsli RtSevered): below 0 on a solid
 // part, RT_SEVERED_UV on an alpha-tested one. Other draws have UV halves or 1 there (older helpers ignore it).
 constexpr uint32_t RT_SEVERED = 1048576;  // not 4096: RT_MADE (swaying grass made in the helper) has it in the same word

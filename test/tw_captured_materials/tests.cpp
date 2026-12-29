@@ -520,7 +520,7 @@ int main(int argc, char** arguments) {
       {.hash = 0x57EA4ED1, .capture_shader = code_of(capture_code), .dynamic = true, .sun_facing = true},
       {.hash = 0x57EA4ED2, .capture_shader = code_of(capture_code), .dynamic = true},
       {.hash = FLAG_SHADER, .capture_shader = code_of(capture_code), .dynamic = true, .every_draw = true},
-      {.hash = ROPE_SHADER, .capture_shader = code_of(capture_code), .dynamic = true, .every_draw = true},
+      {.hash = ROPE_SHADER, .capture_shader = code_of(capture_code), .dynamic = true, .rope = true, .every_draw = true},
       {.hash = BARE_ROPE_SHADER, .capture_shader = code_of(capture_code), .dynamic = true, .every_draw = true},
       {.hash = NET_SHADER, .capture_shader = code_of(capture_code), .dynamic = true, .foliage = true, .alpha_cutoff = 0.25f, .every_draw = true},
       {.hash = NET_SHADER, .capture_shader = code_of(capture_code), .dynamic = true, .foliage = true, .alpha_cutoff = 0.75f, .every_draw = true},
@@ -1208,6 +1208,8 @@ int main(int argc, char** arguments) {
     const uint32_t first_word = shared.rt_capture_values[capture];
     if (capture >= shared.rt_capture_count || run.vertex_count != corners * ropes.size() || run.instances != corners / 3 || number <= bridge_api::RT_SURFACES
         || number - bridge_api::RT_SURFACES > shared.rt_moving_surface_count || (first_word != bridge_api::RT_NO_CORNERS) != has_words) return false;
+    // Its runs say that they are ropes (the bare ones have another shader).
+    if (((run.flags & bridge_api::RT_ROPE) != 0) != has_words) return false;
     const bridge_api::RtSurface& surface = material_data.surfaces[number - 1];
     if (surface.instance_corners != corners || surface.material >= shared.rt_material_count
         || material_data.materials[surface.material].textures[MATERIAL_MAP_DIFFUSE] != look.Word()) return false;

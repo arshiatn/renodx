@@ -44,6 +44,8 @@ cbuffer Dispatch : register(b1) {
 };
 static const uint HALF_AS_SAID = 0xFFFFFFFEu;
 static const uint RECORD_ENTRY = 4096u;  // rt_scene.hlsli
+static const uint RECORD_MASKED = 1u;
+static const uint RECORD_STRIPS = 512u;
 
 [numthreads(1, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
@@ -77,8 +79,11 @@ void main(uint3 id : SV_DispatchThreadID) {
       if (moving) {
         const uint2 word = hit_words[record];
         const HitSurface drawn = hit_surfaces[word.x];
+        // rt_material_hits.hlsli ReadHitEntry: a rope's strips read the drawn ribbon's corners.
+        const bool strips = ((records[record].z >> 16) & (RECORD_MASKED | RECORD_STRIPS)) == RECORD_STRIPS;
+        const uint triangle_there = strips ? (query.CommittedPrimitiveIndex() >> 2) * 2u : query.CommittedPrimitiveIndex();
         corner = (position_pool.Load(CORNER_PLACES_OFFSET + record * 8u) & CORNER_IN_PIECE) - (drawn.first_vertex & CORNER_IN_PIECE)
-                 + query.CommittedPrimitiveIndex() * 3u;
+                 + triangle_there * 3u;
         at = word.y + corner / max(drawn.instance_corners, 1u);
         corner += drawn.first_value;
       }

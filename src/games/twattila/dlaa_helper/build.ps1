@@ -550,6 +550,7 @@ Dxc -nologo -T cs_6_5 -E main -O3 -D RT_HIT_MATERIALS -Fh "$out\rt_scene_data_ma
 # Plain .hlsl: the add-on's CMake glob builds every *.cs_6_5.hlsl here.
 Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_water_heights.h" -Vn RT_WATER_HEIGHTS "$PSScriptRoot\rt_water_heights.hlsl"
 Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_own_skies.h" -Vn RT_OWN_SKIES "$PSScriptRoot\rt_own_skies.hlsl"
+Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_rope_strips.h" -Vn RT_ROPE_STRIPS "$PSScriptRoot\rt_rope_strips.hlsl"
 Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_tlas_instances.h" -Vn RT_TLAS_INSTANCES "$PSScriptRoot\rt_tlas_instances.hlsl"
 Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_cards.h" -Vn RT_CARDS "$PSScriptRoot\rt_cards.hlsl"
 # The far trees' cards (rt_tree_cards.hpp): NVIDIA's ommlod bake of dx12_forest_ray_tracing 86e32b7 (Apache License 2.0, ommlod\LICENSE).

@@ -15,6 +15,7 @@
 #include "../rt_capture_imposter_picture.hlsli"
 #include "../torch_falloff.hlsli"
 #include "./rt_corner_places.h"
+#include "./rt_crossed_strips.hlsli"
 #include "./rt_fade_word.hlsli"
 #include "./rt_hit_textures.hlsli"
 #include "./rt_scene_pieces.hlsli"
@@ -220,6 +221,7 @@ static const uint RECORD_ADDRESS_V_SHIFT = 10u;
 // The same bits without RECORD_MASKED: (flags & (RECORD_MASKED | RECORD_GROUND)) == RECORD_GROUND.
 static const uint RECORD_GROUND = 32u;
 static const uint RECORD_SEA_FLOOR = 64u;  // with RECORD_GROUND: the sea's bed (dlaa_bridge.h RT_SEA_FLOOR)
+static const uint RECORD_STRIPS = 512u;    // a rope's crossed strips (rt_rope_strips.hlsl), asked where their round body begins (RopeAhead)
 static const uint MASK_WRAP = 0u;
 static const uint MASK_MIRROR = 1u;
 static const uint MASK_BORDER = 3u;
@@ -603,6 +605,60 @@ float FadeNumber() {
   return (((frame & 32u) != 0u) ? masks.y : masks.x) * (255.f / 256.f);
 }
 
+// The three corners of triangle `primitive` of the record: what the structure was built from, bit for bit, with or without a hit
+// (MovingVertices). A still mesh's vertices are gone after its build: its corners are kept in position_pool, for last frame's scene too:
+// they never change. Of the scene a path asks (SCENE_RECORD).
+void TriangleCorners(uint record_index, uint primitive, out float3 v0, out float3 v1, out float3 v2) {
+  const uint slot = SCENE_RECORD(record_index).y + primitive;
+  if (slot < CORNER_STATIC_TRIANGLES) {
+    v0 = asfloat(position_pool.Load3(slot * 36u));
+    v1 = asfloat(position_pool.Load3(slot * 36u + 12u));
+    v2 = asfloat(position_pool.Load3(slot * 36u + 24u));
+  } else {
+    uint3 places = MovingVertices(record_index, primitive);
+#if defined(MUTANT_CORNERS_SWAPPED)
+    places = places.xzy;  // tests only
+#endif
+    v0 = asfloat(SceneCorner(places.x).xyz);
+    v1 = asfloat(SceneCorner(places.y).xyz);
+    v2 = asfloat(SceneCorner(places.z).xyz);
+  }
+}
+
+bool IsRope(uint record_index) { return ((SCENE_RECORD(record_index).z >> 16) & (RECORD_MASKED | RECORD_STRIPS)) == RECORD_STRIPS; }
+
+// The straight piece of a rope that a triangle of its crossed strips stands for (rt_crossed_strips.hlsli says how its corners lie), out of the
+// corners alone: this frame's scene and the last one's have no more. The strips' radius with it, the same at both ends: along one rope it
+// changes by .1 % at most, and by the corner at the right angle each number is off by one step of a coordinate, not by the piece's length.
+void RopePiece(uint record_index, uint primitive, out float4 start, out float4 end) {
+  float3 v0;
+  float3 v1;
+  float3 v2;
+  TriangleCorners(record_index, primitive, v0, v1, v2);
+  if ((primitive & 1u) == 0u) {
+    end = float4(0.5f * (v1 + v2), 0.5f * distance(v1, v2));
+    start = float4(end.xyz + (v0 - v2), end.w);
+  } else {
+    start = float4(0.5f * (v0 + v1), 0.5f * distance(v0, v1));
+    end = float4(start.xyz + (v2 - v1), start.w);
+  }
+}
+
+// Whether a ray that meets a rope's strips meets the round rope: not where it starts inside, as from the ribbon in the picture, which lies in the
+// middle of it: a rope does not shade itself [NV: Falcor 2 897e642 lss_geometry.slang:668-673 "Inside origins ... produce no hit"; Vulkan spec, Ray
+// Intersection Candidate Determination; by RTXCR's cone, geometry.hlsli:67-70].
+bool RopeAhead(uint record_index, uint primitive, float3 origin, float3 way) {
+#if defined(MUTANT_ROPE_START)
+  return true;  // tests only
+#else
+  float4 start;
+  float4 end;
+  RopePiece(record_index, primitive, start, end);
+  float3 normal;
+  return MeetsRoundPiece(start, end, origin, normalize(way), normal);
+#endif
+}
+
 // AlphaPassesAt: the picture's part, at a `uv` of `record`'s texture, which `mask` is the entry of; `share`: what is left of a thing that fades.
 bool AlphaPassesAt(uint4 record, HitTextureEntry mask, float2 uv, float share) {
   const Texture2D<float4> view = hit_texture_views[NonUniformResourceIndex(mask.descriptor)];
@@ -637,13 +693,15 @@ bool AlphaPassesAt(uint4 record, HitTextureEntry mask, float2 uv, float share) {
 #if defined(SEE_THROUGH)
 static bool blended_passed = false;  // a ray that goes through what the game draws blended: another scene answers for it
 #endif
-bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics, uint instance_word) {
+// `origin`, `way`: the ray in the structure's own space, where a rope's corners stand [NV: Falcor 2 897e642 intersector.slang:136-147].
+bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics, uint instance_word, float3 origin, float3 way) {
 #if defined(SEE_THROUGH)
   if (blended_passed && DrawnBlended(instance_word)) return false;
 #endif
   const uint4 record = SCENE_RECORD(record_index);
   if (((record.z >> 16) & RECORD_SMOKE) != 0u) return false;
   const bool leaf = ((record.z >> 16) & RECORD_MASKED) != 0u;
+  [branch] if (!leaf && ((record.z >> 16) & RECORD_STRIPS) != 0u) return RopeAhead(record_index, primitive, origin, way);
   bool asks_mask = leaf;
   float share = 1.f;
   [branch] if ((instance_word & FADE_MARK) != 0u) {
@@ -699,7 +757,7 @@ uint FlagsAt(uint record_index, uint primitive, float2 barycentrics) {
 
 #define CANDIDATE_PASSES(query) \
   AlphaPasses((query).CandidateInstanceID() + (query).CandidateGeometryIndex(), (query).CandidatePrimitiveIndex(), (query).CandidateTriangleBarycentrics(), \
-              (query).CandidateInstanceContributionToHitGroupIndex())
+              (query).CandidateInstanceContributionToHitGroupIndex(), (query).CandidateObjectRayOrigin(), (query).CandidateObjectRayDirection())
 
 // The game's flat far soldiers: each is one picture on an upright card, which the game turns to its camera. A ray meets a box for it
 // (rt_cards.hlsl; -1 to 1 on each axis, z where the soldier looks, y up), and the card inside stands square to the ray's own flat way
@@ -793,7 +851,7 @@ bool CardPasses(uint record_index, uint card, uint turn, uint picture, float2 at
 // The same of a triangle of the sun's own cards (smoke_scene): a flat soldier's by its corners A and C alone, a far tree's by its three.
 bool SunCardPasses(uint record_index, uint primitive, float2 barycentrics, uint instance_word) {
   const uint4 record = records[record_index];
-  if (((record.z >> 16) & RECORD_STANDING_CARDS) != RECORD_STANDING_CARDS) return AlphaPasses(record_index, primitive, barycentrics, instance_word);
+  if (((record.z >> 16) & RECORD_STANDING_CARDS) != RECORD_STANDING_CARDS) return AlphaPasses(record_index, primitive, barycentrics, instance_word, 0.f, 0.f);
   const uint card = CardName(record_index, primitive >> 1u);
   const float both = barycentrics.x + barycentrics.y;
   return AlphaPassesAt(record, hit_texture_table[record.z & 0xFFFFu],
@@ -1399,26 +1457,6 @@ bool GarbageTriangle(float3 a, float3 b, float3 c, float longest_edge) {
          || max(max(distance(a, b), distance(b, c)), distance(c, a)) > longest_edge;
 }
 
-// The three corners of triangle `primitive` of the record: what the structure was built from, bit for bit, with or without a hit
-// (MovingVertices). A still mesh's vertices are gone after its build: its corners are kept in position_pool, for last frame's scene too:
-// they never change. Of the scene a path asks (SCENE_RECORD).
-void TriangleCorners(uint record_index, uint primitive, out float3 v0, out float3 v1, out float3 v2) {
-  const uint slot = SCENE_RECORD(record_index).y + primitive;
-  if (slot < CORNER_STATIC_TRIANGLES) {
-    v0 = asfloat(position_pool.Load3(slot * 36u));
-    v1 = asfloat(position_pool.Load3(slot * 36u + 12u));
-    v2 = asfloat(position_pool.Load3(slot * 36u + 24u));
-  } else {
-    uint3 places = MovingVertices(record_index, primitive);
-#if defined(MUTANT_CORNERS_SWAPPED)
-    places = places.xzy;  // tests only
-#endif
-    v0 = asfloat(SceneCorner(places.x).xyz);
-    v1 = asfloat(SceneCorner(places.y).xyz);
-    v2 = asfloat(SceneCorner(places.z).xyz);
-  }
-}
-
 // The flat normal of a triangle's three corners in the world, by their order: SafeNormalize(cross) in object space, into the world
 // (WorldNormal), SafeNormalize again [NV: RTXPT DonutGeometryHelpers.hlsli:61-65, :193, :235]. Not normalize: a triangle without area
 // gives 0, no NaN (which cost RTXPT the card: :199-202).
@@ -1466,12 +1504,28 @@ SurfacePoint HitSurfacePoint(uint record_index, uint primitive, float2 barycentr
   float3 v1;
   float3 v2;
   TriangleCorners(record_index, primitive, v0, v1, v2);
-  const float3 object_position = v0 * (1.f - (barycentrics.x + barycentrics.y)) + v1 * barycentrics.x + v2 * barycentrics.y;
+  float3 object_position = v0 * (1.f - (barycentrics.x + barycentrics.y)) + v1 * barycentrics.x + v2 * barycentrics.y;
+  // A rope's: on its round body, whose normal is the face's too [NV: RTXCR samples/pathtracer/shaders/geometry.hlsli:190-204]. Her function gets the
+  // ray's start; here the ray is followed from 1,000 radii before the strip it met: outside the body
+  // but for a ray within .06 degrees of the rope's own way. Where the ray only grazes the strips past the
+  // body the normal is its own way back, as hers.
+  const bool rope = IsRope(record_index);
+  float3 round_normal = 0.f;
+  [branch] if (rope) {
+    float4 start;
+    float4 end;
+    RopePiece(record_index, primitive, start, end);
+    const float3 way = normalize(mul(direction, (float3x3)object_to_world));
+    MeetsRoundPiece(start, end, object_position - (1000.f * start.w * way), way, round_normal);
+    if (dot(round_normal, way) > 0.f) round_normal = -round_normal;
+    const float3 along = normalize(end.xyz - start.xyz);
+    object_position = start.xyz + (along * dot(along, object_position - start.xyz)) + (round_normal * start.w);
+  }
   surface_point.position = mul(object_to_world, float4(object_position, 1.f));
   const float3 extent = mul(abs((float3x3)object_to_world), max(abs(v0), max(abs(v1), abs(v2))));
   surface_point.error_scale = max(max(abs(surface_point.position.x), max(abs(surface_point.position.y), abs(surface_point.position.z))),
                                   max(extent.x, max(extent.y, extent.z)));
-  const float3 flat_normal = FlatNormal(v0, v1, v2, object_to_world);
+  const float3 flat_normal = rope ? normalize(mul((float3x3)object_to_world, round_normal)) : FlatNormal(v0, v1, v2, object_to_world);
   surface_point.face_normal = (dot(-direction, flat_normal) >= 0.f) ? flat_normal : -flat_normal;
 #if defined(PT_BODY_POINTS)
   surface_point.turned = !(dot(-direction, flat_normal) >= 0.f);
