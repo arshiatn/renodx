@@ -6596,7 +6596,7 @@ class RtScene12 {
       planted_off_ = {first_frame + from, first_frame + to};
     }
     // RENODX_TW_PLAY_MATERIAL_OFF=<from>,<to> (tests; with RT_REFLECTION_MATERIAL in the play's flags): that bit not sent in those
-    // frames, as Shine on Rough Surfaces moved while playing.
+    // frames, in the Light Bounce's request and the reflections', as Shine on Rough Surfaces moved while playing.
     if (const auto [from, to] = masks(L"RENODX_TW_PLAY_MATERIAL_OFF"); to > from) {
       planted_material_off_ = {first_frame + from, first_frame + to};
     }
@@ -9108,7 +9108,8 @@ class RtScene12 {
     // only in a frame its trace request opened (a request without one would add them to an older frame's); at a new scene
     // stored without an event (its trace request's new_scene covers them). Each field read behind the version that brought it
     // (a reflections request is v8's).
-    const uint32_t reflection_flags = ((version >= 33 || planted_environment_ != 0) ? shared.rt_reflection_flags : 0u);
+    const uint32_t reflection_flags = ((version >= 33 || planted_environment_ != 0) ? shared.rt_reflection_flags : 0u)
+                                      & ~((frame >= planted_material_off_[0] && frame < planted_material_off_[1]) ? dlaa_bridge::RT_REFLECTION_MATERIAL : 0u);
     const UnifiedPathRows path_rows = {
         .stream = {requested & ~(UNIFIED_PATH_RUNTIME_FLAGS | UNIFIED_PATH_ROUTE_FLAGS),
                    (reflections ? (reflection_flags & ~UNIFIED_REFLECTION_MODE_FLAGS) : (restir_flags & ~UNIFIED_RESTIR_MODE_FLAGS)),
@@ -9220,8 +9221,7 @@ class RtScene12 {
              : ((version >= ENVIRONMENT_VERSION) ? std::array{shared.rt_environment_size, shared.rt_environment_count} : std::array{0u, 0u}));
     // NVIDIA's material on the light (RT_REFLECTION_MATERIAL) needs the surfaces' F0: without it the whole form is refused, not shown
     // over the game's strength twice or not at all.
-    const bool material_sent = reflections && (reflection_flags & dlaa_bridge::RT_REFLECTION_MATERIAL) != 0
-                               && !(frame >= planted_material_off_[0] && frame < planted_material_off_[1]);
+    const bool material_sent = reflections && (reflection_flags & dlaa_bridge::RT_REFLECTION_MATERIAL) != 0;
     const bool environment_sent = whole_form && environment_size_count[1] != 0 && (!material_sent || specular_f0_);
     // (Not in a scene built from another eye: this frame's trace was refused.)
     const bool runs = wanted && traced_ && kept_eyes_.tlas == eye_ && !Lost();
