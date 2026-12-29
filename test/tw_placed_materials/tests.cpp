@@ -783,6 +783,7 @@ class Scene {
     uint32_t corners = 0;
     for (const auto& [thing, flags, bind] : drawn) {
       if (bind) bind();
+      context->IASetInputLayout(layout_.Get());  // its exact inputs, as Trace's
       Expected& expected = layer_expected_.emplace_back(thing.draw ? Bind(*thing.draw, programs_[0]) : Expected{});
       expected.surface = true;
       const auto look = thing.draw ? surfaces.LookOf(context.Get(), RIGID_WRITER, material::Layout::RIGID) : surfaces.LookOf(context.Get(), thing.writer, thing.layout);
@@ -2916,6 +2917,20 @@ LayerDraws DrawLayers(uint32_t index) {
   }
   return drawn;
 }
+// The helper takes the layers only behind a trace whose hits have materials, as every battle's have: a house to stand in each, once its own came.
+std::vector<Draw> StandingHouse(Scene* scene) {
+  static Mesh house = {.key = 100, .seed = 1};
+  std::vector<Draw> draws = {{.mesh = &house, .textures = 1, .constants = 3, .copies = {MakeCopy(300.f, 100.f, 10)}}};
+  const std::vector<helper::HitReadRay> rays = {Scene::RayOnto(draws[0].copies[0].rows, 0)};
+  for (uint32_t tries = 0; tries < 400; ++tries, Sleep(5)) {
+    scene->Ask(rays, 0u);
+    if (!scene->Trace(draws, 5)) End(std::format("frame {} was not traced: {}", scene->frame, bridge_api::bridge.status));
+    const bool there = scene->Answers(rays.size())[0].entry_surface != 0;
+    ++scene->frame;
+    if (there) return draws;
+  }
+  End("the house's material never came");
+}
 int LayersCell(Scene* scene, std::string_view cell, std::string_view fault) {
   const bool refuses = cell == "layers_refused";
   const bool unopened = cell == "layers_handles";
@@ -2931,6 +2946,7 @@ int LayersCell(Scene* scene, std::string_view cell, std::string_view fault) {
   uint32_t expected_answers = 0;
   std::array<uint32_t, 4> hits = {};
   uint32_t missed = 0;
+  const std::vector<Draw> house = StandingHouse(scene);
   for (uint32_t index = 0; index < FRAMES; ++index) {
     LayerDraws drawn = DrawLayers(still ? 0 : index);
     if (still && fault == "cull" && index % 4 == 3) drawn.layers.back().thing.places.assign(drawn.layers.back().thing.places.size(), {});
@@ -2958,7 +2974,7 @@ int LayersCell(Scene* scene, std::string_view cell, std::string_view fault) {
         request->generation += part;
       });
     };
-    if (!scene->Trace({}, 5)) End(std::format("frame {} was not traced: {}", scene->frame, bridge_api::bridge.status));
+    if (!scene->Trace(house, 5)) End(std::format("frame {} was not traced: {}", scene->frame, bridge_api::bridge.status));
     scene->behind_trace = {};
     expected_answers += refused ? 0u : 1u;
     if (refused) {
@@ -2972,7 +2988,7 @@ int LayersCell(Scene* scene, std::string_view cell, std::string_view fault) {
       const LayerDraws next = DrawLayers(index + 1);
       scene->behind_trace = [&] { scene->TraceLayers(next.layers, {}); };
       ++scene->frame;
-      if (!scene->Trace({}, 5)) End(std::format("frame {} was not traced: {}", scene->frame, bridge_api::bridge.status));
+      if (!scene->Trace(house, 5)) End(std::format("frame {} was not traced: {}", scene->frame, bridge_api::bridge.status));
       --scene->frame;
       scene->behind_trace = {};
       if (fault == "old") layered = scene->Layered();

@@ -231,6 +231,7 @@ class LayerRays {
     make(&leaf, LEAF_WRITER, {{1, 0.f}, {2, 0.f}, {4, 1.f}, {5, 0.f}, {6, 0.f}, {7, 0.f}, {8, 0.f}, {9, 1.f}, {10, 0.f}, {11, 0.f}, {12, 0.f}, {13, 0.f}, {14, 1.f}, {15, 0.f}});
     make(&grass, GRASS_WRITER, {{0, 0.f}});
     maps_.Make(scene->device.Get(), 64, 1);
+    house_ = StandingHouse(scene);
     constexpr auto DISSOLVED = static_cast<uint8_t>(RasterLists::DISSOLVE * 255.f);
     maps_.Put(MATERIAL_MAP_DISSOLVE, Flat({DISSOLVED, DISSOLVED, DISSOLVED, 255}));
     maps_.Put(MATERIAL_MAP_NORMAL, Flat({128, 128, 255, 255}));
@@ -254,7 +255,7 @@ class LayerRays {
   }
 
   // The add-on's own pictures of the frame: the nearest layer's alpha, the mark of a draw left out, the depth behind them.
-  void Draw(std::span<const LayerThing> things, const Lists& drawn, const std::function<bool(size_t)>& left_out, const std::function<float(size_t)>& depth) const {
+  void Show(std::span<const LayerThing> things, const Lists& drawn, const std::function<bool(size_t)>& left_out, const std::function<float(size_t)>& depth) const {
     std::vector<std::array<uint8_t, 2>> alphas(PIXELS);
     std::vector<float> depths(PIXELS);
     for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
@@ -294,9 +295,12 @@ class LayerRays {
         End("the bounce light was not traced");
       }
       if (others) others();
+      // As the add-on before its request: no answer.
+      static const std::vector<uint16_t> NO_ANSWER(PIXELS * 4, DirectX::PackedVector::XMConvertFloatToHalf(-1.f));
+      scene_->context->UpdateSubresource(bridge_api::bridge.rt_see_through.texture.Get(), 0, nullptr, NO_ANSWER.data(), WIDTH * 8, 0);
       scene_->TraceLayers(layers, {});
     };
-    if (!scene_->Trace({}, 5)) End(std::format("frame {} was not traced: {}", scene_->frame, bridge_api::bridge.status));
+    if (!scene_->Trace(house_, 5)) End(std::format("frame {} was not traced: {}", scene_->frame, bridge_api::bridge.status));
     scene_->behind_trace = {};
     ++scene_->frame;
   }
@@ -411,6 +415,7 @@ class LayerRays {
 
   Scene* scene_;
   decode_bench::Bench bench_;
+  std::vector<Draw> house_;
   SmoothMaps maps_;
   std::map<std::pair<size_t, uint32_t>, ComPtr<ID3D11ShaderResourceView>> views_;
 };
@@ -472,7 +477,7 @@ int LayerPlatesCell(Scene* scene, LayerRays* rays, std::string_view fault) {
     if (walled(pixel)) std::erase_if(drawn[pixel], [](const auto& fragment) { return PlateAlong(fragment.thing) > WALL; });
   }
   scene->layer_cap = CAP - (fault == "cap" ? 1u : 0u);
-  rays->Draw(plates, drawn, [](size_t) { return false; }, depth);
+  rays->Show(plates, drawn, [](size_t) { return false; }, depth);
   rays->Wait(plates, drawn);
 
   // Of each frame the sums of the light over each set of pixels with the same layers before the wall, of all plates and of each alone.
@@ -498,7 +503,7 @@ int LayerPlatesCell(Scene* scene, LayerRays* rays, std::string_view fault) {
         for (auto& fragment : list) fragment.thing = 0;
       }
     }
-    rays->Draw(shown, shown_lists, left_out, depth);
+    rays->Show(shown, shown_lists, left_out, depth);
     for (uint32_t frame = 0; frame < FRAMES; ++frame) {
       auto order = shown;
       std::ranges::rotate(order, order.begin() + (frame % order.size()));
@@ -678,7 +683,7 @@ int LayerTreeCell(Scene* scene, LayerRays* rays, std::string_view fault) {
         {.places = Blades({EYE[0], EYE[1] - (LayerView::DOWN * off * 0.9f), EYE[2] + off}, LayerView::ACROSS * off), .writer = &rays->grass, .alpha = 191, .maps = 3, .blades = true}};
     for (auto& place : things[0].places) place[2] += off - nearest;
     const auto drawn = rays->lists.Of(things);
-    rays->Draw(things, drawn, WHOLE, SKY);
+    rays->Show(things, drawn, WHOLE, SKY);
     if (off == 5.f) rays->Wait(things, drawn);
     if (fault == "both") {
       things[1].flags = bridge_api::RT_LAYER_BOTH_SIDES;
@@ -696,7 +701,7 @@ int LayerTreeCell(Scene* scene, LayerRays* rays, std::string_view fault) {
     leaves[0].maps = LayerRays::LEAF_MAP;
     leaves[0].alpha = LayerRays::LEAF_MAP_ALPHA;
     const auto cut_out = rays->lists.Of(leaves, rays->LeafMap());
-    rays->Draw(leaves, cut_out, WHOLE, SKY);
+    rays->Show(leaves, cut_out, WHOLE, SKY);
     // Its map comes in steps, the finest mip last: no answer says when it is there.
     for (uint32_t frame = 0; frame < 200; ++frame) {
       rays->Frame(leaves);
@@ -717,7 +722,7 @@ int LayerListsCell(Scene* scene, LayerRays* rays, std::string_view fault) {
   }
   const auto drawn = rays->lists.Of(Plates(rays, 0));
   std::array<std::vector<LayerThing>, 5> turns;
-  const auto draw = [&](uint32_t turn) { rays->Draw(turns[turn], drawn, [](size_t) { return false; }, [](size_t) { return 1.f; }); };
+  const auto draw = [&](uint32_t turn) { rays->Show(turns[turn], drawn, [](size_t) { return false; }, [](size_t) { return 1.f; }); };
   for (uint32_t turn = 0; turn < turns.size(); ++turn) {
     turns[turn] = Plates(rays, turn);
     draw(turn);

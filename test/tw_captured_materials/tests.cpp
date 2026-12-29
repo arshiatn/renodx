@@ -2070,6 +2070,7 @@ int main(int argc, char** arguments) {
   leaf_frame({}, {{leaf, NEAR_LEAF, BLENDED_LEAF}});
   weather = weather_of(0.75f);
   leaf_frame({{other_leaf, FAR_LEAF, SOLID_LEAF}}, {});
+  std::printf("  the snow %.2f, %u captures, %u placed, %u surfaces\n", snow(), shared.rt_capture_count, shared.rt_placement_count, shared.rt_surface_count);
   Bar("the snow is the frame's own, not that of the draws behind the last trace", snow() == 0.75f);
   leaf_frame({}, {{tree, NEAR_LEAF, BLENDED_LEAF}});
   present();
@@ -2307,8 +2308,18 @@ int main(int argc, char** arguments) {
     Bar("while the helper opens nothing is written", !layers::LastDrawTaken() && scene.draws.empty() && left_out(layers::LeftOut::HELPER_BUSY) == 1);
     for (uint32_t frame = 0; frame <= 601; ++frame) layers::OnPresent();
     Bar("600 frames without a draw: the buffers go", !layers::internal::buffers.corners);
-    core::internal::host.corner_pieces = true;
-    for (uint32_t frame = 0; frame < 8 && !core::internal::InPieces(); ++frame) leaf_frame({}, {});
+    if (!core::internal::InPieces()) {
+      // As from the game's start: the buffer of the way without pieces is not there.
+      const std::unique_lock lock(runtime.mutex);
+      core::internal::host.corner_pieces = true;
+      runtime.objects.captured.Reset();
+      runtime.objects.captured_srv.Reset();
+    }
+    // No frame is traced until the helper has said that it reads them.
+    for (uint32_t frame = 0; frame < 8 && !core::internal::InPieces(); ++frame) {
+      present();
+      core::Trace(context.Get(), nullptr, camera);
+    }
     REQUIRE(core::internal::InPieces());
     leaf_frame({}, {{pair, NEAR_LEAF, BLENDED_LEAF, 2}});
     Bar("with the shared pieces: the layers have the draw", layers::LastDrawTaken() && scene.draws.size() == 1 && taken_whole(0, pair, 2, 0.5f));
