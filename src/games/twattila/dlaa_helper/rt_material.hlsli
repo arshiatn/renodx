@@ -849,10 +849,6 @@ struct MaterialSurface {
   float roughness;
 };
 
-static const float MATERIAL_DIELECTRIC = 0.04f;
-
-float MaterialBrightness(float3 colour) { return sqrt(0.299f * colour.r * colour.r + 0.587f * colour.g * colour.g + 0.114f * colour.b * colour.b); }
-
 // Donut's ConvertSpecularGlossToMetalRough whole [NV: scene_material.hlsli:88-117; from glTF's examples, MIT, Copyright (c)
 // 2016-2017 Gary Hsu], then RTXPT's split of it [NV: PathTracerSurfaceBridgeDonut.hlsli:115-118, :447-456].
 MaterialSurface MaterialConvert(float3 diffuse, float3 specular, float gloss) {
