@@ -103,7 +103,7 @@
 //              near=1 depth=1 (route=nrd bed=1): the thing comes 5 % nearer in each frame and stays at its pixels, over a ground that stands still: its
 //              motion is the change of its view depth alone (NRD's 2.5D motion, IN_MV.z [NV: NRD 8f54396 README.md "IN_MV"]). fault=flat
 //              (RENODX_TW_TEST_SIGMA_FAULT=late_no_depth in a helper that has it: the late denoiser is not told of that z): each frame loses its
-//              history, which must fail pixel by pixel.
+//              history, which must fail by the light (89 of 124 parts over the bar in the first run), and pixel by pixel too.
 //              smoke=1 (route=rr): a sheet of smoke with a light of its own over the surface, before the wall in the sun and the plate, in the game's
 //              haze. The bar above, on the same frames of the ground's own pixel. A helper that lays the whole way's haze over the smoke's light too
 //              must fail (fault=haze, its kernel): too bright, for the haze's colour is brighter than the smoke. The row first shows that the smoke
