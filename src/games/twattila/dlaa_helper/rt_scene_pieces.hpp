@@ -7,10 +7,12 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <optional>
 #include <utility>
 
 #include "../dlaa_bridge.h"
+#include "./gpu_completion.hpp"
 #include "./rt_corner_places.h"
 
 // The add-on's buffers of corners, rows and smoke squares (dlaa_bridge.h RtPiece), each opened once by its legacy handle and read where the game
@@ -186,11 +188,17 @@ class ScenePieces {
     queue->ExecuteCommandLists(1, lists);
     const D3D12_RANGE read = {.Begin = 0, .End = BYTES};
     void* data = nullptr;
-    // No event: the call returns once the card is there [Microsoft: ID3D12Fence::SetEventOnCompletion].
-    if (FAILED(queue->Signal(fence.Get(), 1)) || FAILED(fence->SetEventOnCompletion(1, nullptr)) || fence->GetCompletedValue() != 1
-        || FAILED(device->GetDeviceRemovedReason()) || FAILED(readback->Map(0, &read, &data))) {
+    const HRESULT signalled = queue->Signal(fence.Get(), 1);
+    const HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (FAILED(signalled) || !WaitForGpu(fence.Get(), event, 1, GPU_WAIT_TIMEOUT)) {
+      // The copy may still run or wait for the game's: what it uses stays until the helper ends.
+      for (IUnknown* const used : std::initializer_list<IUnknown*>{buffer.Get(), readback.Get(), allocator.Get(), list.Get(), fence.Get()}) used->AddRef();
       return false;
     }
+    if (event != nullptr) {
+      CloseHandle(event);
+    }
+    if (FAILED(device->GetDeviceRemovedReason()) || FAILED(readback->Map(0, &read, &data))) return false;
     const auto* words = static_cast<const uint32_t*>(data);
     bool same = true;
     for (uint32_t word = 0; word < BYTES / 4; ++word) same = same && words[word] == dlaa_bridge::RtPieceTestWord(word, told.number);
