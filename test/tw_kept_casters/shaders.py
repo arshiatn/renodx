@@ -4,7 +4,7 @@ import pathlib, re, shutil, subprocess, sys
 
 repo, out, dxc = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
 source = repo / "src/games/twattila/dlaa_helper"
-FILES = ["rt_place.cs_6_5.hlsl", "rt_kept_boxes.cs_6_5.hlsl", "rt_kept_view.hlsli", "rt_sway.hlsli", "rt_fade_word.hlsli", "rt_scene_pieces.hlsli", "rt_corner_places.h"]
+FILES = ["rt_place.cs_6_5.hlsl", "rt_kept_boxes.cs_6_5.hlsl", "rt_kept_view.hlsli", "rt_sway.hlsli", "rt_place_key.hlsli", "rt_fade_word.hlsli", "rt_scene_pieces.hlsli", "rt_corner_places.h"]
 # name, kernel, file, text, text in its place
 BUILDS = [
     ("KEPT_BOXES", "rt_kept_boxes", None, None, None),
@@ -30,7 +30,7 @@ BUILDS = [
     # nobox: a mesh without a box never in view.
     ("PLACE_NO_BOX", "rt_place", "rt_place.cs_6_5.hlsl", "in_view = NearView(", "in_view = !own_motion && NearView("),
     # key, off: the key's first half alone.
-    ("PLACE_HALF_KEY", "rt_place", "rt_place.cs_6_5.hlsl", "return uint2(key ^ (key >> 15), check ^ (check >> 15)) | 1u;", "return uint2(key ^ (key >> 15), 0u) | 1u;"),
+    ("PLACE_HALF_KEY", "rt_place", "rt_place_key.hlsli", "return uint2(key ^ (key >> 15), check ^ (check >> 15)) | 1u;", "return uint2(key ^ (key >> 15), 0u) | 1u;"),
     # off: the "moved" rule deaf to six of its nine cells.
     ("PLACE_MOVED_MISSED", "rt_place", "rt_place.cs_6_5.hlsl", "if (InTable(MovedKey(", "if (x == 1 && InTable(MovedKey("),
     # sway: a draw's trees_sway bit not heard.
@@ -62,6 +62,9 @@ for name, kernel, changed, old, new in BUILDS:
         if (typed, reads) != (1, 3):
             sys.exit(f"{name}: {typed} declarations and {reads} reads of its vertices")
         (folder / changed).write_text(text, encoding="utf-8")
+        # Its keys stood in it; today's rt_sway.hlsli brings them.
+        (folder / "rt_sway.hlsli").write_bytes(subprocess.run(["git", "-C", str(repo), "show", f"{BASE}:src/games/twattila/dlaa_helper/rt_sway.hlsli"],
+                                                              check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE).stdout)
     elif changed:
         text = (folder / changed).read_text(encoding="utf-8")
         if text.count(old) != 1:

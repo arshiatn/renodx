@@ -34,7 +34,7 @@ BUILDS = [
 for name, kernel, old, new in BUILDS:
     folder = out / "shaders" / name
     folder.mkdir(parents=True, exist_ok=True)
-    for file in FILES:
+    for file in FILES + ([] if name == "PLACE_BASE" else ["rt_place_key.hlsli"]):  # the base has none
         if name == "PLACE_BASE":
             (folder / file).write_bytes(subprocess.run(["git", "-C", str(repo), "show", f"{BASE}:src/games/twattila/dlaa_helper/{file}"],
                                                        check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE).stdout)

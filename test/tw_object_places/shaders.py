@@ -24,7 +24,7 @@ def compiled(name, kernel, cache=True):
 for name, kernel, change in BUILDS:
     folder = out / "shaders" / name
     folder.mkdir(parents=True, exist_ok=True)
-    for file in FILES + ([] if change == BASE else ["rt_fade_word.hlsli", "rt_scene_pieces.hlsli", "rt_corner_places.h"]):  # BASE has none
+    for file in FILES + ([] if change == BASE else ["rt_place_key.hlsli", "rt_fade_word.hlsli", "rt_scene_pieces.hlsli", "rt_corner_places.h"]):  # BASE has none
         if change == BASE:
             (folder / file).write_bytes(subprocess.run(["git", "-C", str(repo), "show", f"{BASE}:{FOLDER}/{file}"], check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE).stdout)
         else:

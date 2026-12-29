@@ -1920,7 +1920,7 @@ class RtScene12 {
          .OffsetInDescriptorsFromTableStart = TORCH_CONFIDENCE},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = BLOCK_SURFACE - TORCH_LUMINANCE, .BaseShaderRegister = 170,
          .OffsetInDescriptorsFromTableStart = TORCH_LUMINANCE},
-        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = HIT_MATERIALS - BLOCK_SURFACE, .BaseShaderRegister = 176,
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = TREE_ROWS - BLOCK_SURFACE, .BaseShaderRegister = 176,
          .OffsetInDescriptorsFromTableStart = BLOCK_SURFACE},
         // The draws' materials (rt_hit_materials.hlsli): space 5's t0 to t23, t26 and u0 to u5. t24 and t25 are the far trees' (rt_tree_cards.hpp).
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 24, .BaseShaderRegister = 0, .RegisterSpace = 5,
@@ -13986,10 +13986,10 @@ class RtScene12 {
     BLOCK_SURFACE = TORCH_GRADIENT + 2,
     HELD_CONFIDENCE,
     // t24, t25 of space 5: the far trees' cards (WriteTreeCardViews; null until the first tree comes).
-    TREE_ROWS,
+    TREE_ROWS = HELD_CONFIDENCE + 2,
     TREE_STORE,
     // Space 5 (HitMaterialData::MakeViews; empty until a request with materials).
-    HIT_MATERIALS = HELD_CONFIDENCE + 2,
+    HIT_MATERIALS,
     SCENE_PIECES = HIT_MATERIALS + HitMaterialData::DESCRIPTORS,
 #if defined(RENODX_PT_REUSE_TESTS)
     // u152-u154 (rt_pt_pair.hlsli), u161 (rt_pt_truth.hlsl), u162 and u163, null.
@@ -14027,7 +14027,8 @@ class RtScene12 {
   static_assert(LATE_VIEW_Z - LATE_VISIBILITY + 133 == 136 && LATE_END - LATE_VISIBILITY + 133 == 144);
   static_assert(LATE_DRAWN == LATE_MATERIAL + 1 && LATE_BOUNCE == SHARC_RECORDS + 1 && LATE_BOUNCE_SIGNAL == LATE_BOUNCE + 3
                 && LATE_REFLECTION == LATE_BOUNCE_SIGNAL + 1 && LATE_TORCHES == LATE_REFLECTION + 1);
-  static_assert(PAIR_LAST_CLEAN - TORCH_CONFIDENCE + 144 == 146 && TORCH_GRADIENT - TORCH_LUMINANCE + 170 == 172 && HELD_CONFIDENCE - BLOCK_SURFACE + 176 == 177);
+  static_assert(PAIR_LAST_CLEAN - TORCH_CONFIDENCE + 144 == 146 && TORCH_GRADIENT - TORCH_LUMINANCE + 170 == 172 && HELD_CONFIDENCE - BLOCK_SURFACE + 176 == 177
+                && TREE_ROWS - BLOCK_SURFACE + 176 == 179);
   static constexpr UINT LightPdfWritten(UINT mip) {
     return (mip < LIGHT_PDF_LARGE_MIPS) ? (LIGHT_PDF_WRITTEN + mip) : (LIGHT_PDF_WRITTEN_SMALL + mip - LIGHT_PDF_LARGE_MIPS);
   }

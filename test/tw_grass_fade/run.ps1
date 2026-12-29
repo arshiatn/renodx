@@ -13,7 +13,7 @@ if ($Step -eq 'build') {
     "#define $($caller.Name) $($asked[0].Value)"
   }
   [IO.File]::WriteAllText((Join-Path $OutDir 'callers.hlsli'), ($words -join "`n") + "`n")
-  Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'fade.hlsl'), (Join-Path $helper 'rt_sway.hlsli') -Destination $OutDir -Force
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'fade.hlsl'), (Join-Path $helper 'rt_sway.hlsli'), (Join-Path $helper 'rt_place_key.hlsli') -Destination $OutDir -Force
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
   Set-Location -LiteralPath $OutDir
