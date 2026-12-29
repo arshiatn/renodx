@@ -1621,6 +1621,7 @@ int main(int argc, char** argv) {
     Check(result.parts >= 12, "parts enough");
     Check(brightness > 0.05, "light on the surfaces at all");  // two black pictures are the same too
     Check(wrong == 0, "traced (w 1; case=reflect: not 0) on every late pixel and on no other");
+    bool mirrored_as_far = true;
     if (reflects) {
       Check((bridge.shared->rt_nrd_off & RT_NRD_OFF_REFLECT_WHOLE) == 0u && bridge.late_reflection_written, "the whole reflections, and the add-on knows of the answer");
       std::array<size_t, 3> count = {};  // within 1 %, at a surface, at the sky
@@ -1633,7 +1634,7 @@ int main(int argc, char** argv) {
       }
       std::printf("  hit distance: %zu of %zu pixels within 1 %%; %zu at a surface, %zu at the sky\n", count[0], pixels, count[1], count[2]);
       Check(leaning || (count[1] * 50 >= pixels && count[2] * 50 >= pixels), "the surface mirrors both the plate and the sky");
-      Check(count[0] * 100 >= pixels * 99, "what the late surface mirrors is as far away as what a G-buffer surface there does");
+      mirrored_as_far = count[0] * 100 >= pixels * 99;
       if (walled) {
         // Over 11 m ahead the plate and the wall in the sun are 5 m away or more: what is nearer is the wall across the view.
         size_t mirrors = 0;
@@ -1740,6 +1741,8 @@ int main(int argc, char** argv) {
       }
     }
     Check(result.apart == 0, "the light on the late surface is a G-buffer surface's of the same place, triangle, normal and colour");
+    // Behind the light: a surface with the ground's place or an unbent normal is wrong in both, and must fail by the light's sentence.
+    Check(mirrored_as_far, "what the late surface mirrors is as far away as what a G-buffer surface there does");
     Check(!cleaned || close * 100 >= pixels * 99, "the late surface's cleaned light is the G-buffer surface's own at its place");
     Check(!torch_hits || close * 100 >= pixels * 97, "the late paths pick the torches that the G-buffer surface's paths pick");
     if (noise != 0.0 && !reused) {
