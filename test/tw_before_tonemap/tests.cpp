@@ -78,9 +78,10 @@
 //     An eye that is not a number: the game's matrices as they are.
 // B8c (12-22) preset Default (0) gets the exposure as the preset the guide names for the mode: at 100 % and Quality (K), not at
 //     Performance (M).
-// B19 (R-2382; turned round 12-22 after the reviews) DLSS Sharpness: the host's sharpener gets the output of the pass after the tone
-//     mapper (hdr_to_screen: tone-mapped, in the display's encoding), once a frame DLSS ran in, wherever DLSS runs, before frame
-//     generation's HUD-less image comes from it; never the tone mapper's own output; never at 0, under XeSS or with a Debug View.
+// B19 (R-2382; turned round 12-22 after the reviews; XeSS 12-29, R-3799) DLSS / XeSS Sharpness: the host's sharpener gets the output of
+//     the pass after the tone mapper (hdr_to_screen: tone-mapped, in the display's encoding), once a frame DLSS or XeSS ran in, wherever
+//     it runs, before frame generation's HUD-less image comes from it; never the tone mapper's own output; never at 0, under FSR (it
+//     sharpens by itself) or with a Debug View. NVIDIA room: none: the pass reads a finished picture, no light.
 // B20 (R-2387, 12-22) DLSS after the tone mapper, at K, L, M, Default and with Ray Reconstruction, where t00 writes linear, HDR and SDR,
 //     gamma 2.2. DLSS Input at Linear: the upscaler's input is t00's light in BT.2020 within 2 R16F steps, the output that input's
 //     own light in BT.709 within 2 (3 from t00: the input's store cuts off, and the matrix grows that). At Square Root: t00 ^ 1 (HDR K), 0.5 (HDR L, M), 2.2 (SDR K), 1.1 (the rest) within 3.
@@ -4099,7 +4100,7 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
     generation.injection_bytes = sizeof(injection);
     generation.format = DXGI_FORMAT_R10G10B10A2_UNORM;
     const Target screen = MakeTarget(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT);
-    // The frames DLSS ran in, and whether the sharpener ran in those alone, once, on the output of the pass after the tone mapper.
+    // The frames the upscaler ran in, and whether the sharpener ran in those alone, once, on the output of the pass after the tone mapper.
     const auto run = [&](const aa::Settings& settings) {
       cold();
       sharpened.clear();
@@ -4129,13 +4130,25 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
     after.before_tone_map = false;
     const auto after_tone_map = run(after);
     CHECK("B19", before_tone_map.first != 0 && before_tone_map.second && after_tone_map.first != 0 && after_tone_map.second);
-    CHECK("B19", !hudless_first);
     aa::Settings xess = sharp;
     xess.method = aa::Method::XESS;
     xess.dlss_mode = std::nullopt;
+    aa::Settings xess_after = xess;
+    xess_after.before_tone_map = false;
+    for (const aa::Settings& settings : {xess, xess_after}) {
+      const auto [ran, right] = run(settings);
+      std::printf("  B19: XeSS %s the tone mapper: %zu frames, %zu sharpened\n", (settings.before_tone_map ? "before" : "after"), ran, sharpened.size());
+      CHECK("B19", ran != 0 && right);
+    }
+    CHECK("B19", !hudless_first);
+    aa::Settings xess_unasked = xess;
+    xess_unasked.dlss_sharpness = 0.f;
+    aa::Settings fsr = sharp;
+    fsr.method = aa::Method::FSR;
+    fsr.dlss_mode = std::nullopt;
     aa::Settings viewed = sharp;
     viewed.debug_view = 1;
-    for (const aa::Settings& settings : {half, xess, viewed}) CHECK("B19", run(settings).first != 0 && sharpened.empty());
+    for (const aa::Settings& settings : {half, xess_unasked, fsr, viewed}) CHECK("B19", run(settings).first != 0 && sharpened.empty());
     aa::InstallSharpener(nullptr);
     generation.format = DXGI_FORMAT_UNKNOWN;
     generation.vertex_code = {};

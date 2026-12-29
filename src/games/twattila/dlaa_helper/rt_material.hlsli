@@ -73,18 +73,19 @@ struct MaterialPoint {
   float3 across;
   float3 along;
   float4 instance[4];
-  // The includer's: MaterialUnitLevel of the first UV, the second (MATERIAL_TILED_DIRT) and the world's xz. A map read at one times
+  // The includer's: MaterialUnitLevel of the first UV, the second (MATERIAL_TILED_DIRT, MATERIAL_SECOND_COLOUR) and the world's xz. A map read at one times
   // a scale is as much coarser as the scale's log2 (RTXPT's triangle value is that of the UV a texture is read at
   // [NV: TexLODHelpers.hlsli:146-160], and the game's own derivatives are too).
   float level;
   float second_level;
   float world_level;
+  float leaf_level;  // of the first UV, where a leaf's thickness is read (MaterialLeafAlpha)
 };
 
 struct MaterialDecoded {
   float3 colour;    // linear, what the game's lights read (skin's too)
   float alpha;      // against MaterialCutOff; without the dissolve's pattern
-  float opacity;    // the colour texture's own alpha, before burn, pattern and fade: how thick a leaf is; 1 where nothing is a leaf
+  float opacity;    // how thick a leaf is (MaterialLeafAlpha), before burn, pattern and fade; 1 where nothing is a leaf
   float3 normal;    // unit; as the game stores it, not turned to the ray
   float gloss;
   float3 specular;  // skin: its three mask channels
@@ -233,9 +234,6 @@ MaterialPoint MaterialUnpack(uint form, MaterialWords words, float3 weights, flo
 // Stephenson and Rangan, PGZ, CC 2021, sections 2.1, 3 and 4.2 with its footnote 2; theirs votes over the wave as its other side is a
 // second copy of the code, here it is empty]. Still read: a burning cloth's damage map, a decal's normal. The picture is the same to
 // the bit where the compiler does not rearrange sums, but for a snow normal's second normalize.
-// A layer whose factor is 0 is not read: a test of the factor before the reads it multiplies [NV: Stephenson and Rangan, PGZ, CC
-// 2021, sections 3 and 4.3; theirs votes over the wave as its other side is a second copy of the code, here it is empty]. The picture
-// is the same to the bit, but for a snow normal's second normalize.
 
 float MaterialCutOff(uint form);
 
@@ -258,6 +256,17 @@ float4 MaterialColour(MATERIAL_INPUTS inputs, uint form, uint map, float2 uv, fl
   }
   return inputs.Sample(map, float3(uv, 0.f), MATERIAL_FINEST);
 }
+
+// The kinds that let light through as a leaf does (rt_material_slot.hlsli).
+bool MaterialIsLeaf(uint kind) {
+  return kind == MATERIAL_KIND_LEAF || kind == MATERIAL_KIND_GRASS || kind == MATERIAL_KIND_BILLBOARD || kind == MATERIAL_KIND_CAMPAIGN_PLANT
+         || kind == MATERIAL_KIND_CAMPAIGN_TREE;
+}
+
+// How thick a leaf is: its colour texture's alpha as it is read, under the cut-off as over it [NV: dx12_forest_ray_tracing 86e32b7
+// shaders/renderer/raytrace_beauty_gi.rgen.hlsl:542-547, shaders/nvpro/pbr_mat_eval.h:576]. MaterialColour's alpha is no thickness: under
+// the cut-off its 1 says that the hit is solid.
+float MaterialLeafAlpha(MATERIAL_INPUTS inputs, MaterialPoint hit, float2 uv) { return inputs.Sample(MATERIAL_MAP_DIFFUSE, float3(uv, 0.f), hit.leaf_level).a; }
 
 // The game's fire over a colour and its alpha, in FireWeight's words. `fire_form`: which of its UVs.
 float4 MaterialBurn(MATERIAL_INPUTS inputs, uint fire_form, float4 colour, float2 uv, float level, float burn, float time, inout FireInputs fire) {
@@ -421,6 +430,12 @@ MaterialDecoded MaterialDecodeObject(MATERIAL_INPUTS inputs, uint form, Material
     const float clean = inputs.Sample(MATERIAL_MAP_ALPHA_MASK, float3(hit.uv.zw, 0.f), hit.second_level).x;
     colour *= lerp(detail.rgb, 1.f, saturate(clean * lerp(1.f, detail.w, clean)));
   }
+  // As the game does (8F8DCCC5, C547A3BA): over the faction colours, under the fire, whose glow lies where the colour is dark, and the snow.
+  // Whatever map the draw has bound, painted dirt or baked shade: the picture's colour has it too. [NV: RTX Remix puts a ground's layers into one
+  // colour as the game does and leaves out what stands on a list, empty by default, for the picture and the rays alike: dxvk-remix a437ee8
+  // documentation/TerrainSystem.md:3, d3d9_device.cpp:7293-7316, rtx_options.h:167.] A map that is known to be baked shade is no colour in NVIDIA's
+  // path tracers [NV: RTXPT PathTracerSurfaceBridgeDonut.hlsli:143-150, switched off; vk_gltf_renderer ec55fd4 bsdf_core.h.slang:45]: that list is R-2412's.
+  if ((form & MATERIAL_SECOND_COLOUR) != 0u) colour *= inputs.Sample(MATERIAL_MAP_SECOND_COLOUR, float3(hit.uv.zw, 0.f), hit.second_level).rgb;
   if ((form & MATERIAL_WIND) != 0u) {
     // Burning cloth: its damage, then each of its points burns in its turn, from the alpha's low end.
     const float damage = hit.instance[2].y;
@@ -528,7 +543,7 @@ MaterialDecoded MaterialDecodeTree(MATERIAL_INPUTS inputs, uint form, MaterialDr
   MaterialDecoded decoded = (MaterialDecoded)0;
   decoded.fade = 1.f;
   decoded.fire_form = leaf ? FIRE_LEAF : FIRE_BRANCH;
-  decoded.opacity = diffuse.a;
+  decoded.opacity = leaf ? MaterialLeafAlpha(inputs, hit, uv) : 1.f;
   decoded.fire.colour = diffuse.rgb;
   decoded.fire.alpha = diffuse.a;
   decoded.fire.burnt = burnt.rgb;
@@ -600,8 +615,7 @@ MaterialDecoded MaterialDecodeGrass(MATERIAL_INPUTS inputs, uint form, MaterialD
   MaterialDecoded decoded = (MaterialDecoded)0;
   decoded.fade = 1.f;
   decoded.specular = 1.f;
-  decoded.gloss = 0.3f;  // Remix's legacy pair, as the floor's (MaterialSurfaceOf)
-  decoded.opacity = diffuse.a;
+  decoded.opacity = MaterialLeafAlpha(inputs, hit, uv);
   float3 colour = lerp(diffuse.rgb, burnt.rgb, burn);
   const float opacity = saturate(lerp(diffuse.a, burnt.a, burn));
   const float pattern = lerp(inputs.Sample(MATERIAL_MAP_DISSOLVE, float3(uv * 100.f, 0.f), MaterialScaledLevel(hit.level, 100.f)).x, 1.1f, burn);
@@ -654,13 +668,12 @@ MaterialDecoded MaterialDecodeBillboard(MATERIAL_INPUTS inputs, uint form, Mater
   if (pattern < hit.uv.w) at.x = hit.uv.x + (tdd ? frac(view + 0.255f) : view + 0.25f);
   const float burn = tdd ? ((pattern < hit.instance[0].w) ? 1.f : 0.f) : hit.instance[0].w;
   float4 colour = MaterialColour(inputs, form, MATERIAL_MAP_DIFFUSE, at, hit.level);
-  const float opacity = colour.a;
   [branch] if (burn != 0.f) colour = lerp(colour, MaterialColour(inputs, form, MATERIAL_MAP_BURNT, at, hit.level), burn);
   const float3 bent = 2.f * inputs.Sample(MATERIAL_MAP_TREE_NORMALS, float3(at, 0.f), hit.level).xyz - 1.f;
   MaterialDecoded decoded = (MaterialDecoded)0;
   decoded.fade = 1.f;
   decoded.specular = 1.f;
-  decoded.opacity = opacity;
+  decoded.opacity = MaterialLeafAlpha(inputs, hit, at);
   decoded.alpha = min(pattern - hit.instance[0].z, colour.a - 0.5f) + 0.5f;
   // Where the camera is near the tree itself stands. (The game's distance is to the point that the atlas pushes out of the card, a
   // crown's radius off at most.)
@@ -744,7 +757,7 @@ MaterialDecoded MaterialDecodeSimple(MATERIAL_INPUTS inputs, uint form, Material
   MaterialDecoded decoded = (MaterialDecoded)0;
   decoded.fade = 1.f;
   decoded.alpha = diffuse.a;
-  decoded.opacity = diffuse.a;
+  decoded.opacity = MaterialIsLeaf(kind) ? MaterialLeafAlpha(inputs, hit, uv) : 1.f;
   decoded.colour = diffuse.rgb;
   decoded.normal = MaterialUnit(hit.normal);
   decoded.specular = 1.f;
@@ -844,60 +857,52 @@ struct MaterialSurface {
   float3 base_colour;  // the hybrid's slot takes it whole (IntroSample's takes its base colour whole [NV: MaterialEvalSimplified.hlsli:
                        // 47-76]; that it is the conversion's is the design check 9, M1)
   float metalness;
-  float3 diffuse;      // the unified's: base_colour x (1 - metalness), its shine brings the rest
+  float3 diffuse;      // the unified's: the matte colour over 1 - its F0 (at most MATERIAL_DIELECTRIC), beside its shine
   float3 f0;
   float roughness;
 };
 
-static const float MATERIAL_DIELECTRIC = 0.04f;
-
-float MaterialBrightness(float3 colour) { return sqrt(0.299f * colour.r * colour.r + 0.587f * colour.g * colour.g + 0.114f * colour.b * colour.b); }
-
-// Donut's ConvertSpecularGlossToMetalRough whole [NV: scene_material.hlsli:88-117; from glTF's examples, MIT, Copyright (c)
-// 2016-2017 Gary Hsu], then RTXPT's split of it [NV: PathTracerSurfaceBridgeDonut.hlsli:115-118, :447-456].
-MaterialSurface MaterialConvert(float3 diffuse, float3 specular, float gloss) {
+// The game's material -> the surface's. `kept`: the share of the colour that its matte light keeps, 1 - reflectance, as in the game's own lights
+// (tw_point_light.hlsli TwPointLightMatteColour): the strength of the shine alone, not its colour [NV: MDL-SDK a3df206 libbsdf.cpp:6315-6344
+// weighted_layer]. Skin keeps all of it, the game's way [OURS OP-450]. `specular`: its F0, however small.
+MaterialSurface MaterialConvert(float3 diffuse, float kept, float3 specular, float gloss) {
   static const float EPSILON = 1e-6f;
-  const float kept = 1.f - max(specular.r, max(specular.g, specular.b));
-  const float bright_specular = MaterialBrightness(specular);
+  const float matte = kept / (1.f - min(max(specular.r, max(specular.g, specular.b)), MATERIAL_DIELECTRIC));
   MaterialSurface surface;
-  surface.metalness = 0.f;
-  if (bright_specular >= MATERIAL_DIELECTRIC) {
-    const float b = MaterialBrightness(diffuse) * kept / (1.f - MATERIAL_DIELECTRIC) + bright_specular - 2.f * MATERIAL_DIELECTRIC;
-    const float root = max(b * b - 4.f * MATERIAL_DIELECTRIC * (MATERIAL_DIELECTRIC - bright_specular), 0.f);
-    surface.metalness = clamp((sqrt(root) - b) / (2.f * MATERIAL_DIELECTRIC), 0.f, 1.f);
-  }
-  const float3 from_diffuse = diffuse * (kept / (1.f - MATERIAL_DIELECTRIC) / max(1.f - surface.metalness, EPSILON));
-  const float3 from_specular = specular - MATERIAL_DIELECTRIC * (1.f - surface.metalness) / max(surface.metalness, EPSILON);
+  // The two lobes straight, no detour over a metalness [NV: Donut scene_material.hlsli:182-183; RTXDI FullSample RAB_PathTracer.hlsli:256-257;
+  // Falcor 2 gltf_specgloss_bsdf.slang:39-41].
+  surface.diffuse = saturate(diffuse * matte);
+  surface.f0 = specular;
+  // One colour for who takes no shine (plain slots, the light cache): glTF's own conversion (babylon.pbrUtilities.js ConvertToMetallicRoughness,
+  // MIT, Copyright (c) 2016-2017 Gary Hsu), with the brackets that Donut's copy of it lost [NV: scene_material.hlsli:106-117]. A half metal's
+  // shine is in it. An F0 under MATERIAL_DIELECTRIC is itself and its shine not in the colour, by glTF's newer conversion (KHR_materials_specular,
+  // "Specular-glossiness materials"; its lobes: [NV: nvpro_core2 bsdf_functions.h.slang:312, :340]). [OURS OP-666: the two are joined at 0.04,
+  // where both divide by 0.96: the newer one alone leaves a half metal's shine out of the one colour.]
+  surface.metalness = MaterialMetalness(MaterialBrightness(diffuse) * kept, MaterialBrightness(specular));
+  const float3 from_diffuse = diffuse * (matte / max(1.f - surface.metalness, EPSILON));
+  const float3 from_specular = (specular - MATERIAL_DIELECTRIC * (1.f - surface.metalness)) / max(surface.metalness, EPSILON);
   surface.base_colour = saturate(lerp(from_diffuse, from_specular, surface.metalness * surface.metalness));
-  surface.diffuse = surface.base_colour * (1.f - surface.metalness);
-  surface.f0 = lerp(MATERIAL_DIELECTRIC, surface.base_colour, surface.metalness);
   surface.roughness = GlossRoughness(gloss);
   return surface;
 }
 
-// The game's F0, its reflectance x its specular colour (tw_point_light.hlsli). None of its own: skin (its channels scale a Phong
-// term), grass (blend weights), the floor.
+// The game's F0, reflectance x specular colour; skin's is its reflectance, grey (aa_rr_guides.cs_5_0.hlsl). Grass and the floor decode to 0.
 float3 MaterialF0(uint form, MaterialDecoded decoded) {
-  const uint kind = form & MATERIAL_KIND;
-  if ((form & MATERIAL_SKIN) != 0u || kind == MATERIAL_KIND_GRASS || kind == MATERIAL_KIND_FLOOR) return 0.f;
-  return decoded.reflectance * decoded.specular;
+  return decoded.reflectance * (((form & MATERIAL_SKIN) != 0u) ? (float3)1.f : decoded.specular);
 }
 
 MaterialSurface MaterialSurfaceOf(uint form, MaterialDecoded decoded) {
-  const uint kind = form & MATERIAL_KIND;
-  if ((form & MATERIAL_SKIN) == 0u && kind != MATERIAL_KIND_GRASS && kind != MATERIAL_KIND_FLOOR) {
-    return MaterialConvert(decoded.colour, MaterialF0(form, decoded), decoded.gloss);
+  if ((form & MATERIAL_KIND) == MATERIAL_KIND_FLOOR) {
+    // A material nobody knows: Remix's legacy roughness 0.7 (its gloss, 0.3, is 1 - it) and metalness 0.1 [NV: rtx_materials.h:631-638].
+    MaterialSurface surface;
+    surface.base_colour = decoded.colour;
+    surface.metalness = 0.1f;
+    surface.diffuse = surface.base_colour * (1.f - surface.metalness);
+    surface.f0 = lerp(MATERIAL_DIELECTRIC, surface.base_colour, surface.metalness);
+    surface.roughness = 1.f - decoded.gloss;
+    return surface;
   }
-  // RTXPT's metal-rough branch: a plain dielectric keeps its colour whole. The floor and grass: Remix's legacy roughness 0.7
-  // (their gloss, 0.3, is 1 - it, no gloss map's) and metalness 0.1 [NV: rtx_materials.h:631-638].
-  const bool legacy = kind == MATERIAL_KIND_FLOOR || kind == MATERIAL_KIND_GRASS;
-  MaterialSurface surface;
-  surface.base_colour = decoded.colour;
-  surface.metalness = legacy ? 0.1f : 0.f;
-  surface.diffuse = surface.base_colour * (1.f - surface.metalness);
-  surface.f0 = lerp(MATERIAL_DIELECTRIC, surface.base_colour, surface.metalness);
-  surface.roughness = legacy ? (1.f - decoded.gloss) : GlossRoughness(decoded.gloss);
-  return surface;
+  return MaterialConvert(decoded.colour, ((form & MATERIAL_SKIN) != 0u) ? 1.f : (1.f - decoded.reflectance), MaterialF0(form, decoded), decoded.gloss);
 }
 
 // ---- Which normal does what

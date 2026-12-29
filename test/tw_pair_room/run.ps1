@@ -10,7 +10,11 @@ $faults = @(
   @{ N = 3; Anchor = '      refused_ = false;'; Edit = '      refused_ = tw_pair_mutant == 3;' },
   @{ N = 4; Anchor = 'void Made() { refusals_ = 0; }'; Edit = 'void Made() { refusals_ = (tw_pair_mutant == 4 ? refusals_ : 0u); }' },
   @{ N = 5; Anchor = 'std::min(unread, needed)'; Edit = '(tw_pair_mutant == 5 ? 0u : std::min(unread, needed))' },
-  @{ N = 6; Anchor = 'static_cast<int32_t>(again_frame_ - frame) <= 0'; Edit = '(tw_pair_mutant == 6 ? again_frame_ <= frame : static_cast<int32_t>(again_frame_ - frame) <= 0)' }
+  @{ N = 6; Anchor = 'static_cast<int32_t>(again_frame_ - frame) <= 0'; Edit = '(tw_pair_mutant == 6 ? again_frame_ <= frame : static_cast<int32_t>(again_frame_ - frame) <= 0)' },
+  @{ N = 28; Anchor = '((scene != 0) ? '; Edit = '((scene != 0) ? tw_pair_mutant != 28 && ' },
+  @{ N = 29; Anchor = '(waits_ && scene_was_there_)'; Edit = '(waits_ && scene_was_there_ && tw_pair_mutant != 29)' },
+  @{ N = 30; Anchor = 'frame - looked_frame_ >= PairRoom::LEAVING_FRAMES'; Edit = 'frame - looked_frame_ >= (tw_pair_mutant == 30 ? 1u : PairRoom::LEAVING_FRAMES)' },
+  @{ N = 31; Anchor = '(room + scene >= needed)'; Edit = '(room + scene >= needed || tw_pair_mutant == 31)' }
 )
 foreach ($fault in $faults) {
   $count = ([regex]::Matches($header, [regex]::Escape($fault.Anchor))).Count

@@ -2,6 +2,62 @@
 
 ## Next release: notes draft
 
+- Changed (64-bit): without Ray Reconstruction, at Light Bounce's half size and below, NVIDIA's denoiser (NRD) now gets the true direction of the
+  light that shines through sails, tents and awnings from behind, as in NVIDIA's own sample. Their brightness stays right; small folds are a
+  little softer. (Not run in game.)
+- Changed (64-bit): **Path-Traced Torch Light** is on for everybody and works on every card that ray traces: every torch, fire and lamp lights
+  and shadows the world by rays, NVIDIA's way (RTXDI). DLSS Ray Reconstruction cleans it; without it (AMD, Intel, FSR, XeSS, or the row
+  switched off) NVIDIA's NRD does, whatever Ray Tracing Denoiser says. A saved Off is cleared once. (Not run in game; never tested on an AMD
+  or Intel card.)
+  - NRD loses some of that light: about 7% on matte things and almost a quarter (23%) of the torches' shine.
+  - Video memory: about 115 MB more at 1440p and 250 MB at 4K (upscaler at Quality) with Ray Reconstruction; 400 and 900 MB without it, and there
+    RT/PT Quality's Low needs more than High. **Keep Last Frame's Scene** (next entry) takes 0.6 to 3.2 GB more while that
+    much is free. Without room for the torches the mod's older torch shadows stand in, a line on the page says so, and it starts by itself once there is room.
+  - Corners near torches are lighter: torch light has no ambient occlusion, as in NVIDIA's.
+  - Off now means the game's own torches, without shadows; torch light in fog and smoke stays. For the look of before with shadows: On, with Torch Light
+    at Game's Look.
+  - Gone, for every torch counts now: **Importance-Sampled Torch Shadows**, **Steady Torch Shadows**, **Torch and Fire Shadow Lights** and
+    **Torch and Fire Shadow Range**.
+  - While it is on, Torch and Fire Light from Path Tracing and Torch and Fire Shadows from Path Tracing rest; Smoke Light rests while Torch Light
+    is at Real.
+- New (64-bit): **Keep Last Frame's Scene** (Ray Tracing; Off / On; default On): remembers where everything stood one frame ago, as NVIDIA's RTXDI
+  does, so moving shadows leave much less of a trail in torch light. It uses about 0.6 to 3.2 GB of video memory, turns itself off when memory
+  runs low, and makes room for the torches first. It works without DLSS Ray Reconstruction, or with Global Illumination at ReSTIR PT. (Not run in game.)
+- Changed: with path tracing on, sunlight that comes through cloth, sails and awnings lights what is near them softly; their shadow is
+  darker than before.
+  **Coloured Shadows** is for ray-traced shadows without path tracing. (Not run in game.)
+- New (64-bit, Experimental): **AMD Anti-Lag 2** (Anti-Aliasing; Off / On; default Off): less input lag on Radeon RX 5000 and newer with
+  driver 24.6.1 or newer, as NVIDIA Reflex does on GeForce cards. **Frame Rate Limit** works with it too. It rests while Frame Generation
+  runs. The row shows only where AMD's driver offers it. We have no Radeon card, so it has never run on one: please report how it feels,
+  with ReShade.log (the lines with "AMD Anti-Lag 2"). AMD's own display (Alt+Shift+L) shows whether it works: with the row On the
+  third number (frames of lag) should be about 1 to 2, not dark grey.
+- Changed (64-bit): the **Vignette** slider is gone: this game never draws one.
+- Changed (64-bit): **Mirror Screen Edges**, **Light Through Banners** and **Coloured Shadows** under Screen-Space Shadows are gone.
+  The first was never NVIDIA's or Bend's, the other two never reached a banner in this game. The ray-traced Coloured Shadows stay.
+- Changed (64-bit): **Path-Traced Reflection Occlusion** and **Ray-Traced Specular Occlusion** are gone. While Global Illumination is
+  ray-traced or path-traced, corners always mirror less sky, in full, as NVIDIA does it. With any other Global Illumination the Ambient
+  Occlusion you picked darkens the reflections; ray-traced reflections need none. If you had it lower or off, corners get
+  darker reflections and it costs a little. (Not run in game.)
+- Changed (64-bit): **Ray-Traced AO Rate** has two steps: Every pixel and Half Resolution (NVIDIA). A saved Quarter becomes Half Resolution:
+  as many rays at 100% render scale, fewer and faster below it.
+- Changed (64-bit): **Grass Shadow Range** is gone: Grass Ray Tracing Range alone says how far grass counts, for reflections and bounced
+  light too. If you had set a Grass Shadow Range, grass casts shadows as far as Grass Ray Tracing Range says again (0 m: at every distance),
+  which is slower.
+- Changed: on **Intel Arc B-Series** with a driver that knows shader model 6.9, ray tracing uses newer shader programs, which we could not test
+  on an Arc card. If the picture is wrong or the game got slower, set the Windows environment variable RENODX_TW_NO_DXR12=1, start Steam again
+  and tell us.
+- New: **DLSS / XeSS Sharpness** (was DLSS Sharpness): NVIDIA's sharpening works with XeSS too. Off by default. It no longer shows while FSR
+  runs. (Not run in game.)
+- Changed (64-bit): **Ambient Occlusion** (GT-VBAO) no longer darkens open ground and walls that nothing covers. This changes the picture at the
+  standard settings: such places get up to half a percent brighter, hardly visible. With Ray Reconstruction and Resolution Full it is 2 to 7 %.
+  The price: the faint shade 10 to 20 cm in front of very low steps (5 cm) gets about a third weaker, and very flat creases (under about
+  6 degrees) get lighter.
+- Changed (64-bit): **Global Illumination** without ray tracing: far open ground no longer blocks or lights itself. In rooms the bounced light
+  gets up to 0.4 % weaker.
+- Fixed: **Light Through Foliage** now also works when no building, fence or siege engine is in view: leaf shadows no longer jump from
+  half to full strength while you turn the camera.
+- Fixed (64-bit): **ray-traced shadows behind many leaves or blades of grass** no longer let the sun through or turn black where a ray passed more
+  than 64 or 256 holes. (Not run in game.)
 - New (64-bit): **RT/PT Quality**, the row under the RT/PT button: Low, Medium, High and Ultra. High is what RT/PT sets. **Low** is for slower
   cards: reflections from the screen, one light bounce less and no Water Caustics. Ray Reconstruction stays on; without it (AMD, Intel, FSR
   or XeSS) the bounced light is coarser too. Ultra adds a light bounce. **Auto RT/PT Quality** sets the level RTX Remix picks for a card like
@@ -19,13 +75,19 @@
   RTX Remix's Medium, High and Ultra. Fewer are a little faster, bounced light follows changes later. Ultra is what it was and stays the
   default. 64-bit: **RT/PT now takes High**, and a picture saved from the RT/PT button goes there by itself. (Not run in game.)
 - New (64-bit): **Torch Light Quality (Experimental)** (Ray Tracing, More Options): Standard (as before), or NVIDIA's own presets Unbiased and
-  Ultra for how many torches each spot tries. For Path-Traced (ReSTIR PT), or Path-Traced Torch Light with Torch Light at Game's Look and
-  Torch and Fire Shadow Lights below All. RT/PT Quality's Ultra takes Ultra. (Not run in game.)
+  Ultra for how many torches each spot tries. It works without DLSS Ray Reconstruction, or with Path-Traced (ReSTIR PT). RT/PT Quality's
+  Ultra takes Ultra. (Not run in game.)
 - New (64-bit, Experimental): **AMD FSR Ray Regeneration**, AMD's own denoiser for ray tracing, is the default **Ray Tracing Denoiser**
   on Radeon RX 9000 and newer (Windows 11, a current driver, FSR or XeSS). The row shows it once ray tracing runs and the card can do it.
   We have no such card, so it has never run on one: please report how it looks, with ReShade.log and renodx-tw-dlaa64.log (the lines
-  with "AMD FSR Ray Regeneration"). If anything looks wrong, set Ray Tracing Denoiser to NRD. If AMD's code stops the helper, the mod goes
+  with "AMD FSR Ray Regeneration"). Path-Traced (ReSTIR PT) works beside it: NVIDIA's NRD cleans that light and the torches, AMD's the
+  rest. If anything looks wrong, set Ray Tracing Denoiser to NRD. If AMD's code stops the helper, the mod goes
   back to NRD by itself. Nothing changes on other cards.
+- New: **newer DLSS and Ray Reconstruction models from NVIDIA**: when DLSS has started, the mod's helper asks NVIDIA's server for them over the
+  internet, as NVIDIA recommends and as Frame Generation already does. It hands over this mod's number and the feature's name, nothing about you or
+  the game; what NVIDIA's own program adds NVIDIA does not say. DLSS and ray tracing come on when NVIDIA's call is back; without internet the models
+  you have run on. One that came runs from the next start on, without a new version of this mod. A model you chose yourself stays; "NVIDIA's Default"
+  can change. The lines with "Loaded module" in renodx-tw-dlaa64.log say which one runs. (Not run in game.)
 - Fixed (64-bit): sepia pictures, round highlights and a few more interface effects stop at the interface's white again, as in the
   game. (Not run in game.)
 - New (64-bit, Experimental): **Swaying Trees at Any Distance** (Ray Tracing, More Options, beside Swaying Shadows Range): every tree in the
@@ -42,6 +104,13 @@
   default. Its second row, **See-Through Panels**, picks how see-through a panel counts. **HDR-Matched** (default) works the value out for
   the HDR picture, as NVIDIA's guide asks (by Smith and Blinn's formula, 1996); plain strong blue or red panels can get a little worse in
   some scenes. **Game's Value** takes it as the game blends the panel; in HDR it makes most panels without text worse. (Not run in game.)
+- Changed (64-bit): **FSR Frame Generation** takes about 33 MB less video memory at 4K. (Not run in game.)
+- Fixed: on Radeon with **FSR 4** and a render scale below 100% (not Attila 64-bit, which was right), newest AMD drivers could break the picture:
+  FSR now gets pictures of exactly the drawn size. (Not run on a Radeon.)
+- Fixed (64-bit): when Windows refuses AMD's frame generation memory, the helper keeps running in most cases. (Not run in game.)
+- New (64-bit): with **Frame Generation Method** Auto on an RTX 40 or 50, the menu says what to do when DLSS Frame Generation can't start (GPU
+  scheduling off in Windows, old driver, old Windows). (Not run in game.)
+- Log: with **Log Details** on, AMD's and Intel's own messages stand in the helper's log; Intel's driver version too.
 - Fixed: **Peak** goes down to 100 nits: a display under 400 nits was set back to 400 at each start.
 - Changed: Settings preset **Off** shows the game's own picture. The graphics rows stay as you set them.
 - Fixed (64-bit): **Light Bounce** keeps its full light and colour with the in-game MSAA on: most of a weak bounce was lost to rounding. It
@@ -62,9 +131,11 @@
   next game start on. RenoDX uses neither, and Generic Depth costs a little speed. ReShade effects that need depth (MXAO, ray-traced
   GI) need Generic Depth: turn it on again on ReShade's Add-ons page and restart; it then stays on. (Not run in game.)
 - Ray-traced AO now fully replaces the game's. Flat far soldiers and trees cast ray-traced shadows by default.
+- Fixed (64-bit): with the in-game SSAO on, Ray-Traced AO at Half Resolution (NVIDIA), soft ray-traced sun shadows and whatever NVIDIA's NRD
+  cleans now see the game's ground decals, as they already did with SSAO off. (Not run in game.)
 - Changed: with Ray Tracing Denoiser at Built-in, soft sun shadows are cleaned by NVIDIA's SIGMA, without its memory of older
-  frames (`maxStabilizedFrameNum` 0; `rt_soft` is gone): as wide as the sun makes them, at 4K too. Grass Shadow Fix works there
-  too. (Not run in game.)
+  frames (`maxStabilizedFrameNum` 0; `rt_soft` is gone): as wide as the sun makes them, at 4K too. (Not run in
+  game.)
 - Changed: **Modded Auto Exposure** (Extra, off by default; a saved On stays On) meters the picture as NVIDIA's tone mapper does:
   fire, sparks and sun glints darken the whole picture less, and nothing gets darker than in the game. Nights with fire stay as
   bright as without it. By day, views without much sky get up to about twice as bright, also against the old form of this row.
@@ -72,6 +143,15 @@
 - Fixed (64-bit): with the game's own **Anti-Aliasing** at **MLAA**, edges of bright things stopped at UI Brightness in HDR, and
   very strong colours could change along edges. (Not run in game.)
 - Fixed: the flat far soldiers' ray-traced shadows were a little thin. They are cut where the game cuts them now.
+- New (64-bit): **Sprite Soldiers in Ray Tracing** (was Sprite Soldier Shadows): Off, Sun Only or **Every Ray** (the default). Far flat soldiers
+  are in every ray: ambient light, bounce light, torches and reflections see them; in reflections they have the stand-in colour. An
+  Off you saved stays Off. It needs Object Motion, else it is as Sun Only. Each ray meets the one of his eight
+  pictures that shows him from its side: a mirror behind him shows his back. Limits: seen from straight above a soldier is a line;
+  soldiers the game does not draw are not in the rays; far soldiers who lie on the ground only throw sun shadows; one whose picture is
+  not loaded yet is a full rectangle in the rays for some frames; a man who walks can shade his own stored light for a few frames.
+  (Not run in game.)
+- Fixed (64-bit): a flat far soldier no longer lies in his own ray-traced sun shadow: far armies are brighter. Those who lie on the ground
+  still do. It needs Object Motion. (Not run in game.)
 - Fixed: bare skin: the soft edge of a ray-traced or screen-space shadow is no longer too dark where light shines through. (Not run in game.)
 - Fixed: with soft ray-traced sun shadows under NRD or AMD Ray Regeneration, the light on faces and arms was cut off just where they
   turn away from the sun. It goes on there now, except where the body itself is in the way. (Not run in game.)
@@ -80,7 +160,7 @@
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
   Textures and NVIDIA Reflex on, Balanced ReSTIR Light Ray Traced, Ray-Traced AO Range 50 m (was 6 m),
   Water Caustics 0.5 (was 1; 32-bit), Ray-Traced Shadow Softness, Rarer Objects in the
-  Rays on (64-bit), and SHaRC, Own Sky Rays and Ray-Traced AO's Rays and Rate at NVIDIA's (64-bit).
+  Rays on (64-bit), and SHaRC and Ray-Traced AO's Rays and Rate at NVIDIA's (64-bit).
   Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
 - Changed: Ray Reconstruction's presets D and E are gone; a setting saved at one of them moves to NVIDIA's default.
 - Changed: **DLSS Ray Reconstruction** is on by default (NVIDIA's Default) and runs only while something is ray-traced. A saved Off, the
@@ -88,6 +168,8 @@
 - Changed (64-bit): **Water Caustics** are now the sunlight that the game's own waves bend onto the beds of battle rivers, lakes and
   shallow seas, on by default at 1, as in nature. They cost about 1 ms near water at 4K; RT/PT Quality's Low and Reset turn them off.
   (Not run in game.)
+- Changed: when NVIDIA's runtime refuses **DLSS Ray Reconstruction** (not enough video memory, say), it is asked once more, and again in the next
+  battle. Until then DLSS runs without it and the Graphics page says why. It no longer stays off until a restart. (Not run in game.)
 - Changed: when NVIDIA's runtime refuses DLSS (not enough video memory, say), it is asked once more, then FSR is tried in its
   place and the Graphics page says why. Another upscaling mode, preset or resolution tries DLSS again. (Not run in game.)
 - Changed: another upscaling mode or preset lets the old DLSS go before the new one is made, so the change needs less video
@@ -95,11 +177,11 @@
 - Fixed: when there is no room in video memory for the textures of the upscaler and the rays, or the graphics driver refuses one, the
   Graphics page says so under Anti-Aliasing. What the driver refuses is no longer tried again every minute. (Not run in game.)
 - Changed: **Torch and Fire Light / Shadows from Path Tracing** show greyed until Global Illumination is Path-Traced
-  (ReSTIR GI): they need it. The Light row also stays grey while Path-Traced Torch Light is on (64-bit).
+  (ReSTIR GI): they need it. Both also rest while Path-Traced Torch Light is on (64-bit).
 - New (64-bit, Experimental, off by default): **Path-Traced (ReSTIR PT)**, the last place of the Global Illumination slider: NVIDIA's
   newest path tracer does bounced light, torches and sky in one; reflections and water too, with Reflections and Ray
   Reconstruction on (**Reflections in Path Tracing** at Own Pass gives them rays of their own again).
-  It needs Ray Reconstruction, or Ray Tracing Denoiser at NRD, and up to
+  It needs Ray Reconstruction, or a Ray Tracing Denoiser other than Built-in, and up to
   3 GB more video memory in battles with torches (4K
   DLAA; 1.3 GB at Quality). Until it is ready, and wherever it can not run, path tracing goes on as before. Its own Bounces row goes
   from 1 (NVIDIA's default) to 3. (Not run in game.)
@@ -128,7 +210,8 @@
   before. (Not run in game.)
 - New (64-bit): **Reflection Method** is **NVIDIA**, the default: the screen's reflections as NVIDIA's RTXPT makes them, one
   ray a pixel without history. Rough things reflect softly, smooth ones sharply. Game's: the original. Reflection Rays and
-  Reflection Denoiser are gone with the method they belonged to. (Not run in game.)
+  Reflection Denoiser are gone with the method they belonged to. Without rays rough ground, metal and wood now mirror a soft sky too.
+  (Not run in game.)
 - New (64-bit): **Reflection Method** also has **AMD FidelityFX**, for whoever likes it better: AMD's whole method (FidelityFX SDK
   1.1.4), reflections steadied over frames. It has its own **Rays** (Quarter: AMD's default) and **Denoiser** rows; with Ray
   Reconstruction that one does the denoising. NVIDIA's stays the default. (Not run in game.)
@@ -137,20 +220,21 @@
 - Fixed (64-bit): with DLSS, FSR or XeSS below 100% and in-game Screen Space Reflections at the lower step, reflections had none
   of the add-on's ambient occlusion. (Not run in game.)
 - Changed: **Coloured Shadows** work alone: with ray-traced sun shadows a third of the sunlight passes each layer of cloth, a
-  sail or a banner, in its colour (the colour needs Ray Reconstruction or Path Tracing). Two layers let through less than one, so
+  sail or a banner, in its colour (the colour needs Ray Reconstruction). Two layers let through less than one, so
   a banner's emblem casts a darker shadow. **Light Through Leaves** is gone: leaves block the sun's rays, so the shade under
   trees is darker. (Not run in game.)
 - Fixed: **the ships' sails and pennants** let about a third of the sun through in ray-traced shadows, like banners, in their
-  colour with Ray Reconstruction or Path Tracing. Before, their shadow was fully dark; Coloured Shadows off: dark again, as in
+  colour with Ray Reconstruction. Before, their shadow was fully dark; Coloured Shadows off: dark again, as in
   the game. (Not run in game.)
-- Changed: **Light Through Banners** and **Coloured Shadows** under Screen-Space Shadows say that they need **Light Through All
-  Banners**: unit banners are the only cloth they reach in this game. Nothing else about them changed.
 - Changed (64-bit): NVIDIA's limit for single bright samples now holds the sun's and the sky's light in bounced light and rough reflections
   too (before: torches alone). Only at Ultra Performance does the light off sunlit white walls get a little darker. (Not run in game.)
+- Changed (64-bit): the same limit now holds the light that rough ray-traced reflections take from the picture. (Not run in game.)
+- New (64-bit): **Reflections on Rough Surfaces**: which surfaces get a reflection ray of their own. Every Surface (the default, as before), Medium
+  Rough or Smooth Only. The others show the sky there, dimmed by what stands around them: fewer rays, less exact. (Not run in game.)
 - Changed (64-bit): sun shadows in bounced light and ray-traced reflections have the same soft edge as on the ground
   (Ray-Traced Shadow Softness), with ReSTIR PT too. (Not run in game.)
 - New (64-bit, on by default): **Fog on Reflected and Bounced Light**: the weather's haze also lies over what ray-traced water and armour
-  reflect, and over ray-traced and path-traced bounced light. Far hills are as misty in a river as they are themselves; in streets
+  reflect (with Reflection Method NVIDIA or AMD FidelityFX too, without rays), and over ray-traced and path-traced bounced light. Far hills are as misty in a river as they are themselves; in streets
   nothing changes. (Not run in game.)
 - Fixed: with NVIDIA's denoiser (NRD), the colour in Coloured Shadows is smoothed with the shadow. (Not run in game.)
 - New (64-bit): **FSR** is told where smoke, dust, fire and the glowing borders are, the way AMD does it, so that it keeps less of
@@ -172,11 +256,11 @@
   its rays end 2 cm before the flame, NVIDIA's ray end (they ended half a metre before it). What is left comes from **Torch and
   Fire Shadow Softness** (0.25 m: the flame reaches through the wall; 0.04 m: almost nothing). A few lamps the game put inside a
   wall or beam get darker. (Not run in game.)
-- Changed: **Path-Traced Reflection Occlusion** and **Ray-Traced Specular Occlusion** look round the surface up to 50 m, as NVIDIA's
+- Changed: the ray-traced occlusion of reflections looks round the surface up to 50 m, as NVIDIA's
   RTXPT does, instead of 10 m along the reflection. Armour and walls seen from above keep much more of their shine (they lost
   nearly all of it to the ground under them); ground near a wall loses a little. Where rays draw the reflection nothing is
   darkened, as before. (Not run in game.)
-- Fixed: with **Torch and Fire Shadow Range** above 0 m, torches past it still light smoke and dust; the setting now chooses
+- Fixed (32-bit): with **Torch and Fire Shadow Range** above 0 m, torches past it still light smoke and dust; the setting now chooses
   shadows only. (Not run in game.)
 - Fixed: **Ray-Traced Smoke Shadows** count every puff of smoke and dust on a ray, as many as Ray-Traced Smoke Shadow Quality has
   room for (they stopped after 8 to 64 puffs, in fog after 2: holes and flicker in thick smoke). Fog takes the smoke's shade too. One
@@ -218,7 +302,7 @@
 - **DLSS 5 add-ons** are not part of this mod and not tested with it. One that hooks the game's DLSS does nothing here (our DLSS
   runs in its own program, renodx-tw-dlaa64.exe). With one that repaints the finished picture, turn our Frame Generation off.
   Never let it replace this mod's nvngx_*.dll or sl.*.dll files.
-- Needs Windows 10 (version 1607) or newer; DLSS Frame Generation needs Windows 10 version 2004 or newer.
+- Needs Windows 10 version 22H2 with all updates, or Windows 11. Ray tracing on Windows 10 has not been run by us yet.
 - 64-bit: untick **Waving flags** in the start window for full ray tracing. With it on, flags, props and (with
   1212 AD) buildings are missing in the rays, and flags and props smear with DLSS, FSR, XeSS and TAA. The add-on warns of the
   smearing at the top of General.
@@ -243,14 +327,33 @@
   their ray-traced shadows. (Not run in game.)
 - Changed (64-bit): with **Ray-Traced Shadows Only** the shadows of hills and trees go on over the campaign map's lakes. (Not run in
   game.)
-- Changed: **Steadier Water Reflections** takes lone bright or dark dots out of calm water the way NVIDIA's denoiser does. Seen with
-  **Softer Water Reflections** off. (Not run in game.)
+- Changed: **Steadier Water Reflections** takes lone bright or dark dots out of calm water the way NVIDIA's denoiser does. Shows only
+  with Ray Tracing Denoiser at Built-in and Ray Reconstruction off (64-bit). (Not run in game.)
 - Fixed: **Screen-Space Shadows** with Resolution below Full lay up to half a pixel too far left and up. (Not run in game.)
 - Changed: **Torch and Fire Shadows** choose their lights the way NVIDIA does: bright and near ones first, those behind you last.
   (Not run in game.)
 - Fixed: smoke at outlines ignored the torches' shadows with **Particle Resolution** below Full. (Not run in game.)
 - Fixed: one broken pixel could stay as a growing black or bright spot (TAA, Global Illumination, reflections, Smoke Light).
   (Not run in game.)
+
+## Dev, fewer rows on the Graphics pages (2026-12-29; 64-bit; built only, not installed, not run in game)
+
+- Fixed (64-bit): **Steady Shadow Maps** and **Soldiers Out of View** stand on Graphics 1 of 2, with the other shadow rows. (Not run in
+  game.)
+- Changed (64-bit): **Softer Water Reflections** is gone: calm water mirrors exactly, as NVIDIA does it, and costs one ray. (Not run in
+  game.)
+- Changed (64-bit): **Short Ray Light Fix** is gone. SHaRC Radiance Cache, on by default, does this already.
+- Changed (64-bit): **Water Ray Reconstruction Guide** is gone: always NVIDIA's.
+- **Rays a Pixel**: Ray-Traced AO's row hides without Ray-Traced AO and while traced Global Illumination brings the sky's light, Global
+  Illumination's without traced Global Illumination and with ReSTIR PT, Reflections' where ReSTIR PT with Ray Reconstruction makes them too.
+- Changed (64-bit): **Fast MSAA** shows only with the game's MSAA on.
+- **Shader Execution Reordering**, **Opacity Micromaps (Leaves)**, its GPU Baking and **Fast Leaf Shadows** show only on cards and drivers
+  that can do them.
+- Fixed: **Opacity Micromaps (Leaves)** was grey with ray-traced reflections alone, which use them too.
+- Removed, in every game but Shogun 2 and Ryse: **Lean ReSTIR Reuse**, **Near ReSTIR Reuse**, **Bounce History Check**, **Own Sky Rays**,
+  the Off step of **Balanced ReSTIR Light** and the Own ReSTIR step of **Reflection Reuse**. NVIDIA's ReSTIR GI, already the default, does their work.
+- **Grass Shadow Fix** is gone, in every game: soft grass shadows always take the nearest blade, as with the row off. A saved On is
+  ignored: a little slower, more exact.
 
 ## Dev, RT/PT Quality (2026-12-25; 64-bit; written only, not built, not run in game)
 
@@ -271,7 +374,7 @@
 
 - New: **Torch Light** (Ray Tracing, More Options): Real (the default) or Game's Look. Real: torches, fires and lamps light
   like a real flame, very bright close by and fading naturally, also from outside the picture and in reflections. NVIDIA's
-  way (RTX Remix). Needs Path-Traced Torch Light with Ray Reconstruction, or Global Illumination at ReSTIR PT.
+  way (RTX Remix). Needs Path-Traced Torch Light, or Global Illumination at ReSTIR PT.
   The weather's fog dims a real torch on its way to a wall (RTX Remix's form, the game's own fog).
 - New (64-bit): **Faster Torch Light (Experimental, off)**, under Graphics (Experimental): torches and fires light only what their
   light can reach, not also what stands in front of it. Same picture, faster with many torches, also without ray tracing. (Not run
@@ -312,7 +415,8 @@
 ## Dev, water caustics from the game's own waves (2026-12-23; 64-bit; built and tested on the graphics card, not run in game; on since 12-26)
 
 - New: **Water Caustics** is the sunlight bent by the waves the game really draws, instead of a moving pattern: battle rivers,
-  lakes and seas, down to 6 m deep and up to about 100 m away, only where the sun reaches the bed. NVIDIA's photon footprints
+  lakes and seas, down to 6 m deep and up to about 100 m away, only where the sun reaches the bed (with the game's own shadows
+  too since 12-29, whichever water is drawn first; in half shade as strong as the sun that is left). NVIDIA's photon footprints
   ("Ray Tracing Gems II", chapter 30), at fixed depths (Iwasaki 2003) instead of by rays. About 110 MB of video memory, 135 MB
   near rivers, given back about a minute after the last battle water.
 - The row's default is 1 (the light as it is); a saved 0.5, the old pattern's default, becomes 1 once. RT/PT Quality's Low turns it off,
@@ -578,6 +682,13 @@
   them. Works with **DLSS Input** Before Tone Mapping, where the game draws its battle fog. Takes up to about 66 MB of video memory at
   4K.
 
+## Dev, RTX Remix's shine factor for Ray Reconstruction (2026-12-29; 64-bit; built only, not installed, not run in game)
+
+- New: **Shine Detail (RTX Remix)**, off by default, in Ray Reconstruction's options: RTX Remix's roughness factor on the shine
+  guide, which NVIDIA's own guide and her other programs leave out. In our test the edge between smooth and rough
+  things got a little cleaner at 4K without upscaling, but fine patterns on metal came out wrong. In no preset.
+- Fixed: Picture Before Particles was shown without Ray Reconstruction too.
+
 ## Dev, Ray Tracing Denoiser NRD (2026-12-22; 64-bit; built only, not installed, not run in game)
 
 All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
@@ -588,8 +699,6 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   shadows and the light bounce. Until now it guessed them from the depth.
 - New: **Ray-Traced AO NVIDIA Reach**, on by default: ambient occlusion rays go as far as NVIDIA's (3 m plus a tenth of
   the distance). The Range row counts when it is off, at Half Resolution and with Faster AO; else it is greyed.
-- Changed: **Grass Shadow Fix (Experimental)** is off by default: soft grass shadow edges as NVIDIA makes them, slower.
-  A saved value stays.
 - The add-on and its helper (renodx-tw-dlaa64.exe) belong together: replace both.
 
 ## Dev, skin (2026-12-22; 64-bit; built only, not installed, not run in game)
@@ -634,9 +743,19 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   glow, like the fog behind it (the glow needs Smoke Light above Simple). (Not run in game.)
 - Fixed: **Fog Strength** also changes the fog in front of smoke and dust. Before, only the fog behind them: at 0 far smoke still turned
   grey. (Not run in game.)
+- Fixed (64-bit): **Fog Strength** also changes the fog on rivers, ropes, nets, sails' edges, ship wakes, dust on ground and water, and the
+  battle's 3D markers. Before, at 0 they stayed hazy and at 2 ropes stood out of the fog. (Not run in game.)
+- Fixed: **VFX Brightness** on the campaign map: waterfalls follow the slider for fire and smoke, blood mist and sandstorms follow their
+  own. With the three Recommended buttons that brighten fire waterfalls there are about twice as bright as before. Battles are
+  unchanged. (Not run in game.)
+- Fixed: with **Particle Resolution** at Half or Quarter sparks, rain, snow and far flames stay sharp: they are drawn at full size, soft
+  smoke stays at the lower resolution. With **Full-Resolution Particle Edges** off this takes about 33 MB more video memory at 4K
+  (calculated). (Not run in game.)
+- Fixed: with **Particle Resolution** at Half or Quarter and DLSS smoke stood up to 1 pixel (Half) or 3 pixels (Quarter) off its place at
+  the right and lower side. (Not run in game.)
 - Fixed: a hill more than 1 km away before a low sun also shades smoke, dust and the light shafts of **Ray-Traced Fog Shadows**, as it does
   the ground. (Not run in game.)
-- Fixed: with **Torch and Fire Shadow Range** above 0 m, torches past it light the fog too.
+- Fixed (32-bit): with **Torch and Fire Shadow Range** above 0 m, torches past it light the fog too.
 
 ## Dev, object motion (2026-12-20; built only, not installed, not run in game)
 
@@ -1412,8 +1531,8 @@ not at ATN's settings now get the same. All level B (WARP against the game's dum
   grass / plant LOD; the same grass drawn). On G1 nothing changes: three plants reach 3.3 km. Grass Trace prints where the
   LODs end.
 - New: **Small Soldiers as Sprites (Experimental, off)** with **Sprite Size** (20 px): soldiers become the game's sprites
-  once smaller than Sprite Size on screen, even inside Unit Detail's distance (4K, 20 px: foot ~267 m, cavalry ~386 m,
-  elephants ~593 m, artillery ~445 m; heights estimated). Needs TAA / SMAA T2x / DLSS / FSR / XeSS.
+  once smaller than Sprite Size on screen, even inside Unit Detail's distance (4K, 20 px, the game's 65 degrees: foot ~153 m,
+  cavalry ~220 m, elephants ~339 m, artillery ~254 m; heights estimated). Needs TAA / SMAA T2x / DLSS / FSR / XeSS.
 - Not done: the animation pack loop (heapfix's author measured no gain from a prefetch there); ATN decides on a
   heapfix-aware variant of the rounding block (heapfix's own patch there would become dead code).
 - Not possible: rays below the picture's resolution under Ray Reconstruction (one input resolution; no checkerboard or
@@ -1643,7 +1762,7 @@ A kept placed instance can go where another mesh is placed and it is not (`rt_pl
 
 `rt_core.hpp` can read a tessellated draw's triangle count a frame or more late (Settings::terrain_count_later, WH3 batch 6 P5; Warhammer III's row Terrain Without Waiting). Attila has no tessellated scene shader and no such row: its captures and its trace are the same calls as before. No helper change (helper98 stays the newest).
 
-The helper's reflections can put a game's fog between a pixel and what its ray met (`rt_leg_fog.hlsli`, flag `RT_REFLECTIONS_FOG`, numbers in the sun texture's texels 9-13). Attila 64 (R-2417): its battle fog, `rt_battle_fog.hlsli`, numbers in texels 10-13 by `rt_fog_numbers` at the fog draw, the cube its fog reads in `rt_environment`'s slices 6-11; the same haze on every part of a Light Bounce path (R-2673), with the reflections off too; row Fog on Reflected and Bounced Light, on. Slices 0-5 hold in their alpha how much of the bare sky is seen past the clouds (`rt_core.hpp` SkyCover, the game's own cloud draws drawn a second time into it): the fog lies on that share of the mirrored sky alone, as on the screen; 0 where it is not known (the campaign map's cube is a photograph). Bridge v30 as before; the newest helper is build/tw_dlaa_helper97 and ships with the addons. Checked without the game: all_modes.sh on helper97 (wh3_batch6/reports/all_modes_P3.txt), mode `reflect_fog_unasked` (numbers written, flag not set: nothing changes). Build: `cmake --build build32 --config Release --target renodx-twattila.addon32`.
+The helper's reflections can put a game's fog between a pixel and what its ray met (`rt_leg_fog.hlsli`, flag `RT_REFLECTIONS_FOG`, numbers in the sun texture's texels 9-13). Attila 64 (R-2417): its battle fog, `rt_battle_fog.hlsli`, numbers in texels 10-13 by `rt_fog_numbers` at the fog draw, the cube its fog reads in `rt_environment`'s slices 6-11; the same haze on every part of a Light Bounce path (R-2673), with the reflections off too; row Fog on Reflected and Bounced Light, on. Slices 0-5 hold in their alpha how much of the bare sky is seen past the clouds (`rt_core.hpp` SkyCover, the game's own cloud draws drawn a second time into it): the fog lies on that share of the mirrored sky alone, as on the screen; 0 where it is not known (the campaign map's cube is a photograph). Bridge v30 as before; the newest helper is build/tw_dlaa_helper97 and ships with the addons. NVIDIA's and AMD's reflections from the screen have the same haze between mirror and hit, without rays too (R-2893: ssr_haze.hlsli; numbers and cube of the last fog draw: battle_fog.hpp). Checked without the game: all_modes.sh on helper97 (wh3_batch6/reports/all_modes_P3.txt), mode `reflect_fog_unasked` (numbers written, flag not set: nothing changes). Build: `cmake --build build32 --config Release --target renodx-twattila.addon32`.
 
 ### Sprite soldiers' captures last (WH3 batch 6 P2, 2026-11-10; not run in game)
 
@@ -1763,7 +1882,7 @@ Only builds and the GPU harness (103 modes) after the last changes; parts of it 
   of video memory each time, ray tracing's settings no longer 32 MB. The helper's log gives each release's time and video memory.
 - **AMD FSR Upscaling and Intel XeSS** in the Anti-Aliasing list, in the helper on the same inputs as DLSS, with the Upscaling Mode rows.
   FSR 4 runs only on AMD (RX 6000 and newer, some Ryzen APUs); other GPUs get FSR 3.1.6 from the same DLL. XeSS-SR runs on any shader model 6.4 GPU
-  (needs the Visual C++ 2015-2022 runtime). Off NVIDIA's GPUs the list has no DLSS and a saved DLSS becomes FSR (XeSS on Intel); the Reflex row is hidden there.
+  (needs the Visual C++ 2015-2022 x64 runtime, 14.40.33810 or later). Off NVIDIA's GPUs the list has no DLSS and a saved DLSS becomes FSR (XeSS on Intel); the Reflex row is hidden there.
 - **AMD FSR and Intel XeSS Frame Generation (Experimental)**: Frame Generation Method (Auto, DLSS, FSR, XeSS) under Frame Generation, in the helper's child window as DLSS's, through each
   SDK's proxy swap chain, in HDR10, scRGB (as HDR10) and SDR, with any upscaler. Auto: DLSS on an RTX 40 or newer, XeSS on Intel, else FSR; one that cannot start here falls through to the next.
   FSR: 2x, its HUD not recomposed. XeSS: 2x, 3x and 4x on Intel Arc, with Xe Low Latency (which takes Reflex's place while it runs). Needs amd_fidelityfx_framegeneration_dx12.dll,

@@ -397,11 +397,11 @@ class Scene {
                              .OpacityMicromapIndexFormat = DXGI_FORMAT_R32_UINT,
                              .OpacityMicromapArray = micromaps_->GetGPUVirtualAddress()};
         geometries[cluster] = {.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_OMM_TRIANGLES,
-                               .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION,
+                               .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NONE,
                                .OmmTriangles = {.pTriangles = &meshes[cluster], .pOmmLinkage = &linkages[cluster]}};
       } else {
         geometries[cluster] = {.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
-                               .Flags = (source.kind == Kind::SOLID) ? D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE : D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION,
+                               .Flags = (source.kind == Kind::SOLID) ? D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE : D3D12_RAYTRACING_GEOMETRY_FLAG_NONE,
                                .Triangles = meshes[cluster]};
       }
     }
@@ -503,9 +503,9 @@ class Scene {
     return false;
   }
 
+  // rt_d3d12.hpp ClusterFlags: solid, or no flag for what the rays ask about.
   static NvU32 GeometryFlag(const Source& source) {
-    return static_cast<NvU32>((source.kind == Kind::SOLID) ? NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_OPAQUE
-                                                           : NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION);
+    return (source.kind == Kind::SOLID) ? static_cast<NvU32>(NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_OPAQUE) : 0u;
   }
 
   // Templates, their instances, the clusters built from triangles and the BLAS with the helper's inputs and arguments (rt_d3d12.hpp:

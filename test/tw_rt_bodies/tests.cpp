@@ -101,7 +101,7 @@ struct Frame {
   bool reset = false;   // the table is a new one (a new set of textures, or its memory was given back), the meshes are the same
 };
 
-enum class Fault { NONE, FIRST_RECORD_ONE_ON, PAIRS_AFTER_PLACE, NO_UNLINK, LISTS_SWAPPED, COUNT_FROM_NOTHING };
+enum class BodyFault { NONE, FIRST_RECORD_ONE_ON, PAIRS_AFTER_PLACE, NO_UNLINK, LISTS_SWAPPED, COUNT_FROM_NOTHING };
 
 struct Desc {
   std::array<float, 12> rows;
@@ -141,7 +141,7 @@ struct Seen {
 
 class Scene {
  public:
-  Scene(Gpu* gpu, const Kernels* kernels, Fault fault) : gpu_(gpu), kernels_(kernels), fault_(fault) {
+  Scene(Gpu* gpu, const Kernels* kernels, BodyFault fault) : gpu_(gpu), kernels_(kernels), fault_(fault) {
     map_ = gpu_->Writable(MapBytes());
     answers_ = gpu_->Texture(BODY_ANSWERS_WIDTH, BODY_ANSWERS_HEIGHT, DXGI_FORMAT_R32_UINT);
     for (auto& descs : descs_) descs = gpu_->Writable(uint64_t{CAPACITY} * 64);
@@ -166,7 +166,7 @@ class Scene {
   std::optional<std::array<Table, 2>> Play(const Frame& frame) {
     if (frame.reset) {
       map_ = gpu_->Writable(MapBytes());
-      scene_ = ((fault_ == Fault::COUNT_FROM_NOTHING) ? 0 : scene_) + 1;
+      scene_ = ((fault_ == BodyFault::COUNT_FROM_NOTHING) ? 0 : scene_) + 1;
       last_.processor = 0;  // it knows none of the processor's meshes; what is placed is still found by its place
     }
     ++scene_;
@@ -187,7 +187,7 @@ class Scene {
       const auto first_soldier = static_cast<uint32_t>(now.soldier_records.size());
       draws.push_back({clusters, static_cast<uint32_t>(vertices.size()), set_offsets_[unit.set], set.clusters, set.clusters * 3, set.clusters, 0, 0xFFFFFFFF,
                        0, static_cast<uint32_t>(draws.size()), 2u | (unit.bodies ? UNIT : 0u) | (unit.severed ? SEVERED : 0u), 0,
-                       0xFFFFFFFF, 0, unit.bodies ? first_soldier + ((fault_ == Fault::FIRST_RECORD_ONE_ON) ? 1u : 0u) : BODY_NONE, set.number, 0, 0, 0, 0xFFFFFFFF});
+                       0xFFFFFFFF, 0, unit.bodies ? first_soldier + ((fault_ == BodyFault::FIRST_RECORD_ONE_ON) ? 1u : 0u) : BODY_NONE, set.number, 0, 0, 0, 0xFFFFFFFF});
       if (!unit.bodies) now.cloth = clusters;
       for (const Soldier& soldier : unit.soldiers) {
         for (uint32_t vertex = 0; vertex < set.clusters * 3; ++vertex) {
@@ -226,7 +226,7 @@ class Scene {
     for (const RigidDraw& draw : frame.rigid) {
       table[draw.mesh * 2] |= (draw.whole ? 12 : 4) | (draw.moving ? 17 : 0);
       jobs.push_back({drawn, static_cast<uint32_t>(draw.things.size()), static_cast<uint32_t>(rows.size()), 0, draw.mesh,
-                      draw.answered ? static_cast<uint32_t>(now.thing_records.size()) + ((fault_ == Fault::FIRST_RECORD_ONE_ON) ? 1u : 0u) : BODY_NONE,
+                      draw.answered ? static_cast<uint32_t>(now.thing_records.size()) + ((fault_ == BodyFault::FIRST_RECORD_ONE_ON) ? 1u : 0u) : BODY_NONE,
                       draw.built ? BODY_RIGID_NEW : 0u, list});
       for (const Thing& thing : draw.things) {
         rows.insert(rows.end(), {{1.f, 0.f, 0.f, thing.x}, {0.f, 1.f, 0.f, 0.f}, {0.f, 0.f, 1.f, thing.z}, {}});
@@ -288,7 +288,7 @@ class Scene {
     };
     const std::array<uint32_t, 8> compact_dispatch = {static_cast<uint32_t>(draws.size()), clusters, FIRST_RECORD, list};
     if (!gpu_->Run(kernels_->compact, bound, {{"Dispatch", Bytes(compact_dispatch)}, {"Templates", Bytes(Templates{})}}, {clusters, 1, 1})) return {};
-    if (fault_ != Fault::PAIRS_AFTER_PLACE) copy_pairs();
+    if (fault_ != BodyFault::PAIRS_AFTER_PLACE) copy_pairs();
 
     Copy(descs_[written].Get(), 0, processor.data(), processor.size() * 64);
     std::vector<uint32_t> table_and_jobs = table;
@@ -316,11 +316,11 @@ class Scene {
       const std::array<uint32_t, 8> dispatch = {mode | 16u, static_cast<uint32_t>(jobs.size()), drawn, now.processor, scene_, CAPACITY, 100000u, RECORDS};
       if (!gpu_->Run(kernels_->place, bound, {{"Dispatch", Bytes(dispatch)}, {"Camera", Bytes(camera)}}, {(threads + 63) / 64, 1, 1})) return {};
     }
-    if (fault_ == Fault::PAIRS_AFTER_PLACE) copy_pairs();
+    if (fault_ == BodyFault::PAIRS_AFTER_PLACE) copy_pairs();
     const auto records_last = static_cast<uint32_t>(last_.thing_records.size());
     if (frame.answers && records_last != 0) {
-      const uint32_t of_list = (fault_ == Fault::LISTS_SWAPPED) ? 1 - list : list;
-      if (fault_ != Fault::NO_UNLINK && !Links(BODY_PASS_UNLINK, of_list, 0, records_last, written, records_last, nullptr)) return {};
+      const uint32_t of_list = (fault_ == BodyFault::LISTS_SWAPPED) ? 1 - list : list;
+      if (fault_ != BodyFault::NO_UNLINK && !Links(BODY_PASS_UNLINK, of_list, 0, records_last, written, records_last, nullptr)) return {};
       if (!Links(BODY_PASS_LINK, of_list, 0, records_last, written, records_last, nullptr)) return {};
     }
     if (frame.cloth) {
@@ -403,7 +403,7 @@ class Scene {
 
   Gpu* gpu_;
   const Kernels* kernels_;
-  Fault fault_;
+  BodyFault fault_;
   ComPtr<ID3D12Resource> map_;
   ComPtr<ID3D12Resource> answers_;
   std::array<ComPtr<ID3D12Resource>, 2> descs_;
@@ -504,7 +504,7 @@ inline uint32_t Known(const Table& table, bool clusters) {
   return known;
 }
 
-inline void Faulty(Gpu* gpu, const Kernels& kernels, const std::string& name, Fault fault, size_t played = 2) {
+inline void Faulty(Gpu* gpu, const Kernels& kernels, const std::string& name, BodyFault fault, size_t played = 2) {
   Scene scene(gpu, &kernels, fault);
   size_t different = 0;
   const std::vector<Frame> frames = Frames();
@@ -614,7 +614,7 @@ int main(int count, char** arguments) {
     return 1;
   }
   {
-    Scene scene(&gpu, &kernels, Fault::NONE);
+    Scene scene(&gpu, &kernels, BodyFault::NONE);
     const std::vector<Frame> frames = Frames();
     // Counted by hand. Clusters: frame 2: soldiers 9 and 7 (2 each; 30 has 7's past too), 5 and 1 (3 each; 1 is cut across, 3 is cut off), the cloth's 4; frame 4: the
     // 11 in the rays but 30 and 3, 3 of 2 clusters and 7 of 3. The TLAS: frame 2: 4 of the processor's, 3 plants (one in view), the 2 whose keys are alike, 2 carts,
@@ -639,11 +639,11 @@ int main(int count, char** arguments) {
                         THINGS_KNOWN[index], scene.Placed()));
     }
   }
-  Faulty(&gpu, kernels, "every draw's first record one too high", Fault::FIRST_RECORD_ONE_ON);
-  Faulty(&gpu, kernels, "wiring: the processor's pairs copied after rt_place", Fault::PAIRS_AFTER_PLACE);
-  Faulty(&gpu, kernels, "wiring: the links by place not taken back before the answers'", Fault::NO_UNLINK);
-  Faulty(&gpu, kernels, "wiring: this frame's list and last frame's swapped", Fault::LISTS_SWAPPED);
-  Faulty(&gpu, kernels, "wiring: the count of the scenes starts anew with a new table", Fault::COUNT_FROM_NOTHING, 5);
+  Faulty(&gpu, kernels, "every draw's first record one too high", BodyFault::FIRST_RECORD_ONE_ON);
+  Faulty(&gpu, kernels, "wiring: the processor's pairs copied after rt_place", BodyFault::PAIRS_AFTER_PLACE);
+  Faulty(&gpu, kernels, "wiring: the links by place not taken back before the answers'", BodyFault::NO_UNLINK);
+  Faulty(&gpu, kernels, "wiring: this frame's list and last frame's swapped", BodyFault::LISTS_SWAPPED);
+  Faulty(&gpu, kernels, "wiring: the count of the scenes starts anew with a new table", BodyFault::COUNT_FROM_NOTHING, 5);
   {
     std::ifstream input(sources / "rt_d3d12.hpp", std::ios::binary);
     std::string host((std::istreambuf_iterator<char>(input)), {});
@@ -665,7 +665,7 @@ int main(int count, char** arguments) {
       Check(false, "the planted fault '" + name + "' compiles");
       continue;
     }
-    Faulty(&gpu, changed, name + " not looked at", Fault::NONE);
+    Faulty(&gpu, changed, name + " not looked at", BodyFault::NONE);
   }
   const std::filesystem::path test = std::filesystem::path(arguments[1]) / "test\\tw_rt_bodies";
   const uint32_t wrong = KeptPoints(&gpu, test, sources.string());

@@ -79,6 +79,7 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_end_if_asked.hpp"
 #include "src/games/twattila/anti_aliasing.hpp"
 #include "src/games/twattila/dlaa_helper/motion_xy.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
@@ -256,6 +257,7 @@ struct Gpu {
     record(list.Get());
     list->Close();
     ID3D12CommandList* lists[] = {list.Get()};
+    tw_test::EndIfAsked();
     queue->ExecuteCommandLists(1, lists);
     queue->Signal(fence12.Get(), ++fence12_value);
     const ULONGLONG until = GetTickCount64() + 10000;

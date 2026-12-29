@@ -11,7 +11,7 @@
 // G2 one number: at all 256 bytes the screen-space reflections' roughness, a hit's (armour and skin) and, with Squared Lobe, both
 //    of Ray Reconstruction's guides are GlossRoughness (the guides 0 under 0.04) within 1e-6, the guides
 //    within their 16 bits (the ropes' and nets': of the roughness their draw packed in 8 bits, within 4 steps). Water 0.0300061; the
-//    floor and grass 0.7.
+//    floor 0.7; grass, which has no shine, 1 (12-29; 0.7 before).
 // G3 without Squared Lobe the guides are the game's own highlight's lobe of 1 - the G-buffer's gloss, as before; and with it a
 //    game with TW_RR_PLAIN_GLOSS keeps 1 - the gloss.
 // G4 the lobes (R-2541), each byte taken for a roughness: with Squared Lobe a mirror where roughness^2 < 0.0016, alpha else roughness^2
@@ -24,7 +24,7 @@
 // Planted faults, each of which must fail its bar: the game's highlight stopped at gloss 0.25 as the reflections' rays are, skin as every
 // other surface, the bit not read (G5 each); Squared Lobe's limit back at 0.0064, the other lobe's scale lowered to 0.0016,
 // Squared Lobe's mirrors up to 0.05 (G4 each); the ropes' guide alone with mirrors up to 0.05 (G2); the wiring: ssr_nvidia.hlsli alone keeps 1 - the G-buffer's gloss (G2, byte 51:
-// 0.8 for 0.5155); GlossRoughness that everywhere (G1); encoded twice (G1, byte 51: 0.2749); no saturate (G1).
+// 0.8 for 0.5155); Remix's gloss 0.3 on grass (G2); GlossRoughness that everywhere (G1); encoded twice (G1, byte 51: 0.2749); no saturate (G1).
 // gloss_roughness.exe <repository> <the folder of dxcompiler.dll and dxil.dll>; exit 0 when all of it holds.
 #include <algorithm>
 #include <array>
@@ -87,6 +87,7 @@ std::string File(const std::string& folder, const std::string& file, const std::
   if (at == std::string::npos || text.find(from, at + 1) != std::string::npos) gpu::Fail(std::format("fault {}: its text is not once in {}", name, file));
   text.replace(at, from.size(), to);
   for (size_t include = 0; (include = text.find("#include \"./", include)) != std::string::npos;) text.replace(include, 12, "#include \"" + folder);
+  for (size_t include = 0; (include = text.find("#include \"../", include)) != std::string::npos; include += folder.size()) text.insert(include + 10, folder);
   const std::string path = name + "_" + file;
   std::ofstream(path, std::ios::binary) << text;
   std::array<char, MAX_PATH> whole = {};
@@ -99,11 +100,13 @@ std::string File(const std::string& folder, const std::string& file, const std::
 struct Files {
   std::string specular;
   std::string screen;
+  std::string material;
 };
 
 std::vector<Row> Probe(gpu::Device* device, const std::string& root, const std::vector<float>& glosses, const Files& files) {
   gpu::Pass pass = device->Compile(root + "/test/tw_gloss_roughness/probe.hlsl", "main",
-                                   {"-D", "RR_SPECULAR_FILE=\"" + files.specular + "\"", "-D", "SSR_NVIDIA_FILE=\"" + files.screen + "\""});
+                                   {"-D", "RR_SPECULAR_FILE=\"" + files.specular + "\"", "-D", "SSR_NVIDIA_FILE=\"" + files.screen + "\"",
+                                    "-D", "MATERIAL_FILE=\"" + files.material + "\""});
   const auto count = static_cast<uint32_t>(glosses.size());
   const auto input = device->Upload(glosses.data(), glosses.size() * sizeof(float));
   const auto output = device->Buffer(glosses.size() * sizeof(Row));
@@ -213,28 +216,32 @@ int main(int argc, char** argv) {
     const double armour = Worst(WIDTH, [&](size_t index) { return rows[index].armour; }, function);
     const double skin = Worst(WIDTH, [&](size_t index) { return rows[index].skin; }, function);
     const double water = Worst(WIDTH, [&](size_t index) { return rows[index].water; }, [](size_t) { return double{0.0300061f}; });
-    const double legacy = Worst(WIDTH, [&](size_t index) { return std::max(std::abs(rows[index].floor - 0.7f), std::abs(rows[index].grass - 0.7f)); }, [](size_t) { return 0.; });
+    const double legacy = Worst(WIDTH, [&](size_t index) { return std::max(std::abs(rows[index].floor - 0.7f), std::abs(rows[index].grass - 1.f)); }, [](size_t) { return 0.; });
     Check(std::max({screen, armour, skin, water, legacy}) <= 1e-6, must_fail,
-          std::format("G2{}: screen-space reflections {:.1e}, a hit's armour {:.1e} and skin {:.1e} off GlossRoughness; water {:.1e} off its own, the floor and grass {:.1e} off 0.7; byte 51: {:.4f}, "
+          std::format("G2{}: screen-space reflections {:.1e}, a hit's armour {:.1e} and skin {:.1e} off GlossRoughness; water {:.1e} off its own, the floor and grass {:.1e} off 0.7 and 1; byte 51: {:.4f}, "
                       "{:.4f}, {:.4f}",
                       name, screen, armour, skin, water, legacy, rows[51].screen, rows[51].armour, rows[51].skin));
   };
 
-  const Files shipped = {.specular = File(shared, "rr_specular.hlsli"), .screen = File(shared, "ssr_nvidia.hlsli")};
+  const Files shipped = {.specular = File(shared, "rr_specular.hlsli"), .screen = File(shared, "ssr_nvidia.hlsli"), .material = File(shared + "dlaa_helper/", "rt_material.hlsli")};
   const auto rows = Probe(&device, root, glosses, shipped);
   pins(rows, false, "");
   one_number(rows, false, "");
   one_number(Probe(&device, root, glosses,
-                   {shipped.specular, File(shared, "ssr_nvidia.hlsli", "screen_decoded", "SSR_NVIDIA_WATER_ROUGHNESS : GlossRoughness(gloss);", "SSR_NVIDIA_WATER_ROUGHNESS : (1.f - gloss);")}),
+                   {shipped.specular, File(shared, "ssr_nvidia.hlsli", "screen_decoded", "SSR_NVIDIA_WATER_ROUGHNESS : GlossRoughness(gloss);", "SSR_NVIDIA_WATER_ROUGHNESS : (1.f - gloss);"), shipped.material}),
              true, ", the wiring: the screen-space reflections alone keep 1 - the G-buffer's gloss");
+  one_number(Probe(&device, root, glosses,
+                   {shipped.specular, shipped.screen,
+                    File(shared + "dlaa_helper/", "rt_material.hlsli", "grass_gloss", "  FireInputs unused = (FireInputs)0;  // no fire light from grass", "  decoded.gloss = 0.3f;  FireInputs unused = (FireInputs)0;  //")}),
+             true, ", Remix's gloss 0.3 on grass");
   const std::string value = "const float value = saturate(gloss);";
-  pins(Probe(&device, root, glosses, {File(shared, "rr_specular.hlsli", "decoded", value, value + " return 1.f - value;"), shipped.screen}), true, ", 1 - the G-buffer's gloss");
+  pins(Probe(&device, root, glosses, {File(shared, "rr_specular.hlsli", "decoded", value, value + " return 1.f - value;"), shipped.screen, shipped.material}), true, ", 1 - the G-buffer's gloss");
   pins(Probe(&device, root, glosses,
              {File(shared, "rr_specular.hlsli", "twice", value,
                    "const float once = saturate(gloss); const float value = (once <= 0.0031308f) ? (12.92f * once) : (1.055f * pow(once, 1.f / 2.4f) - 0.055f);"),
-              shipped.screen}),
+              shipped.screen, shipped.material}),
        true, ", encoded twice");
-  pins(Probe(&device, root, glosses, {File(shared, "rr_specular.hlsli", "unbounded", value, "const float value = gloss;"), shipped.screen}), true, ", no saturate");
+  pins(Probe(&device, root, glosses, {File(shared, "rr_specular.hlsli", "unbounded", value, "const float value = gloss;"), shipped.screen, shipped.material}), true, ", no saturate");
 
   const auto lobes = [&](const std::vector<Row>& rows, bool must_fail, const std::string& name) {
     const auto roughness = [&glosses](size_t index) { return double{glosses[index]}; };
@@ -249,10 +256,10 @@ int main(int argc, char** argv) {
           std::format("G4{}: alpha {:.1e} off with Squared Lobe, {:.1e} without; the mirrors {} and {}", name, squared, game, (squared_mirrors == 0.) ? "right" : "WRONG", (mirrors == 0.) ? "right" : "WRONG"));
   };
   lobes(rows, false, "");
-  lobes(Probe(&device, root, glosses, {File(shared, "rr_specular.hlsli", "wide", "MIRROR_ALPHA = 0.0016f;", "MIRROR_ALPHA = 0.0064f;"), shipped.screen}), true, ", Squared Lobe's limit back at 0.0064");
-  lobes(Probe(&device, root, glosses, {File(shared, "rr_specular.hlsli", "scale", "LEAST_REFLECT_ALPHA = 0.0064f;", "LEAST_REFLECT_ALPHA = 0.0016f;"), shipped.screen}), true,
+  lobes(Probe(&device, root, glosses, {File(shared, "rr_specular.hlsli", "wide", "MIRROR_ALPHA = 0.0016f;", "MIRROR_ALPHA = 0.0064f;"), shipped.screen, shipped.material}), true, ", Squared Lobe's limit back at 0.0064");
+  lobes(Probe(&device, root, glosses, {File(shared, "rr_specular.hlsli", "scale", "LEAST_REFLECT_ALPHA = 0.0064f;", "LEAST_REFLECT_ALPHA = 0.0016f;"), shipped.screen, shipped.material}), true,
         ", the other lobe's scale lowered");
-  lobes(Probe(&device, root, glosses, {File(shared, "rr_specular.hlsli", "one_limit", "(roughness * roughness < MIRROR_ALPHA)", "(roughness < MIRROR_ROUGHNESS)"), shipped.screen}), true,
+  lobes(Probe(&device, root, glosses, {File(shared, "rr_specular.hlsli", "one_limit", "(roughness * roughness < MIRROR_ALPHA)", "(roughness < MIRROR_ROUGHNESS)"), shipped.screen, shipped.material}), true,
         ", Squared Lobe's mirrors up to 0.05");
 
   // The guides' own roughness of a surface's: the lobe's linear roughness, 0 for a mirror.

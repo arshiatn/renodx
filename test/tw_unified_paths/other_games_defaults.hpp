@@ -6,7 +6,8 @@
 // What the other games' ray tracing rows and RT/PT preset held before Attila 64's took NVIDIA's forms as defaults (at 253518fd9, printed by
 // unified_paths.exe with an argument): the preset's values, then each row's default and start value. Since then, for every game: the smoke's
 // shadow map as Smoke Shadow Quality's default (rays_preset.hpp SMOKE_MAP_BY_DEFAULT), and the rows Torch Light + Torch Brightness + Smoke Light +
-// Torch Light Quality + Shine on Rough Surfaces (hidden where the reflections are not whole).
+// Torch Light Quality + Keep Last Frame's Scene + Shine on Rough Surfaces + Skip Faint Reflections (both hidden where the reflections are not whole) +
+// Reflections on Rough Surfaces + Reflection Ray Limit (hidden there: no ground's colour).
 struct OtherGamesDefault {
   std::string list;
   std::string key;
@@ -24,6 +25,7 @@ inline const std::vector<OtherGamesDefault> OTHER_GAMES_DEFAULTS = {
     {"preset", "RayTracedLightSoftness", 0.25f, 0.25f},
     {"preset", "RayTracedTorchLight", 1.f, 1.f},
     {"preset", "RayTracedTorchBrightness", 100.f, 100.f},
+    {"preset", "RayTracedKeepLastScene", 1.f, 1.f},
     {"preset", "RayTracedLightImportance", 1.f, 1.f},
     {"preset", "RayTracedLightCount", 2.f, 2.f},
     {"preset", "RayTracedSpriteShadows", 1.f, 1.f},
@@ -38,7 +40,6 @@ inline const std::vector<OtherGamesDefault> OTHER_GAMES_DEFAULTS = {
     {"preset", "RayTracedOffScreenSway", 1.f, 1.f},
     {"preset", "RayTracedGrassShadowRange", 0.f, 0.f},
     {"preset", "RayTracedPathAmbient", 1.f, 1.f},
-    {"preset", "RayTracedPathSkyApart", 1.f, 1.f},
     {"preset", "RayTracedReuseBalanced", 2.f, 2.f},
     {"preset", "RayTracedLightBounce", 2.f, 2.f},
     {"preset", "light_bounce_strength", 1.f, 1.f},
@@ -48,6 +49,7 @@ inline const std::vector<OtherGamesDefault> OTHER_GAMES_DEFAULTS = {
     {"preset", "PathTracingBounces", 1.f, 1.f},
     {"preset", "RayTracedReflections", 1.f, 1.f},
     {"preset", "RayTracedReflectionSamples", 1.f, 1.f},
+    {"preset", "RayTracedReflectionLimit", 0.f, 0.f},
     {"preset", "RayTracedReflectionReuse", 0.f, 0.f},  // since R-2651, for every game
     {"preset", "RayTracedWaterReflections", 1.f, 1.f},
     {"preset", "RayTracedWaterSteady", 1.f, 1.f},
@@ -74,7 +76,9 @@ inline const std::vector<OtherGamesDefault> OTHER_GAMES_DEFAULTS = {
     {"row", "RayTracedLightRatioFollow", 0.f, 0.f},
     {"row", "RayTracedPathTorchLight", 0.f, 0.f},
     {"row", "RayTracedTorchDi", 0.f, 0.f},
+    {"row", "RayTracedKeepLastScene", 1.f, 1.f},
     {"row", "RayTracedTorchQuality", 0.f, 0.f},
+    {"row", "RayTracedTorchLists", 0.f, 0.f},
     {"row", "RayTracedTorchLight", 1.f, 1.f},
     {"row", "RayTracedTorchBrightness", 100.f, 100.f},
     {"row", "RayTracedSpriteShadows", 1.f, 0.f},
@@ -85,7 +89,6 @@ inline const std::vector<OtherGamesDefault> OTHER_GAMES_DEFAULTS = {
     {"row", "RayTracedSwayRange", 0.f, 0.f},
     {"row", "RayTracedOffScreenSway", 1.f, 1.f},
     {"row", "RayTracedGrassShadowRange", 0.f, 0.f},
-    {"row", "RayTracedGrassShadowFix", 0.f, 0.f},
     {"row", "RayTracedGrassRange", 0.f, 0.f},
     {"row", "RayTracedUnitsRange", 0.f, 0.f},
     {"row", "RayTracedBatchedUnits", 1.f, 1.f},
@@ -93,7 +96,6 @@ inline const std::vector<OtherGamesDefault> OTHER_GAMES_DEFAULTS = {
     {"row", "RayTracedAORange", 50.f, 50.f},
     {"row", "RayTracedAORays", 2.f, 2.f},
     {"row", "RayTracedAOQuarter", 0.f, 0.f},
-    {"row", "RayTracedPathSkyApart", 0.f, 0.f},
     {"row", "RayTracedPathKeptCube", 0.f, 0.f},
     {"row", "RayTracedBouncePt", 0.f, 0.f},
     {"row", "RayTracedLightBounceRays", 1.f, 1.f},
@@ -104,13 +106,11 @@ inline const std::vector<OtherGamesDefault> OTHER_GAMES_DEFAULTS = {
     {"row", "RayTracedSharcDepth", 0.f, 0.f},
     {"row", "RayTracedSharcDetail", 2.f, 2.f},
     {"row", "RayTracedSharcUpdates", 2.f, 2.f},
-    {"row", "RayTracedReuseLean", 1.f, 1.f},
-    {"row", "RayTracedReuseNear", 1.f, 1.f},
     {"row", "RayTracedReuseBalanced", 2.f, 2.f},
-    {"row", "RayTracedBounceHistory", 0.f, 0.f},
     {"row", "RayTracedPathShortRange", 0.f, 0.f},
     {"row", "RayTracedReflectionSamples", 1.f, 1.f},
     {"row", "RayTracedReflectionMaterial", 0.f, 0.f},
+    {"row", "RayTracedReflectionLimit", 0.f, 0.f},
     {"row", "RayTracedReflectionReuse", 0.f, 0.f},
     {"row", "RayTracedWaterReflections", 1.f, 1.f},
     {"row", "RayTracedWaterSteady", 1.f, 1.f},
@@ -128,6 +128,8 @@ inline const std::vector<OtherGamesDefault> OTHER_GAMES_DEFAULTS = {
     {"row", "RayTracedTlasBuild", 0.f, 0.f},
     {"row", "RayTracedDebugView", 0.f, 0.f},
     {"row", "RayTracedSceneTest", 0.f, 0.f},
+    {"row", "RayTracedReflectionLimitTest", 0.f, 0.f},  // hidden there: no ground's colour
+    {"row", "RayTracedReflectionFaint", 0.f, 0.f},
     {"row", "RayTracedDebugLog", 0.f, 0.f},
     {"row", "RayTracedSunShadows", 0.f, 0.f},
     {"row", "RayTracedAmbientOcclusion", 0.f, 0.f},

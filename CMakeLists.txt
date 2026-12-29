@@ -870,7 +870,7 @@ foreach(FILE ${ADDON_FILES})
   target_link_libraries(${ADDON} PRIVATE detours minhook)
   # NVIDIA's NRD (NVIDIA RTX SDKs License) for Attila 64's built-in denoisers: built by hand into build/downloads, nothing of it in
   # the tree. Its x64 release library alone: without it, in a debug build and in 32-bit the add-on has no NRD (nrd_d3d11.hpp).
-  set(NRD_D3D11 "${CMAKE_CURRENT_SOURCE_DIR}/build/downloads/nrd/NRD_d3d11")
+  set(NRD_D3D11 "${CMAKE_CURRENT_SOURCE_DIR}/build/downloads/nrd/NRD_94d2fa2_d3d11")
   set(NRD_MATHLIB "${CMAKE_CURRENT_SOURCE_DIR}/build/downloads/nrd/NRD/_Build/_deps/mathlib-src")
   if(ADDON STREQUAL "twattila" AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND EXISTS "${NRD_D3D11}/_Bin/NRD.lib" AND EXISTS "${NRD_MATHLIB}/ml.hlsli")
     set(NRD_SHADER_HEADERS ${CMAKE_CURRENT_BINARY_DIR}/${ADDON}.nrd)
@@ -901,7 +901,16 @@ foreach(FILE ${ADDON_FILES})
     target_compile_definitions(${ADDON} PRIVATE $<$<NOT:$<CONFIG:Debug>>:RENODX_NRD_D3D11=1>)
     message(STATUS "NRD in ${ADDON}: ${NRD_D3D11}")
   elseif(ADDON STREQUAL "twattila" AND CMAKE_SIZEOF_VOID_P EQUAL 8)
-    message(STATUS "NRD in ${ADDON}: none, no library in ${NRD_D3D11} or no ml.hlsli in ${NRD_MATHLIB}")
+    set(NRD_MISSING "NRD in ${ADDON}: none, no library in ${NRD_D3D11} or no ml.hlsli in ${NRD_MATHLIB}")
+    message(STATUS "${NRD_MISSING}")
+    # An error of this target's release build, or an add-on without NRD goes out unseen. GitHub's builds have no NRD.
+    if(NOT RENODX_WITHOUT_NRD AND NOT DEFINED ENV{CI})
+      add_custom_target(${ADDON}-nrd
+        COMMAND ${CMAKE_COMMAND} -E echo "${NRD_MISSING}. Put it in place and run cmake again, or build without it: -DRENODX_WITHOUT_NRD=ON"
+        COMMAND ${CMAKE_COMMAND} -E $<IF:$<CONFIG:Debug>,true,false>
+        VERBATIM)
+      add_dependencies(${ADDON} ${ADDON}-nrd)
+    endif()
   endif()
   # meshoptimizer (MIT, Arseny Kapoulkine): the one file of it Attila 64's provoking_index.hpp calls.
   if(ADDON STREQUAL "twattila" AND CMAKE_SIZEOF_VOID_P EQUAL 8)

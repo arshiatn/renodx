@@ -37,6 +37,7 @@
 #include "../../utils/pipeline.hpp"
 #include "./ask_again.hpp"
 #include "./dxbc.hpp"
+#include "./fog_layers.hpp"
 #include "./frame_history.hpp"
 #include "./light_bounce.hpp"
 #include "./pass_timing.hpp"
@@ -74,7 +75,7 @@ struct Settings {
   bool sample_along_ray = false;  // Bend's BilinearSamplingOffsetMode
   float softness = 0.f;          // sss_blur's tap spacing in pixels, 0 off
   int debug_view = 0;            // 0 off, 1 the occlusion, 2 with the screen edge's limit (sss_debug)
-  bool mirror_edges = false;     // past the left, right and bottom edges: the depth mirrored (Bend's MirrorEdges)
+  bool mirror_edges = false;     // past the left, right and bottom edges: the depth mirrored (ours, not Bend's)
   float foliage_light = 0.f;     // the sun's share through the shadows grass and leaves cast (InstallFoliage)
   // The extended march (sss_bend_extended), each off by default: each occluder as thick as it is wide, `thickness` the
   // least; shadows softer away from their casters by a sun's disk of this many degrees (sss_soft); the sun's share through
@@ -2073,8 +2074,10 @@ inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipelin
     if (std::ranges::find(runtime.twin_hashes, hash) != runtime.twin_hashes.end()) {
       if (const auto [twin, first] = runtime.whole_light_twins.try_emplace(hash); first) {
         const auto reads = runtime.sun_reads.find(hash);
-        const auto* row = surface_export::ExportRow(code);
-        const auto with_surface = (row != nullptr ? surface_export::AddTargets(code, *row) : std::vector<uint8_t>{});
+        // The record knows the game's own bytes. Fog Strength goes on behind the surface, so the share of the fog that is kept there has it.
+        const auto games = fog_layers::CodeBefore(code);
+        const auto* row = surface_export::ExportRow(games);
+        const auto with_surface = (row != nullptr ? fog_layers::Patch(surface_export::AddTargets(games, *row)) : std::vector<uint8_t>{});
         twin->second = Patch((with_surface.empty() ? code : std::span<const uint8_t>(with_surface)), true, sun_colour_register, true, true, true, 0u,
                              (reads != runtime.sun_reads.end() ? reads->second : std::span<const SunRead>()));
       }

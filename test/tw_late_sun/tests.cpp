@@ -126,6 +126,8 @@
 //              then as the one sum, in frames of the same numbers: matte x the matte colour + shine is the sum, within the three textures'
 //              steps, on >= 99.9 % of the pixels, each part at least 2 % of the light (both shares our numbers, set before the first run). mode=<RENDER_SIZES_*> chooses NEE-AT's build, picks=rtxdi RTXDI's; nrd: behind NVIDIA's
 //              denoiser, where RTXDI picks them too.
+//              leaf=1 slope=1: the surface a plant's, two torches under its triangle, which its normal still sees: they give it no shine, in the sum
+//              and in the parts. A helper whose parts do not ask that must fail: brighter than the sum.
 //              parts=refused: the program of the parts can not be made: no torches and one line in the log, never the sum (fault=sum: a helper
 //              that falls back to it must fail).
 //   case=torches (route=rr; R-3372, bridge v114, `rt_late_torches`): the path-traced torches' light on a solid late surface, in twelve frames, beside
@@ -147,7 +149,9 @@
 //              0.2 % of the whole light on, or 0.7 % in 9 parts of 124). fault=filter: with it. fault=same_batch: the same numbers in each. Both
 //              must fail. fault=alone: reuse=1 without any neighbours: as noisy as alone, so it must fail by the noise. A helper that asks a
 //              neighbour on the ground what only a late surface can answer (is the light behind your triangle) must fail reuse=1 by the noise too:
-//              noisier than with no neighbour at all, the mean the same. sun=1 reuse=1: a sun about a hundred times a torch's light in
+//              noisier than with no neighbour at all, the mean the same. drawn=1: the draw gave the G-buffer surface's triangles (rt_geo_normal),
+//              so its rays start at the drawn place, which the kept start says beside the neighbour's distance (rt_di_surface.hlsli AtDrawnPlace): as
+//              little noise. A helper whose kept start has a mark in place of that distance must fail reuse=1 drawn=1 by the noise. sun=1 reuse=1: a sun about a hundred times a torch's light in
 //              the ground's memory, whose picks the late surface leaves alone: at most 1.1 times the noise that the row sun=1, run before it, left
 //              in torches_noise_sun.txt, and the light of a G-buffer surface without the sun. fault=sun_picks: it takes them; it must
 //              fail by the noise. reuse=1 water=1: the ground is a bed half a metre under the late surface, a sheet between the two hides every
@@ -175,6 +179,7 @@
 #undef main
 #include "src/games/twattila/rt_material_forms.h"
 #include "test/tw_haze_curve.hpp"
+#include "test/tw_helper_log.hpp"
 #include "test/tw_smoke_scene.hpp"
 
 #include <DirectXPackedVector.h>
@@ -271,6 +276,7 @@ uint32_t PackedColour(double grey) {
 int main(int argc, char** argv) {
   using namespace bridge_api;
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // a failed check ends the process
+  Check(tw_test::PutHelperLogAway(END_LIMIT), "the last run's helper let go of the log");
   auto& bridge = bridge_api::bridge;
   const bool soft = HasWord(argc, argv, "case=soft");
   const bool bed = HasWord(argc, argv, "bed=1");
@@ -292,6 +298,8 @@ int main(int argc, char** argv) {
   const bool leaning = bounces && HasWord(argc, argv, "slope=1");
   const bool striped = bounces && HasWord(argc, argv, "stripes=1");
   const bool behind = lit && HasWord(argc, argv, "behind=1");
+  const bool leaf = in_parts && HasWord(argc, argv, "leaf=1");
+  const bool drawn_faces = leaf || (lit && HasWord(argc, argv, "drawn=1"));
   const bool watered = lit && HasWord(argc, argv, "water=1");
   const bool walled = reflects && HasWord(argc, argv, "wall=1");
   const bool unbounced = reflects && HasWord(argc, argv, "bounce=0");
@@ -370,7 +378,7 @@ int main(int argc, char** argv) {
   const auto prepare = [&] {
     return Prepare(game.device.Get(), TEXTURE_WIDTH, TEXTURE_HEIGHT, by_nrd || reconstructed || turns || bounces || !guides.empty(), true, DXGI_FORMAT_UNKNOWN, turns || bounces,
                    UPSCALER_FSR, FG_BACKEND_DLSS, 0u, false, {.input_size = inputs, .motion_depth = four_channels, .environment = reflects || smoky, .fog_sky = smoky, .specular_f0 = reflects, .torch_di = with_torches,
-                                                              .sun_share = in_memory, .late_light = true, .late_bounce = bounces && !reflects && !lit, .late_reflection = reflects,
+                                                              .sun_share = in_memory, .geo_normal = drawn_faces, .late_light = true, .late_bounce = bounces && !reflects && !lit, .late_reflection = reflects,
                                                               .late_torches = lit, .water_lobe = bounces, .places = places});
   };
   // The camera, 35 degrees down, along +z in the first frame.
@@ -1122,6 +1130,12 @@ int main(int argc, char** argv) {
       fill(bridge.rt_late_drawn.texture.Get(), own.data(), TEXTURE_WIDTH * sizeof(own[0]));
     };
     place(0, (bed ? 0.0 : PLATE_Y));
+    if (drawn_faces) {
+      Check(bridge.rt_geo_normal.texture != nullptr, "the drawn triangles' normals, shared by D3D11");
+      // Straight up, as rt_positions.cs_5_0.hlsl packs it: the upper half's lowest bit a plant's.
+      const uint32_t up = (PackedNormal({0.0, 1.0, 0.0}) & 0xFFFFu) | ((leaf ? 0xFFFDu : 0xFFFEu) << 16);
+      fill(bridge.rt_geo_normal.texture.Get(), std::vector<uint32_t>(PIXELS, up).data(), TEXTURE_WIDTH * sizeof(up));
+    }
 
     const auto eye_now = [&] { return std::array<float, 4>{static_cast<float>(view.eye[0]), static_cast<float>(view.eye[1]), static_cast<float>(view.eye[2]), 1.f}; };
     // Whose light the frames are for: the G-buffer surface's always behind the ground's own denoiser, NVIDIA's at NRD.
@@ -1432,8 +1446,8 @@ int main(int argc, char** argv) {
       }
       std::printf("  %s\n", TraceStatus().c_str());
       leave_card();
-      std::ifstream file("renodx-tw-dlaa64.log", std::ios::binary);
-      const std::string log((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+      const std::string log = ReadHelperLog();
+      Check(tw_test::IsHelperLogOf(log), "the log is this run's own helper's");
       size_t said = 0;
       for (size_t at = log.find("The torches' light in two parts: its program could not be made"); at != std::string::npos; at = log.find("The torches' light in two parts: its program could not be made", at + 1)) ++said;
       Check(said == (refused ? 1u : 0u), "the log says once that the parts' program could not be made, and only then");
@@ -1683,8 +1697,8 @@ int main(int argc, char** argv) {
     }
     leave_card();
     // The denoiser's life, by the helper's log.
-    std::ifstream file("renodx-tw-dlaa64.log", std::ios::binary);
-    const std::string log((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    const std::string log = ReadHelperLog();
+    Check(tw_test::IsHelperLogOf(log), "the log is this run's own helper's");
     const auto times = [&](std::string_view line) {
       size_t count = 0;
       for (size_t at = log.find(line); at != std::string::npos; at = log.find(line, at + line.size())) ++count;
@@ -2062,8 +2076,8 @@ int main(int argc, char** argv) {
     Check(traced_after, "the frame after a refused one");
   }
   if (idle) {
-    std::ifstream file("renodx-tw-dlaa64.log", std::ios::binary);
-    const std::string log((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    const std::string log = ReadHelperLog();
+    Check(tw_test::IsHelperLogOf(log), "the log is this run's own helper's");
     const auto times = [&](std::string_view line) {
       size_t count = 0;
       for (size_t at = log.find(line); at != std::string::npos; at = log.find(line, at + line.size())) ++count;

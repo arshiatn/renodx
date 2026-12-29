@@ -60,12 +60,15 @@ float2 SmokeOnShownWay(RAB_Surface surface, RTXDI_PTReservoir reservoir, float3 
     if (joined || into_sky || walk != 0u || all(left == 1.f)) break;
     RayDesc ray;
     // Where RAB_PathTrace starts it: a way through a sheet from behind it, or it would end on the sheet.
-    ray.Origin = (dot(direction, PtSideNormal(surface)) < 0.f) ? surface.behind : surface.origin;
+    ray.Origin = RayStart((dot(direction, PtSideNormal(surface)) < 0.f) ? surface.behind : surface.origin, surface.face, direction);  // as RAB_PathTrace's
     ray.Direction = direction;
-    ray.TMin = 0.f;
+    ray.TMin = RayBegin(surface.face, PATH_RAY_TMIN);
     ray.TMax = max(PT_REACH, SMOKE_SKY_WAY);  // rt_rtxdi_pt_bridge.hlsli RAB_PathTrace: a mirror's end; the hit is the nearest one either way
+    KnowSoldier(surface.face);
+    start_card = surface.face.soldier - 1u;
     TRACE_SURFACE(query, ray)
-    if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) break;
+    start_card = NO_CARD;
+    if (query.CommittedStatus() == COMMITTED_NOTHING) break;
     range = min(query.CommittedRayT(), SMOKE_SKY_WAY);
   }
   return left;
@@ -85,7 +88,7 @@ void PtSplit(RAB_Surface surface, PtLobes lobes, RTXDI_PTReservoir reservoir, fl
     if (PtEndsInSky(reservoir)) {
       float3 matte_sky;
       float3 shine_sky;
-      PtSkies(surface, direction, matte_sky, shine_sky);
+      PtSkies(surface, direction, PT_FIRST_SKY ? PtSkyToward(surface, direction) : 0.f, matte_sky, shine_sky);
       shares.matte *= matte_sky;
       shares.shine *= shine_sky;
     }
@@ -133,8 +136,19 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   // Behind the decorrelation, which may have put the pixel's own new path in.
   [branch] if (smoky) smoke = SmokeOnShownWay(surface, reservoir, direction, mirrored);
 #endif
+  float sky_left = 1.f;  // of the memory's sky
   if (shiny) {
     const PtLobes lobes = PtLobesOf(surface);
+#if defined(LOBE_SHARES)
+    // That sky is a sum over all directions, so what the shine leaves of it is the mean over them
+    // [NV: vk_gltf_renderer 2026.12 bsdf_ambient.h.slang:43-44]; cloth's share from behind keeps what the Fresnel at the view lets through
+    // [NV: the same, :152-156] [OURS OP-651: its sample had one direction, which this pass no longer has, nor each side's own light].
+    sky_left = MaterialMatteWhole(lobes.split);
+#if MATTE_FORM == 0
+    const float front_left = 1.f - MaterialShineAll(lobes.split.f0, lobes.split.f90, LobeShares(saturate(lobes.view.z), lobes.alpha));
+    sky_left *= lerp(front_left, MaterialMatteBehind(lobes.split, saturate(lobes.view.z)), surface.transmittance);
+#endif
+#endif
     float3 shine;
     PtSplit(surface, lobes, reservoir, direction, mirrored, matte, shine);
     shine *= smoke.y;
@@ -159,7 +173,7 @@ void main(uint2 pixel : SV_DispatchThreadID) {
 #endif
   bounce[pixel] = any(colour > 0.f) ? float4(PtDemodulate(matte, colour), positions[pixel].w) : 0.f;
   // The memory's sky, past the dice above: it is no path's [NV: RTXDI FullSample UserInterface.cpp:359-360, its composite adds the two].
-  if ((g_Const.flags & PT_SKY_DIRECT) != 0u && any(colour > 0.f)) bounce[pixel] += float4(di_sky[pixel].rgb, 0.f);
+  if ((g_Const.flags & PT_SKY_DIRECT) != 0u && any(colour > 0.f)) bounce[pixel] = StoredHalf(bounce[pixel] + float4(di_sky[pixel].rgb * sky_left, 0.f));
 #if defined(MUTANT_SKY_TWICE)
   bounce[pixel] += float4(own_sky[((path_flags & PATH_SKY_PARITY) != 0u) ? 1u : 0u][pixel].rgb, 0.f);  // tests only
 #endif

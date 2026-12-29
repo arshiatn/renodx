@@ -14,23 +14,42 @@
 //    small (added after the first run: at 1e-5 it is half the picture and hides a fault), and once more of the light alone (added
 //    after the second: a ray that finds nothing ends anywhere near the sky's depth, and its length tells nothing). Two scenes, full and half size, roughness 0 / 0.2 / 0.35 / 0.44, 1, 2 and 4 rays a quad, a turned
 //    camera, waves, 0.05 units a metre, 32 steps. A cell under 1 % met is void.
+// P1s a ray whose steps end is a miss: at Quality 0.25x, 1x and 4x every ray with a confidence ends, to the bit, where the same ray
+//    ends with 4096 steps.
 // P1c which pixels have a ray and whose light it is too: the rule on the processor, every pixel. AMD counts a tile's pixels
 //    outside the view as the sky (they read 0, the farthest).
+// S9 the brightness of the sky filtered by roughness in this method's picture (tw_ssr_nvidia/tests.cpp; sky.hpp).
 // P2 the denoiser over 32 frames of a moving camera, full size and half: the picture within one step of its 16 bits on every
-//    pixel AMD's own (same rays, AMD's order of passes) shows, or on all but 1.1 x the share by which AMD's own without the
+//    pixel AMD's own (same rays, the 1.3 sample's order of textures) shows, or on all but 1.1 x the share by which AMD's own without the
 //    optimizer differs from itself; its fourth value 1 on every pixel smoother than the threshold and 0 on every other.
+// P2c the first frame after a camera cut, in a room where every way has one light [a furnace; NVIDIA room: none of tools\nvsdk\nv_rooms
+//    runs AMD's denoiser, so the test's own scene], ten times as bright before the cut: pixel by pixel AMD's own first frame over the same
+//    rays, by P2's rule, and no darker than the frame behind it by more than 1/64. Roughness 0, 0.1 and 0.35, both sizes.
 // P2m an upscaler's motion instead of the camera's: the same reprojection within 1 % on 99 %.
 // P3 the picture laid over the game's (half size): light x the pass's factor where the method lit one of the four texels, the
 //    game's own elsewhere, within 1e-3; the pixel's own roughness over the threshold: the game's.
 // P4 20 switches between the three choices, a new size, a second view in one frame, the device's end: no reference of ours left on
-//    the device; a camera cut: the histories empty.
+//    the device; all seven histories, by a mark in each: kept from frame to frame, empty at a camera cut, after a gap, at a new size, for a second view of
+//    a frame (of the same size too) and behind it.
 // P6 Ray Reconstruction's distance on a mirror: within 0.5 % of the true length on 99 % of the hits 20 to 60 m away; 1 and 0.05
 //    units a metre.
-// Must fail, each printed as "arm": P1 with the march's valid_hit as Attila's older one has it (a ray whose steps end counts as
-// none); P1 with a wrong wire: the campaign map's units told as metres; P1 with a thickness that does not grow with the ray.
-// tests.exe <repo root> <the SDK's ffx_sssr_intersect.h> <the 1.3 sample's Common.hlsl> <the game's .cso folder> [time]
-// time: no bar; the GPU time of each pass and the memory (a report, beside whatever else runs).
+// The game's haze between a surface and what its ray met (R-2893, ssr_haze.hlsli; the scene, the weather and the truth in doubles: tw_ssr_nvidia\haze.hpp):
+// F2 what AMD's march hands on = lerp(the sky, the wall's light through the haze, its own confidence), in every channel within 0.8 % (half size
+//    1.2 %) on 99.9 % of at least 100,000 hits; full and half size, straight on and turned by 60 degrees, 1 and 0.04 units a metre, 4 rays a quad.
+// F3 every pixel without a hit: the same bits with the haze and without; so a hit whose own pixel is the sky's (asked of FFX_SSSR_LoadInputColor
+//    with its pixel nailed to one of the sky's). F4 numbers without the mark: the same bits everywhere.
+// Their planted faults: AMD's metres not turned into the map's units (0.04, F2), the eye's place left out (F2), the haze on AMD's finished mix (F3: at
+//    least 100,000 pixels without a hit change), the sky's test at the hit left out (F3).
+// Must fail, each printed as "arm": P1 and P1s with AMD's own valid_hit (a ray whose steps end counts as a hit); P1 with a wrong wire: the
+// campaign map's units told as metres; P1 with a thickness that does not grow with the ray; P2c with the textures of the SDK's host
+// (the last frame's average), with the old place's surfaces kept, and with the cut not told to the pass.
+// Planted in the host (run.ps1, a second program: tests.exe .. life --planted <name>), each caught by P4's histories: surfaces_left (depth, normals and
+// roughness stay after a gap), lights_left (the light and its variance stay).
+// tests.exe <repo root> <the SDK's ffx_sssr_intersect.h> <the 1.3 sample's Common.hlsl> <the game's .cso folder> [time | life [--planted <name>]]
+// time: no bar; the GPU time of each pass and the memory (a report, beside whatever else runs). life: P4 alone.
+#include "../tw_ssr_nvidia/haze.hpp"
 #include "../tw_ssr_nvidia/pass.hpp"
+#include "../tw_ssr_nvidia/sky.hpp"
 
 namespace {
 
@@ -61,9 +80,10 @@ void LoadAmd(const std::string& intersect, const std::string& common) {
   replace("0b111111111111111", "0x7FFF", &sample);
   replace("0b11111111111111", "0x3FFF", &sample);
   replace("0b1;", "0x1;", &sample);
-  // The one change of the march's text: the thickness grows with the ray, as in AMD's hybrid sample.
+  // The two changes of the march's text: the thickness grows with the ray, as in AMD's hybrid sample; a ray out of steps is no hit.
   std::string march = text(intersect);
   replace("DepthBufferThickness()", "DepthBufferThickness() + 0.01f * length(world_space_ray)", &march);
+  replace("valid_hit = (i <= max_traversal_intersections);", "valid_hit = (current_mip < most_detailed_mip);", &march);
   amd_files["amd_intersect.h"] = march;
   amd_files["amd_common.hlsl"] = sample;
   amd_files["amd_constants.hlsl"] = sample.substr(0, sample.find("//=== Common functions"));
@@ -314,7 +334,56 @@ struct MarchCell {
 
 enum class Planted { NONE, VALID_HIT, UNITS, THICKNESS };
 
-// Ours and AMD's over the pass's own inputs, into 32 bits. `planted`: ours with the older valid_hit, told 1 unit a metre, or as thick
+// Our march with AMD's own valid_hit.
+ComPtr<ID3D11ComputeShader> WithAmdsValidHit() {
+  const auto bytes = ReadFile(repo_root + "/src/games/twattila/ffx_sssr/ffx_sssr_intersect.h");
+  std::string text(bytes.begin(), bytes.end());
+  const std::string line = "valid_hit = (current_mip < most_detailed_mip);";
+  const size_t at = text.find(line);
+  Must(at != std::string::npos ? S_OK : E_FAIL, "the march's valid_hit");
+  text.replace(at, line.size(), "valid_hit = (i <= max_traversal_intersections);");
+  return Compute(Compile(INTERSECT, "cs_5_0", {}, {{"./ffx_sssr/ffx_sssr_intersect.h", text}}));
+}
+
+// P1s: our march alone, with the steps of `quality` and with 4096.
+void TestSteps(float quality, bool with_amds) {
+  const Scene scene = MakeScene({.name = "steps", .kind = 0, .roughness = 0.35f});
+  const Pass pass = MakePass(scene, false);
+  Start(4, true);
+  nv::Update(method, quality, amd_settings);
+  DrawReflections(scene, pass, false);
+  Unbind();
+  const auto& objects = Ours();
+  const size_t now = amd::internal::state.now;
+  const auto size = objects.radiance[now].size;
+  const auto shader = (with_amds ? WithAmdsValidHit() : Compute(__ssr_amd_intersect.data(), __ssr_amd_intersect.size()));
+  const ComPtr<ID3D11Buffer> lighting = Constants(std::array<float, 48>{0.f, 0.f, -1.f});
+  const auto run = [&](uint32_t steps) {
+    const auto settings = Constants(amd::internal::ShaderSettings{.view_size = scene.shot.view, .size = size, .steps = steps, .samples_per_quad = 4, .denoise = 1});
+    const LevelledTexture light = Texture(size, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    const LevelledTexture length = Texture(size, DXGI_FORMAT_R32G32_FLOAT);
+    context->CSSetSamplers(0, 1, linear_clamp.GetAddressOf());
+    Dispatch(shader.Get(), {scene.camera.Get(), settings.Get(), lighting.Get(), pass.constants.Get()},
+             {objects.roughness[now].view.Get(), objects.depth[now].view.Get(), objects.normals[now].view.Get(), objects.noise.view.Get(),
+              scene.light.srv.Get(), Filtered(cube.Get()), white.Get(), objects.rays.view.Get()},
+             {Out(light), Out(length)}, size[0], size[1]);
+    return Read<std::array<float, 2>>(length.view.Get());
+  };
+  const uint32_t steps = nv::internal::runtime.steps;
+  const auto capped = run(steps);
+  const auto whole = run(4096);
+  size_t hits = 0;
+  size_t wrong = 0;
+  for (size_t index = 0; index < capped.size(); ++index) {
+    if (!(capped[index][1] > 0.f)) continue;
+    ++hits;
+    wrong += (capped[index] != whole[index]) ? 1 : 0;
+  }
+  Bar(wrong == 0 && hits > 100000, with_amds,
+      std::format("P1s Quality {}x, {} steps{}: {} of {} rays with a hit end elsewhere with 4096 steps", quality, steps, with_amds ? ", AMD's own valid_hit" : "", wrong, hits));
+}
+
+// Ours and AMD's over the pass's own inputs, into 32 bits. `planted`: ours with AMD's own valid_hit, told 1 unit a metre, or as thick
 // at a ray's end as at its start.
 void TestMarch(const MarchCell& cell, Planted planted) {
   static const auto OURS = Compute(__ssr_amd_intersect.data(), __ssr_amd_intersect.size());
@@ -323,11 +392,7 @@ void TestMarch(const MarchCell& cell, Planted planted) {
   static const auto SKIES = SixSkies();
   auto ours = OURS;
   if (planted == Planted::VALID_HIT) {
-    const auto bytes = ReadFile(repo_root + "/src/games/twattila/ffx_sssr/ffx_sssr_intersect.h");
-    std::string text(bytes.begin(), bytes.end());
-    const std::string line = "valid_hit = (i <= max_traversal_intersections);";
-    text.replace(text.find(line), line.size(), "valid_hit = (current_mip < most_detailed_mip);");
-    ours = Compute(Compile(INTERSECT, "cs_5_0", {}, {{"./ffx_sssr/ffx_sssr_intersect.h", text}}));
+    ours = WithAmdsValidHit();
   } else if (planted == Planted::THICKNESS) {
     ours = Compute(Compile(INTERSECT, "cs_5_0", {{" + 0.01f * length(ray)", ""}}));
   }
@@ -344,7 +409,7 @@ void TestMarch(const MarchCell& cell, Planted planted) {
   const auto matrices = Cameras(scene.camera.Get(), objects.settings.Get(), objects.last_camera.Get());
   const auto amd_constants = Constants(ConstantsFor(matrices, size, nv::internal::runtime.steps));
   const std::vector<ID3D11ShaderResourceView*> views = {objects.roughness[now].view.Get(), objects.depth[now].view.Get(), objects.normals[now].view.Get(),
-                                                        objects.noise.view.Get(), scene.light.srv.Get(), SKIES.Get(), white.Get(), objects.rays.view.Get()};
+                                                        objects.noise.view.Get(), scene.light.srv.Get(), Filtered(SKIES.Get()), white.Get(), objects.rays.view.Get()};
   struct Result {
     std::vector<std::array<float, 4>> light;
     std::vector<std::array<float, 2>> length;
@@ -385,13 +450,100 @@ void TestMarch(const MarchCell& cell, Planted planted) {
   const size_t self_light = different(strict, amds, 1. / 1024., 3);
   const std::string text = std::format("P1 {} at roughness {}, {} size, {} rays a quad, {} units a metre, {} steps{}: {} of {} lit pixels differ from AMD's ({:.4f} %), {} ({:.4f} %) of AMD's own without the optimizer; by a step of 16 bits {} and {}, the light alone {} and {}; {:.1f} % met something",
                                        cell.shot.name, cell.shot.roughness, cell.half_size ? "half" : "full", cell.rays, cell.units, nv::internal::runtime.steps,
-                                       std::array{"", ", the older valid_hit", ", told 1 unit a metre", ", as thick at the ray's end as at its start"}[static_cast<size_t>(planted)], other, lit, 100. * other / std::max<size_t>(lit, 1), self, 100. * self / std::max<size_t>(lit, 1), other_steps, self_steps, other_light, self_light, 100. * met / amds.light.size());
+                                       std::array{"", ", AMD's own valid_hit", ", told 1 unit a metre", ", as thick at the ray's end as at its start"}[static_cast<size_t>(planted)], other, lit, 100. * other / std::max<size_t>(lit, 1), self, 100. * self / std::max<size_t>(lit, 1), other_steps, self_steps, other_light, self_light, 100. * met / amds.light.size());
   if (met < amds.light.size() / 100) {
     std::printf("VOID %s\n", text.c_str());
     ++failures;
     return;
   }
   Bar(static_cast<double>(other) <= 1.1 * self && static_cast<double>(other_steps) <= 1.1 * self_steps && static_cast<double>(other_light) <= 1.1 * self_light, planted != Planted::NONE, text);
+}
+
+// F2 to F4.
+void TestHaze(float yaw, bool half_size, float units) {
+  using Float4 = std::array<float, 4>;
+  static constexpr std::array<double, 3> SKY = {0.4, 0.6, 0.9};  // the cube's, above the horizon
+  Scene scene = MakeScene(HazeShot(yaw, 0.f));
+  scene.light = Filled(DXGI_FORMAT_R32G32B32A32_FLOAT, Float4{1.f, 1.f, 1.f, 1.f});
+  const Pass pass = MakePass(scene, half_size);
+  Start(4, true, units);
+  NewFrame();
+  DrawReflections(scene, pass, half_size);
+  Unbind();
+  const auto& objects = Ours();
+  const size_t now = amd::internal::state.now;
+  const auto size = objects.radiance[now].size;
+  const ComPtr<ID3D11Buffer> lighting = Constants(std::array<float, 48>{0.f, 0.f, -1.f});
+  struct Result {
+    std::vector<Float4> light;
+    std::vector<std::array<float, 2>> length;  // and the confidence
+  };
+  const auto run = [&](ID3D11ComputeShader* shader, const Haze& haze) {
+    const LevelledTexture light = Texture(size, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    const LevelledTexture length = Texture(size, DXGI_FORMAT_R32G32_FLOAT);
+    context->CSSetSamplers(0, 1, linear_clamp.GetAddressOf());
+    Dispatch(shader, {scene.camera.Get(), objects.settings.Get(), lighting.Get(), pass.constants.Get()},
+             {objects.roughness[now].view.Get(), objects.depth[now].view.Get(), objects.normals[now].view.Get(), objects.noise.view.Get(), scene.light.srv.Get(),
+              Filtered(cube.Get()), white.Get(), objects.rays.view.Get(), haze.numbers.Get(), haze.sky.Get()},
+             {Out(light), Out(length)}, size[0], size[1]);
+    return Result{Read<Float4>(light.view.Get()), Read<std::array<float, 2>>(length.view.Get())};
+  };
+  const auto ours = Compute(__ssr_amd_intersect.data(), __ssr_amd_intersect.size());
+  const Haze haze = MakeHaze(Weather(1.f));
+  const Result bare = run(ours.Get(), {});
+  const Result hazed = run(ours.Get(), haze);
+  const double bar = half_size ? 0.012 : 0.008;
+  const auto judge = [&](const Result& result) {
+    return JudgeHaze(scene.shot, half_size, 1.f, bar, [&](size_t index, const Between& between) {
+      const double confidence = result.length[index][1];
+      if (confidence <= 0.) return -1.;
+      std::array<double, 3> truth = {};
+      for (int k = 0; k < 3; ++k) truth[k] = SKY[k] + confidence * (between.left + between.own[k] - SKY[k]);
+      return Apart({result.light[index][0], result.light[index][1], result.light[index][2]}, truth);
+    });
+  };
+  const std::string where = std::format("{} size, turned by {} degrees, {} units a metre", half_size ? "half" : "full", yaw, units);
+  const auto say = [&](const std::string& name, const HazeJudged& judged) {
+    return std::format("{}, {}: {:.4f} % of {} hits within {:.1f} %, the middle error {:.3f} %", name, where, judged.Share(), judged.count, 100. * bar, 100. * judged.middle);
+  };
+  const HazeJudged judged = judge(hazed);
+  Bar(judged.Passes(), false, say("F2 the haze", judged));
+  const std::function<bool(size_t)> no_hit = [&bare](size_t index) { return bare.length[index][1] <= 0.f; };
+  const std::function<bool(size_t)> hit = [&bare](size_t index) { return bare.length[index][1] > 0.f; };
+  const size_t touched = DifferentTexels(bare.light, hazed.light, no_hit);
+  const size_t unmarked = DifferentTexels(bare.light, run(ours.Get(), MakeHaze(Weather(1.f, false))).light, [](size_t) { return true; });
+  // The bits: AMD's length of a ray that met nothing may be no number.
+  const size_t lengths = DifferentTexels(bare.length, hazed.length, [](size_t) { return true; });
+  Bar(touched == 0 && lengths == 0, false, std::format("F3 {}: {} pixels without a hit changed, {} lengths", where, touched, lengths));
+  Bar(unmarked == 0, false, std::format("F4 {}: {} pixels changed by numbers without the mark", where, unmarked));
+  if (half_size || yaw == 0.f) return;
+
+  using Files = std::map<std::string, std::string>;
+  const auto planted = [](const Files& files, const std::vector<std::pair<std::string, std::string>>& change = {}) { return Compute(Compile(INTERSECT, "cs_5_0", change, files)); };
+  constexpr char SCENE[] = "ssr_amd_scene.hlsli";
+  if (units != 1.f) {
+    const HazeJudged metres = judge(run(planted({Changed(SCENE, "place.xyz / place.w * g_units_per_metre", "place.xyz / place.w")}).Get(), haze));
+    Bar(metres.Escapes(), true, say("F2 WIRING: AMD's metres not turned into the map's units", metres));
+    return;
+  }
+  const HazeJudged no_eye = judge(run(planted({Changed(SCENE, "return camera_position + place.xyz", "return place.xyz")}).Get(), haze));
+  Bar(no_eye.Escapes(), true, say("F2 WIRING: the eye's place left out", no_eye));
+  const size_t mixed = DifferentTexels(bare.light, run(planted({}, {{"float4(value.rgb, (g_denoise", "float4(ThroughHaze(value.rgb, own_place, own_place + float3(0.f, 0.f, value.w * g_units_per_metre)), (g_denoise"}}).Get(), haze).light, no_hit);
+  Bar(mixed < 100000, true, std::format("F3 the haze on AMD's finished mix, {}: {} pixels without a hit changed", where, mixed));
+  // Every hit's own pixel one of the sky's.
+  const auto depth = Read<float>(objects.depth[now].view.Get());
+  const size_t sky = static_cast<size_t>(std::ranges::find(depth, 0.f) - depth.begin());
+  Must(sky < depth.size() ? S_OK : E_FAIL, "a pixel of the sky");
+  const std::string first = "const float3 light = max(";
+  const std::pair<std::string, std::string> nailed = {first, std::format("pixel.xy = int2({}, {});\n  {}", sky % size[0], sky / size[0], first)};
+  const std::pair<std::string, std::string> no_test = {"if (t_pyramid.Load(int3(pixel.xy, 0)) <= 0.f)", "if (t_pyramid.Load(int3(pixel.xy, 0)) < -1.f)"};
+  const auto shader = planted({}, {nailed});
+  const size_t of_sky = DifferentTexels(run(shader.Get(), {}).light, run(shader.Get(), haze).light, hit);
+  const auto untested = planted({}, {nailed, no_test});
+  const size_t of_sky_untested = DifferentTexels(run(untested.Get(), {}).light, run(untested.Get(), haze).light, hit);
+  const auto hits = std::ranges::count_if(bare.length, [](const std::array<float, 2>& length) { return length[1] > 0.f; });
+  Bar(of_sky == 0 && hits > 100000, false, std::format("F3 {} hits on a pixel of the sky: {} changed", hits, of_sky));
+  Bar(of_sky_untested == 0, true, std::format("F3 the sky's test at the hit left out: {} of {} changed", of_sky_untested, hits));
 }
 
 // Which pixels trace, by the rule.
@@ -454,14 +606,20 @@ void TestClassify(const MarchCell& cell) {
                   cell.half_size ? "half" : "full", cell.rays, wrong, wrong_tiles, 100. * count / rays.size(), copies));
 }
 
-// AMD's denoiser with the test's own textures, in AMD's order.
+// AMD's denoiser with the test's own textures, in the order of AMD's 1.3 sample [SSSR.cpp:1115-1170]. `of_sdk`: as the SDK 1.1.4's host
+// binds them, the last frame's average for the last two passes.
 struct Denoiser {
   std::array<ComPtr<ID3D11ComputeShader>, 4> shaders;
   std::array<LevelledTexture, 2> depth, normals, roughness, radiance, variance, samples, average;
   LevelledTexture reprojected, lengths;
 
   Denoiser(std::array<UINT, 2> size, bool optimized) {
-    for (int pass = 0; pass < 4; ++pass) shaders[pass] = Amd(pass, optimized);
+    static std::map<std::pair<int, bool>, ComPtr<ID3D11ComputeShader>> compiled;
+    for (int pass = 0; pass < 4; ++pass) {
+      auto& shader = compiled[{pass, optimized}];
+      if (!shader) shader = Amd(pass, optimized);
+      shaders[pass] = shader;
+    }
     for (int index = 0; index < 2; ++index) {
       depth[index] = Texture(size, DXGI_FORMAT_R32_FLOAT);
       normals[index] = Texture(size, normal_format);
@@ -473,15 +631,21 @@ struct Denoiser {
     }
     reprojected = Texture(size, DXGI_FORMAT_R16G16B16A16_FLOAT);
     lengths = Texture(size, DXGI_FORMAT_R32G32_FLOAT);
+    // The first frame reads the last one's: a new texture may hold an old one's memory.
+    constexpr std::array<FLOAT, 4> NONE = {};
+    for (const auto* pair : {&depth, &normals, &roughness, &radiance, &variance, &samples, &average}) {
+      for (const auto& texture : *pair) context->ClearUnorderedAccessViewFloat(Out(texture), NONE.data());
+    }
   }
 
   // Frame `frame` (from 0) of what the host was given. The rays' list and the random pairs are the host's (P1c, P0n).
-  const LevelledTexture& Run(uint32_t frame, const Scene& scene, ID3D11Buffer* constants, ID3D11ShaderResourceView* sky) {
+  const LevelledTexture& Run(uint32_t frame, const Scene& scene, ID3D11Buffer* constants, ID3D11ShaderResourceView* sky, bool of_sdk = false, bool old_place = false) {
     const auto& host = Ours();
     const size_t of_host = amd::internal::state.now;
     const size_t now = frame & 1u;
     const size_t last = now ^ 1u;
     const auto [width, height] = radiance[now].size;
+    const auto& light_around = average[of_sdk ? last : now];
     const auto copy = [](const LevelledTexture& to, const LevelledTexture& from) {
       ComPtr<ID3D11Resource> target;
       ComPtr<ID3D11Resource> source;
@@ -492,6 +656,11 @@ struct Denoiser {
     copy(depth[now], host.depth[of_host]);
     copy(normals[now], host.normals[of_host]);
     copy(roughness[now], host.roughness[of_host]);
+    if (old_place) {
+      copy(depth[last], host.depth[of_host]);
+      copy(normals[last], host.normals[of_host]);
+      copy(roughness[last], host.roughness[of_host]);
+    }
     constexpr std::array<FLOAT, 4> NONE = {};
     context->ClearUnorderedAccessViewFloat(Out(radiance[now]), NONE.data());
     context->CSSetSamplers(0, 1, linear_clamp.GetAddressOf());
@@ -504,10 +673,10 @@ struct Denoiser {
               read(radiance[now]), read(radiance[last]), read(variance[last]), read(samples[last])},
              {Out(reprojected), Out(average[now]), Out(variance[now]), Out(samples[now])}, width, height);
     Dispatch(shaders[2].Get(), {constants},
-             {read(roughness[now]), host.tiles.view.Get(), read(depth[now]), read(normals[now]), read(radiance[now]), read(variance[now]), read(average[last])},
+             {read(roughness[now]), host.tiles.view.Get(), read(depth[now]), read(normals[now]), read(radiance[now]), read(variance[now]), read(light_around)},
              {Out(radiance[last]), Out(variance[last])}, width, height);
     Dispatch(shaders[3].Get(), {constants},
-             {read(roughness[now]), host.tiles.view.Get(), read(radiance[last]), read(reprojected), read(variance[last]), read(samples[last]), read(average[last])},
+             {read(roughness[now]), host.tiles.view.Get(), read(radiance[last]), read(reprojected), read(variance[last]), read(samples[last]), read(light_around)},
              {Out(radiance[now]), Out(variance[now])}, width, height);
     return radiance[now];
   }
@@ -529,7 +698,6 @@ void TestDenoiser(bool half_size) {
   size_t wrong_marks = 0;
   bool passed = true;
   size_t least = SIZE_MAX;
-  ID3D11ShaderResourceView* const sky = cube.Get();
   for (uint32_t frame = 0; frame < FRAMES; ++frame) {
     const Scene scene = MakeScene({.name = "walk", .eye = {0.12f * frame, 8.f + 0.01f * frame, 0.2f * frame}, .yaw = 0.15f * frame, .roughness = 0.35f});
     const Pass pass = MakePass(scene, half_size);
@@ -549,6 +717,7 @@ void TestDenoiser(bool half_size) {
     const auto constants = Constants(ConstantsFor(Cameras(scene.camera.Get(), host.settings.Get(), last_camera.Get()), size, 128));
     last_camera = scene.camera;
     const auto ours = Read<std::array<uint16_t, 4>>(host.radiance[now].view.Get());
+    ID3D11ShaderResourceView* const sky = Filtered(cube.Get());
     const auto hers = Read<std::array<uint16_t, 4>>(amds->Run(frame, scene, constants.Get(), sky).view.Get());
     const auto other = Read<std::array<uint16_t, 4>>(strict->Run(frame, scene, constants.Get(), sky).view.Get());
     const auto roughness = Read<uint8_t>(host.roughness[now].view.Get());
@@ -622,6 +791,82 @@ void TestDenoiser(bool half_size) {
   }
   Bar(judged > 100000 && close >= 0.99 * judged, false,
       std::format("P2m {} size, an upscaler's motion: {:.3f} % of {} pixels' last light within 1 % of the camera's way", half_size ? "half" : "full", 100. * close / std::max<size_t>(judged, 1), judged));
+}
+
+// P2c.
+void TestCut(bool half_size, float roughness) {
+  using Picture = std::vector<std::array<uint16_t, 4>>;
+  static constexpr std::array<float, 4> ROOM = {0.4f, 0.6f, 0.9f, 1.f};  // the cube's
+  Start(1, true);
+  const Scene scene = MakeScene({.name = "cut", .roughness = roughness});
+  const Pass pass = MakePass(scene, half_size);
+  const auto draw = [&](bool cut) {
+    twattila::camera_cut::frame_cut.store(cut);
+    NewFrame();
+    DrawReflections(scene, pass, half_size);
+    twattila::camera_cut::frame_cut.store(false);
+    Unbind();
+    return Read<std::array<uint16_t, 4>>(Ours().radiance[amd::internal::state.now].view.Get());
+  };
+  // The old place has another light: a history that stays shows it.
+  const auto old_place = [&] {
+    constexpr std::array<float, 4> OLD_LIGHT = {4.f, 6.f, 9.f, 1.f};
+    context->ClearUnorderedAccessViewFloat(scene.light.uav.Get(), OLD_LIGHT.data());
+    for (int frame = 0; frame < 3; ++frame) draw(false);
+    context->ClearUnorderedAccessViewFloat(scene.light.uav.Get(), ROOM.data());
+  };
+  // AMD's own first frame over the rays of the host's last one: by each host's order, and with the surfaces of the frame before.
+  const auto hers_now = [&](bool optimized, bool of_sdk, bool surfaces_kept) -> Picture {
+    const auto size = Ours().radiance[0].size;
+    const auto constants = Constants(ConstantsFor(Cameras(scene.camera.Get(), Ours().settings.Get(), scene.camera.Get()), size, 128));
+    Denoiser denoiser(size, optimized);
+    return Read<std::array<uint16_t, 4>>(denoiser.Run(0, scene, constants.Get(), Filtered(cube.Get()), of_sdk, surfaces_kept).view.Get());
+  };
+  struct Seen {
+    size_t shown = 0;
+    size_t apart = 0;  // from AMD's own by more than one step of 16 bits
+    double mean = 0.;  // of the room's light
+  };
+  std::vector<uint8_t> gloss;
+  const auto judge = [&gloss](const Picture& picture, const Picture& truth) {
+    Seen seen;
+    for (size_t index = 0; index < picture.size(); ++index) {
+      if (gloss[index] >= 51) continue;
+      int most = 0;
+      for (int k = 0; k < 3; ++k) {
+        most = std::max(most, Steps(picture[index][k], truth[index][k]));
+        seen.mean += Half(picture[index][k]) / ROOM[k] / 3.;
+      }
+      ++seen.shown;
+      seen.apart += (most > 1) ? 1 : 0;
+    }
+    seen.mean /= static_cast<double>(std::max<size_t>(seen.shown, 1));
+    return seen;
+  };
+  old_place();
+  Paint(Filtered(cube.Get()), [](UINT) { return Rgba{ROOM[0], ROOM[1], ROOM[2], 0.f}; });  // below the horizon too
+  const auto untold = draw(false);
+  gloss = Read<uint8_t>(Ours().roughness[amd::internal::state.now].view.Get());
+  const Picture hers_untold = hers_now(true, false, false);
+  const Seen not_told = judge(untold, hers_untold);
+  const size_t self_untold = judge(hers_now(false, false, false), hers_untold).apart;
+  old_place();
+  const auto cut = draw(true);
+  const Picture hers = hers_now(true, false, false);
+  const size_t self = judge(hers_now(false, false, false), hers).apart;
+  const Seen of_sdk = judge(hers_now(true, true, false), hers);
+  const Seen surfaces_kept = judge(hers_now(true, false, true), hers);
+  const double next = judge(draw(false), hers).mean;
+  const auto row = [&](const char* whose, const Seen& seen, size_t of_self, bool must_fail) {
+    Bar(seen.shown > 100000 && static_cast<double>(seen.apart) <= 1.1 * static_cast<double>(of_self) && seen.mean >= next - 1. / 64., must_fail,
+        std::format("P2c {} size, roughness {}, the frame of a camera cut{}: {} of {} pixels over one step from AMD's own first frame, {} of AMD's own without the optimizer; {:.3f} of the room's light, the next frame {:.3f}",
+                    half_size ? "half" : "full", roughness, whose, seen.apart, seen.shown, of_self, seen.mean, next));
+  };
+  row("", judge(cut, hers), self, false);
+  row(", AMD's own as the SDK's host binds it", of_sdk, self, true);
+  row(", the old place's surfaces kept", surfaces_kept, self, true);
+  row(", the cut not told to the pass", not_told, self_untold, true);
+  Off();
 }
 
 // The half-size picture over the game's, by the game's second blur as the add-on's hook draws it.
@@ -816,14 +1061,47 @@ void TestLife() {
   Bar(drawn_without && drawn_again && with == std::array<int, 2>{8, 4} && without == std::array<int, 2>{0, 0} && held() == with && lit > 1000000, false,
       std::format("P4 the denoiser off and on again: its textures {} -> {} -> {}, last frame's {} -> {} -> {}, {} pixels lit without it", with[0], without[0], held()[0], with[1], without[1], held()[1], lit));
 
-  // What a pass's histories are after it, by a value planted in the last picture that no scene has.
-  const auto plant = [] {
-    constexpr std::array<FLOAT, 4> PLANTED = {2.f, 2.f, 2.f, 2.f};
-    context->ClearUnorderedAccessViewFloat(Out(Ours().samples[amd::internal::state.now]), PLANTED.data());
+  // What a pass's seven histories are after it, by a mark planted in the last frame's that no scene has: a corner of the sky, where the
+  // prefilter, which writes into the last frame's light and variance, leaves its tiles alone.
+  using Mark = std::array<uint8_t, 16>;
+  const auto histories = [] {
+    const auto& objects = Ours();
+    return std::array{&objects.radiance, &objects.variance, &objects.samples, &objects.average, &objects.depth, &objects.normals, &objects.roughness};
   };
-  const auto kept = [] {
-    const auto samples = Read<uint16_t>(Ours().samples[amd::internal::state.now ^ 1u].view.Get());
-    return samples[0] == 0x4000;
+  const auto corner = [](const LevelledTexture& texture) {
+    ComPtr<ID3D11Resource> resource;
+    texture.view->GetResource(resource.GetAddressOf());
+    ComPtr<ID3D11Texture2D> source;
+    Must(resource.As(&source), "a texture");
+    D3D11_TEXTURE2D_DESC desc = {};
+    source->GetDesc(&desc);
+    desc = {.Width = 16, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = desc.Format, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+    ComPtr<ID3D11Texture2D> staging;
+    Must(device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf()), "a staging texture");
+    constexpr D3D11_BOX CORNER = {.left = 0, .top = 0, .front = 0, .right = 16, .bottom = 1, .back = 1};
+    context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, source.Get(), 0, &CORNER);
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    Must(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped), "a read");
+    Mark bytes = {};
+    std::memcpy(bytes.data(), mapped.pData, bytes.size());
+    context->Unmap(staging.Get(), 0);
+    return bytes;
+  };
+  std::array<Mark, 7> marks = {};
+  const auto plant = [&] {
+    constexpr std::array<FLOAT, 4> MARK = {2.f, 2.f, 2.f, 2.f};
+    const auto pairs = histories();
+    for (size_t index = 0; index < pairs.size(); ++index) {
+      const auto& texture = (*pairs[index])[amd::internal::state.now];
+      context->ClearUnorderedAccessViewFloat(Out(texture), MARK.data());
+      marks[index] = corner(texture);
+    }
+  };
+  const auto kept = [&] {
+    const auto pairs = histories();
+    int count = 0;
+    for (size_t index = 0; index < pairs.size(); ++index) count += (corner((*pairs[index])[amd::internal::state.now ^ 1u]) == marks[index]) ? 1 : 0;
+    return count;
   };
   method = nv::Method::AMD;
   NewFrame();
@@ -833,14 +1111,14 @@ void TestLife() {
   NewFrame();
   DrawReflections(scene, passes[0], false);
   Unbind();
-  const bool joined = kept();
+  const int joined = kept();
   plant();
   twattila::camera_cut::frame_cut.store(true);
   NewFrame();
   DrawReflections(scene, passes[0], false);
   twattila::camera_cut::frame_cut.store(false);
   Unbind();
-  const bool cut = !kept();
+  const int cut = kept();
   NewFrame();
   DrawReflections(scene, passes[0], false);
   Unbind();
@@ -849,22 +1127,28 @@ void TestLife() {
   NewFrame();
   DrawReflections(scene, passes[0], false);
   Unbind();
-  const bool gap = !kept();
+  const int gap = kept();
   plant();
   NewFrame();
   const bool small_one = DrawReflections(small_scene, small_pass, false) && Ours().radiance[0].size == std::array<UINT, 2>{2560, 1440}
                          && Ours().depth[1].size == std::array<UINT, 2>{2560, 1440} && Ours().tiles.size == std::array<UINT, 2>{320, 180};
-  const bool small_empty = !kept();
+  const int new_size = kept();
   plant();
-  const bool second = DrawReflections(scene, passes[0], false) && !kept();
+  const bool other_drawn = DrawReflections(scene, passes[0], false);
   Unbind();
+  const int other_view = kept();
+  plant();
+  const bool twin_drawn = DrawReflections(scene, MakePass(scene, false), false);
+  Unbind();
+  const int twin_view = kept();
   plant();
   NewFrame();
   DrawReflections(scene, passes[0], false);
   Unbind();
-  const bool after_two = !kept();
-  Bar(joined && cut && gap && small_one && small_empty && second && after_two, false,
-      std::format("P4 the history: kept from frame to frame {}; empty at a camera cut {}, after a gap {}, at a new size {}, for a second view of a frame {} and after it {}", joined, cut, gap, small_one && small_empty, second, after_two));
+  const int after_two = kept();
+  Bar(joined == 7 && cut == 0 && gap == 0 && small_one && new_size == 0 && other_drawn && other_view == 0 && twin_drawn && twin_view == 0 && after_two == 0, false,
+      std::format("P4 the history: of its 7 textures {} stay from frame to frame; {} at a camera cut, {} after a gap, {} at a new size (its textures' sizes {}), {} for another view of a frame, {} for one of the same size, {} behind them", joined, cut, gap,
+                  new_size, small_one, other_view, twin_view, after_two));
   for (uint32_t frame = 0; frame <= nv::internal::IDLE_FRAMES; ++frame) NewFrame();
   const bool gone = !Ours().device && !nv::internal::runtime.objects.mark_rtv;
   NewFrame();
@@ -993,6 +1277,11 @@ int main(int argc, char** argv) {
     Report();
     return 0;
   }
+  if (argc > 5 && std::string(argv[5]) == "life") {
+    TestLife();
+    std::printf("LIFE: %d failed\n", failures);
+    return failures;
+  }
   TestCamera();
   TestNoise();
   TestInputs(false);
@@ -1014,12 +1303,24 @@ int main(int argc, char** argv) {
   TestMarch(cells.back(), Planted::VALID_HIT);
   TestMarch(cells[cells.size() - 2], Planted::UNITS);
   TestMarch(cells.back(), Planted::THICKNESS);
+  for (const float quality : {0.25f, 1.f, 4.f}) TestSteps(quality, false);
+  TestSteps(0.25f, true);
   TestClassify({.shot = {.name = "city", .view = {3837, 2155}, .roughness = 0.35f}, .rays = 1});
   TestClassify({.shot = {.name = "city", .roughness = 0.35f}, .half_size = true, .rays = 2});
   TestClassify({.shot = {.name = "city", .roughness = 0.35f}, .rays = 4});
   TestClassify({.shot = {.name = "city", .roughness = 0.f}, .rays = 1});
+  for (const float yaw : {0.f, 60.f}) {
+    for (const bool half_size : {false, true}) {
+      for (const float units : {1.f, 0.04f}) TestHaze(yaw, half_size, units);
+    }
+  }
+  Start(1, true);
+  TestSkyBrightness();
   TestDenoiser(false);
   TestDenoiser(true);
+  for (const bool half_size : {false, true}) {
+    for (const float roughness : {0.35f, 0.1f, 0.f}) TestCut(half_size, roughness);
+  }
   TestOverlay();
   TestLife();
   TestDistance(1.f);

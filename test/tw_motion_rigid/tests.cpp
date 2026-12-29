@@ -535,8 +535,10 @@ static void Start(Host* host, const Row& row, bool follows = true) {
       return false;
     }, &unused);
     if (follows) {
+      const auto* row = twattila::surface_export::ExportRow(game_pixel_code);
       om::internal::pixel_shaders.shaders[reinterpret_cast<uint64_t>(game_pixel_shader.Get())] = {
-          .code = game_pixel_code, .surface_row = twattila::surface_export::ExportRow(game_pixel_code)};
+          .code = game_pixel_code,
+          .surface_code = (row != nullptr ? twattila::fog_layers::Patch(twattila::surface_export::AddTargets(game_pixel_code, *row)) : std::vector<uint8_t>{})};
     }
   }
   frame_number += 100;  // no frame follows the last test's
@@ -5227,13 +5229,19 @@ constexpr std::array<RopeShader, 4> ROPE_SHADERS = {{
      .surface = "  o1 = float4(asfloat(r2.yzw), asfloat(r2.x)); o2 = float4(asfloat(r0.xyw), asfloat(r0.z)); o3 = float4(asfloat(r1.xyz), 1.f);\n"},
 }};
 static void TestSurface(const RopeShader& rope) {
+  namespace fog = twattila::fog_layers;
   namespace se = twattila::surface_export;
   std::printf("T-SURFACE %s\n", rope.file);
   const std::string folder = rope_folder + "\\" + rope.file + ".";
-  auto rope_code = Load(folder + "cso");
+  const auto games_code = Load(folder + "cso");
+  // As the add-on's first create callback hands it on: with Fog Strength.
+  reshade::api::shader_desc created = {.code = games_code.data(), .code_size = games_code.size()};
+  const reshade::api::pipeline_subobject creation = {.type = reshade::api::pipeline_subobject_type::pixel_shader, .count = 1, .data = &created};
+  fog::internal::OnCreatePipeline(&mock_device, {}, 1, &creation);
+  std::vector<uint8_t> rope_code(static_cast<const uint8_t*>(created.code), static_cast<const uint8_t*>(created.code) + created.code_size);
   std::ifstream source(folder + "hlsl", std::ios::binary);
   std::string truth_text{std::istreambuf_iterator<char>(source), std::istreambuf_iterator<char>()};
-  Require(!rope_code.empty() && !truth_text.empty(), "the rope shader named above: its .cso and decompiled .hlsl (run.ps1 $Rope)");
+  Require(!games_code.empty() && !truth_text.empty(), "the rope shader named above: its .cso and decompiled .hlsl (run.ps1 $Rope)");
   // Its material alone: cut before its first line of lighting.
   const size_t lit = truth_text.find(rope.lit);
   const std::string one_target = "out float4 o0 : SV_Target0";
@@ -5248,7 +5256,17 @@ static void TestSurface(const RopeShader& rope) {
   ComPtr<ID3D11PixelShader> rope_shader;
   Require(SUCCEEDED(device->CreatePixelShader(truth_code.data(), truth_code.size(), nullptr, truth_shader.GetAddressOf()))
               && SUCCEEDED(device->CreatePixelShader(rope_code.data(), rope_code.size(), nullptr, rope_shader.GetAddressOf())), "its shaders");
-  Check(se::ExportRow(rope_code) != nullptr && se::ExportRow(game_pixel_code) == nullptr, "T-SURFACE one of its shaders, and no other");
+  // object_motion.hpp OnInitPipeline's own words: the record knows the ropes by the game's bytes, Fog Strength goes on its copy too.
+  const auto surface_of = [](std::span<const uint8_t> code) {
+    const auto games = fog::CodeBefore(code);
+    const auto* row = se::ExportRow(games);
+    return (row != nullptr ? fog::Patch(se::AddTargets(games, *row)) : std::vector<uint8_t>{});
+  };
+  const auto surface_code = surface_of({static_cast<const uint8_t*>(created.code), created.code_size});
+  Check(!rope_code.empty() && rope_code != games_code && !surface_code.empty()
+            && surface_code.size() > se::AddTargets(games_code, *se::ExportRow(games_code)).size(),
+        "T-SURFACE one of its shaders, behind Fog Strength's patch, and its surface has the strength too");
+  Check(surface_of(game_pixel_code).empty(), "T-SURFACE no other shader has a surface");
 
   Host host = MakeHost(RIGID_SM3, true, true);
   std::mt19937 random(5);
@@ -5356,7 +5374,14 @@ static void TestSurface(const RopeShader& rope) {
 
   // L1's second half: the shader's own material of the last frame's draw.
   const auto kept = om::Surface(frame_number);
-  Check(std::ranges::none_of(kept, [](const auto& view) { return view == nullptr; }), "T-SURFACE the frame's surface is there");
+  const bool there = std::ranges::none_of(kept, [](const auto& view) { return view == nullptr; });
+  Check(there, "T-SURFACE the frame's surface is there");
+  if (!there) {  // a control's: nothing to judge
+    om::SetSurfaceTargets(false);
+    std::swap(game_pixel_shader, rope_shader);
+    std::swap(game_pixel_code, rope_code);
+    return;
+  }
   std::array<ComPtr<ID3D11Texture2D>, 4> truths;
   std::array<ComPtr<ID3D11RenderTargetView>, 4> truth_views;
   bind();

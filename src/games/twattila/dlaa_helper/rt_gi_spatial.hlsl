@@ -12,9 +12,11 @@
 #include "./rt_gi_bridge.hlsli"
 #define RTXDI_LoadGIReservoir     GiLoadReservoir
 #define RTXDI_CombineGIReservoirs GiCombineReservoirs
+#define RAB_GetConservativeVisibility(surface, place) GiVisible(surface, place, curReservoir.normal)
 #include "Rtxdi/GI/SpatialResampling.hlsli"
 #undef RTXDI_LoadGIReservoir
 #undef RTXDI_CombineGIReservoirs
+#undef RAB_GetConservativeVisibility
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {

@@ -2763,7 +2763,8 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
     .light_glow_tooltip = "Torches and fires light the fog around them, with their shafts and shadows in it. Needs Fog Shadows. 0: off.",
     .gi_tooltip_end = "\nOn, it replaces the game's own bounce light; the sky's light stays the game's. Off: the game's.",
     .coloured_shadows_tooltip = "Some sunlight passes through capture flags, in their colour.\n"
-                                "The colour needs Ray Reconstruction or Path Tracing.",
+                                "The colour needs Ray Reconstruction.\n"
+                                "With path-traced light it comes through softly instead, always on.",
     .rays_a_pixel_shadows_tooltip = "The sun's shadows take the extra rays with Ray Reconstruction or at Softness 0.",
     .object_motion_tooltip = "Flags, glowing weapons and swaying props tell the upscaler how they move.\nOff: the game's own.",
     .effects_at_output_tooltip = "While the upscaler renders below 100%, Light Bounce, ray-traced AO's rate and Bend's shadow softness\n"
@@ -3895,6 +3896,7 @@ void ConfigureAddon() {
                                                      .tooltip = "Smoke and fire are only upscaled, not denoised.\n"
                                                                 "They lose depth of field's blur.",
                                                      .labels = {"Off", "On"},
+                                                     .is_visible = nullptr,  // the page's condition; a setting's own default is shown always
                                                  },
                                                  new renodx::utils::settings::Setting{
                                                      .key = "RayReconstructionColorBefore",
@@ -3906,6 +3908,7 @@ void ConfigureAddon() {
                                                                 "Not needed with Particles Skip the Denoiser.",
                                                      .labels = {"Off", "On"},
                                                      .is_enabled = [] { return twwarhammer3::taa_dlss::rr_particle_layer_row == 0.f; },
+                                                     .is_visible = nullptr,
                                                  },
                                                  new renodx::utils::settings::Setting{
                                                      .key = "RayReconstructionDofGuide",
@@ -3916,6 +3919,7 @@ void ConfigureAddon() {
                                                      .tooltip = "Tells Ray Reconstruction where depth of field blurred the picture: less smearing there.\n"
                                                                 "Below 100% render scale only with DLSS Input on Before Tone Mapping.",
                                                      .labels = {"Off", "On"},
+                                                     .is_visible = nullptr,
                                                  },
                                                  // FSR's (taa_dlss.hpp FsrReactive). Hidden: it does nothing until the helper's 2f-1 rows land
                                                  // (upscale_d3d12.hpp's 5th texture + GenerateReactiveMask, main.cpp's colour-before pass). Then

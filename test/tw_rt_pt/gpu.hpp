@@ -31,9 +31,11 @@
 #include <string_view>
 #include <vector>
 
+#include "../../src/games/twattila/dlaa_helper/root_signature.hpp"
 #include "../../src/games/twattila/dlaa_helper/rt_ray_generation.hpp"
 #include "../tw_changed_includes.hpp"
 #include "../tw_device.hpp"
+#include "../tw_end_if_asked.hpp"
 #include "../tw_resource_pool.hpp"
 #include "../tw_shader_cache.hpp"
 #include "../tw_translate_ahead.hpp"
@@ -54,6 +56,7 @@ inline void Judged(std::string_view source, bool passed, const std::string& what
 #define Check(...) tw_rt_pt::Judged(#__VA_ARGS__, __VA_ARGS__)
 using tw_test::ChangedIncludes;
 using tw_test::TextChange;
+using Fault = TextChange;
 
 // A view of a resource: its format, a buffer's elements and stride, a texture's slices (0: a plain 2D texture).
 struct Bound {
@@ -213,6 +216,7 @@ class Gpu {
     if (FAILED(list_->Close())) return false;
     const uint64_t sent = GetTickCount64();
     ID3D12CommandList* lists[] = {list_.Get()};
+    tw_test::EndIfAsked();
     queue_->ExecuteCommandLists(1, lists);
     queue_->Signal(fence_.Get(), ++fence_value_);
     fence_->SetEventOnCompletion(fence_value_, nullptr);
@@ -414,18 +418,13 @@ class Gpu {
     const D3D12_ROOT_PARAMETER table = {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
                                         .DescriptorTable = {.NumDescriptorRanges = static_cast<UINT>(ranges.size()), .pDescriptorRanges = ranges.data()}};
     const D3D12_ROOT_SIGNATURE_DESC desc = {.NumParameters = 1, .pParameters = &table, .NumStaticSamplers = static_cast<UINT>(samplers.size()), .pStaticSamplers = samplers.data(), .Flags = D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED};
-    ComPtr<ID3DBlob> serialized;
-    ComPtr<ID3DBlob> errors;
-    if (FAILED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &serialized, &errors))
-        || FAILED(device_->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(&kernel->root)))) {
-      return false;
-    }
+    if (FAILED(twattila::dlaa_helper::MakeRootSignature(device_.Get(), desc, &kernel->root))) return false;
     if (ray_generation) {
       kernel->record = Buffer(twattila::dlaa_helper::RAY_RECORD, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
       uint8_t* record = nullptr;
       if (FAILED(kernel->record->Map(0, nullptr, reinterpret_cast<void**>(&record)))) return false;
       HRESULT made = E_FAIL;
-      kernel->rays = twattila::dlaa_helper::MakeRayGeneration(device_.Get(), kernel->root.Get(), has_micromaps_,
+      kernel->rays = twattila::dlaa_helper::MakeRayGeneration(device_.Get(), kernel->root.Get(),
                                                               {static_cast<const unsigned char*>(object->GetBufferPointer()), object->GetBufferSize()}, L"RayGen", record, &made);
       kernel->record->Unmap(0, nullptr);
       if (kernel->rays == nullptr) {

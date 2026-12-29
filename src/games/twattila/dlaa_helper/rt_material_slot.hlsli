@@ -15,9 +15,11 @@
 
 #include "../material_shine.hlsli"
 
-// Whether a hit answers as the unified path tracer's: the matte colour by Frostbite's lobe and the shine beside it. Else plain, as NVIDIA's
-// sample for a game's own picture beside rays: the base colour whole and no shine [NV: RTXPT IntroSample\IntroHitLighting.hlsli:37, :114,
-// :117]: the paths, the light cache and ReSTIR PT's builds without the shine's code. The reference stands for either (SLOT_FORM_ASKED).
+// Whether a hit answers as the unified path tracer's: the matte colour and the shine beside it, which share the light. Else plain, as NVIDIA's
+// TEACHING sample for a game's own picture beside rays: the base colour whole and no shine [NV: RTXPT IntroSample\IntroHitLighting.hlsli:37,
+// :114, :117]. For the light cache that is NVIDIA's production text too (path tracing performance paper, Table 3). For the paths, the
+// reflections and ReSTIR PT without the shine's code it is a step: RTXDI FullSample, RTXPT, RTX Remix and NRD-Sample light such a hit with
+// its shine (R-2386). The reference stands for either (SLOT_FORM_ASKED).
 #if defined(SLOT_FORM_ASKED)
 static bool slot_unified = false;
 #elif defined(UNIFIED_PT) && !defined(PT_MATTE)
@@ -45,6 +47,9 @@ struct MaterialSlot {
   float3 f0;
   float roughness;
   bool mirror;  // the shine is one direction
+#if defined(LOBE_SHARES)
+  MaterialSplit split;  // how the two share the light; 0 in the plain form
+#endif
 };
 
 // A leaf's lobe on its far side, the light head on 1, a quarter at the rim; x its cosine / pi it holds all the light (1.1: twice the integral
@@ -54,7 +59,7 @@ float SlotBackShape(uint kind, float cosine) {
   return (kind == SLOT_LEAF) ? (lerp(0.25f, 1.f, pow(cosine, 1.5f)) * (1.f / SLOT_LEAF_WHOLE)) : cosine;
 }
 
-// `opacity`: the colour texture's own alpha at the hit; `leaf_light`: how strong a leaf's far side is (Light Through Leaves; her 0.38
+// `opacity`: how thick the leaf is (rt_material.hlsli MaterialLeafAlpha); `leaf_light`: how strong a leaf's far side is (Light Through Leaves; her 0.38
 // [NV: renderer_scene.cpp:721] is the row's default); `view`: toward where the ray came from. The normals are turned to it.
 MaterialSlot MakeSlot(uint kind, bool plain, float3 base, float3 f0, float roughness, float opacity, float through, float leaf_light,
                       MaterialNormals normals, float3 view) {
@@ -99,10 +104,16 @@ MaterialSlot MakeSlot(uint kind, bool plain, float3 base, float3 f0, float rough
     const float all = both + Luminance(MaterialShineFresnel(f0, saturate(dot(slot.normal, view))));
     if (all >= 1e-7f) slot.matte = both / all;
   }
+#if defined(LOBE_SHARES)
+  slot.split = (MaterialSplit)0;
+  if (slot_unified && !plain) {
+    slot.split = MaterialSplitOf(MaterialBrightness(base) * (1.f - MATERIAL_DIELECTRIC), f0, roughness, LobeShares(saturate(dot(slot.normal, view)), roughness * roughness));
+  }
+#endif
   return slot;
 }
 
-// Frostbite's matte lobe over Lambert's [NV: RTXPT BSDFs\BxDF.hlsli:159-210; Lagarde and de Rousiers 2014, 3.1.3].
+// Frostbite's matte lobe over Lambert's [NV: RTXPT BSDFs\BxDF.hlsli:159-210; Lagarde and de Rousiers 2014, 3.1.3]. Only test builds take it (MATTE_FORM 2).
 float SlotFrostbite(float roughness, float n_dot_v, float n_dot_l, float l_dot_h) {
   if (min(n_dot_v, n_dot_l) < 1e-6f) return 0.f;
   const float bias = 0.5f * roughness;
@@ -120,6 +131,11 @@ void SlotParts(MaterialSlot slot, float3 view, float3 light, out float3 matte, o
   const float n_dot_l = dot(slot.normal, light);
   if (n_dot_l <= 0.f) {
     matte = slot.back * SlotBackShape(slot.kind, saturate(-n_dot_l));
+#if defined(LOBE_SHARES)
+    // A leaf's too: every lobe on the far side keeps what the Fresnel at the view lets through [NV: vk_gltf_renderer 2026.12
+    // bsdf.h.slang:453-454, :648-655].
+    if (slot_unified && !slot.plain) matte *= MaterialMatteBehind(slot.split, saturate(dot(slot.normal, view)));
+#endif
     return;
   }
   // Between the two planes no light comes or goes: the ray would meet its own triangle [NV: FullSample RAB_Surface.hlsli:310-317]. Through a
@@ -132,10 +148,23 @@ void SlotParts(MaterialSlot slot, float3 view, float3 light, out float3 matte, o
 #endif
     return;
   }
+#if defined(LOBE_SHARES)
+  // [NV: vk_gltf_renderer 2026.12 bsdf.h.slang:533-547], as a first surface (rt_rtxdi_pt_bridge.hlsli PtMatteValue).
+#if MATTE_FORM == 2
+  matte *= SlotFrostbite(slot.roughness, dot(slot.normal, view), saturate(n_dot_l), saturate(dot(light, normalize(view + light))));
+#else
+  const float alpha = slot.roughness * slot.roughness;
+  matte *= MaterialMatteFront(slot.split, LobeShares(saturate(n_dot_l), alpha), slot.base, alpha, slot.normal, view, light);
+#endif
+  if (slot.mirror) return;
+  const float3x3 basis = Basis(slot.normal);
+  shine = MaterialShineSplit(mul(basis, view), mul(basis, light), slot.roughness * slot.roughness, slot.f0, slot.split);
+#else
   matte *= SlotFrostbite(slot.roughness, dot(slot.normal, view), saturate(n_dot_l), saturate(dot(light, normalize(view + light))));
   if (slot.mirror) return;
   const float3x3 basis = Basis(slot.normal);
   shine = MaterialShine(mul(basis, view), mul(basis, light), slot.roughness * slot.roughness, slot.f0);
+#endif
 #if !defined(MUTANT_SLOT_SHINE_PI)
   shine *= 3.14159265f;  // MaterialShine is f x cosine
 #endif

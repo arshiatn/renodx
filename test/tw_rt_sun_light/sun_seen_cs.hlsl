@@ -84,9 +84,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     const uint kind = (dot(depth_normal, direction) < 0.f) ? FROM_BEHIND : KindMet(start, direction);
     if (kind == 4u) continue;
     found[kind] |= 1u;
-    if (SunSeen(pixel, start, direction, colour, smoke) > 0.f && !SunSeenConservative(start, direction)) found[kind] |= 1u << BLOCKED;
+    if (SunSeen(pixel, start, direction, colour, smoke) > 0.f && !SunSeenConservative(start, direction, NO_DRAWN_FACE)) found[kind] |= 1u << BLOCKED;
     // The memory's final ray starts at the kept start too (rt_di_shade).
-    if (SunSeen(pixel, kept_start, direction, colour, smoke) > 0.f && !SunSeenConservative(kept_start, direction)) found[kind] |= 1u << KEPT_BLOCKED;
+    if (SunSeen(pixel, kept_start, direction, colour, smoke) > 0.f && !SunSeenConservative(kept_start, direction, NO_DRAWN_FACE)) found[kind] |= 1u << KEPT_BLOCKED;
   }
   [unroll]
   for (uint kind = 0u; kind < 4u; ++kind) {

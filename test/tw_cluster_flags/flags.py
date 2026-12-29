@@ -5,6 +5,8 @@
 # PLANTED, must fail: the room asked with the flag; the build with it while its room was asked without (it would write past its room: never on
 # a card); the structure without it; the inputs lose it for good (the repaired clusters copy them); the flag for
 # fast traces lost with it; the repaired clusters without it.
+# Then the geometry flags of each kind (GeometryFlags, ClusterFlags; R-1613): a triangle handed to a ray once for smoke and cloth alone; and the word that says
+# whether a structure may be updated in place (layout_word). PLANTED, must fail: cloth without the flag; a leaf with it; the word without the flags.
 # Usage: python -I flags.py <build folder> [--clang <clang-cl.exe>] [--root <repo root whose src is read, default this one>] [--nvapi <folder>]
 # Compiles: run it inside tools/tw's build lock. Exit 0 PASS.
 import argparse
@@ -22,21 +24,32 @@ PARTS = {
     "question": r"\n(  \[\[nodiscard\]\] NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INPUTS SizeQuestionInputs[(].+?\n  [}]\n)",
     "without": r"\n(  bool ClusterRequirements[(].+?\n)  // Room for `room` clusters a frame",
     "size": r"\n(  bool SizeClusterRoom[(].+?\n  [}]\n)",
-    "use": r"\n(    clas_inputs_ = made->clas_inputs;\n.+?\n    cluster_blas_inputs_ = [^\n]+\n    repair_inputs_ = [^\n]+\n)",
-    "built": r"\n(    auto built_inputs = .+?\n    [}]\n)    if [(]clusters_[)]",
-    "run": r"\n(      const auto run_of = .+?\n      [}];\n)",
-    "batch": r"\n(      const auto built_batch = .+?\n      [}];\n)",
+    "use": r"\n(    clas_inputs_ = made->clas_inputs;\n.+?\n    repair_inputs_ = [^\n]+\n)",
+    "built": r"\n(    auto built_inputs = .+?\n    [}]\n)    const auto run_of = ",
+    "run": r"\n(    const auto run_of = .+?\n    [}];\n)",
+    "batch": r"\n(    const auto built_batch = .+?\n    [}];\n)",
+    "words": r"\n(  static constexpr uint32_t RECORD_MASKED = 1;.+?\n  static constexpr D3D12_RAYTRACING_GEOMETRY_FLAGS GeometryFlags[(].+?\n  [}]\n)",
+    "record_flags": r"\n(  static uint32_t RecordFlags[(].+?\n  [}]\n)",
+    "cluster_flags": r"\n(  static constexpr NvU32 ClusterFlags[(].+?\n  [}]\n)",
+    "severed": r"\n(      const auto severed_solid = .+?\n      [}];\n)",
+    "captured": r"\n(        const D3D12_RAYTRACING_GEOMETRY_FLAGS geometry_flags =\n[^\n]+\n)",
+    "layout": r"\n(          const uint64_t layout_word = [^\n]+\n)",
+    "draws": r"\n(    const auto draw_flags = [^\n]+\n)",
 }
 TAKEN = {  # what the lists run with them, no part of the lines above, and how often it stands there
     r"_DESC clas_desc = [{]\n +[.]inputs = built_inputs,\n": 1,
     r"_DESC repair_desc = [{]\n +[.]inputs = repair_inputs_,\n": 1,
-    r"_DESC blas_desc = [{]\n +[.]inputs = cluster_blas_inputs_,\n": 1,
+    r"_DESC blas_desc = [{]\n +[.]inputs = write_set->cluster_blas_inputs,\n": 1,
+    r"_INPUTS slice = write_set->cluster_blas_inputs;\n": 1,  # one call each, where the driver refuses the three at once
+    r"[.]cluster_blas_inputs = (?:first|set)[.]cluster_blas_inputs;\n": 2,  # both sets run with the same
     r"\n        auto instantiate_inputs = instantiate_inputs_;\n": 1,
     r"_DESC templates_desc = [{]\n +[.]inputs = template_inputs_,\n": 2,  # a recording's load, a request
     r"[.]inputs = SizeQuestionInputs[(][)],\n": 1,
     r"\bbuilt_inputs = ": 2,  # nothing puts the flag back behind the room's question: the second is the run that fits, a copy of them (run_of)
     r"\bbuilt_inputs = run_of[(]built_fit[)];": 1,
     r"\bbuilt_inputs[.]flags\b": 0,
+    r"[.]baseGeometryIndexAndFlags = (?:cluster_count [|] cluster_flags|ClusterFlags[(]flags[)]),\n": 2,  # the captures' clusters, the templates
+    r"[.]baseGeometryIndexAndFlags\b": 2,
     r"[.]opacityMicromapArray = ": 1,  # TemplateArguments: the captures' clusters name no micromap
     # Every cluster operation is one of those above. A new one: its flag, and its room asked with the same inputs, belong into this test.
     r"NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperation[(]": 7,
@@ -47,10 +60,13 @@ REPAIRED = "cluster_args.Store4(repair + 48u, with_micromaps ? uint4(micromaps.x
 PLANTS = {  # form: part, text, planted
     "room_with": ("size", "ClusterRequirements(WithoutMicromaps(made->clas_inputs), ", "ClusterRequirements(made->clas_inputs, "),
     "build_with": ("built", "auto built_inputs = WithoutMicromaps(clas_inputs_);", "auto built_inputs = clas_inputs_;"),
-    "structure_without": ("size", "made->blas_inputs = cluster_blas_inputs_;", "made->blas_inputs = WithoutMicromaps(cluster_blas_inputs_);"),
+    "structure_without": ("size", "made->blas_inputs = scene_sets_[0].cluster_blas_inputs;", "made->blas_inputs = WithoutMicromaps(scene_sets_[0].cluster_blas_inputs);"),
     "lost_for_good": ("size", "made->clas_inputs = clas_inputs_;", "made->clas_inputs = WithoutMicromaps(clas_inputs_);"),
     "speed_lost": ("without", "inputs.flags & ~NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAG_ALLOW_OMM",
                    "NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAG_NONE"),
+    "cloth_not_once": ("words", "(RECORD_SMOKE | RECORD_THIN)", "RECORD_SMOKE"),
+    "leaf_once": ("words", "? D3D12_RAYTRACING_GEOMETRY_FLAG_NONE : ", "? D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION : "),
+    "layout_corners": ("layout", " | (uint64_t{static_cast<uint32_t>(geometry_flags)} << 32)", ""),
     "repair_without": ("size", "made->repair_inputs = repair_inputs(made->repairs);", "made->repair_inputs = WithoutMicromaps(repair_inputs(made->repairs));"),
 }
 

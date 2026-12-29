@@ -38,7 +38,7 @@ void main(uint3 t : SV_DispatchThreadID) {
       hit.face_normal = face;
       light = RefEmitted(hit, normal, 0u, 1.f, false, u, overflow);
     } else {
-      light = RefSurfaceLight(front, behind, (ref_a == CELL_EDGE) ? 0.f : face, normal, ref_a != CELL_TORCH, ref_a == CELL_TORCH, u, share, overflow);
+      light = RefSurfaceLight(front, behind, (ref_a == CELL_EDGE) ? 0.f : face, normal, normal, REF_NO_PRIMARY, ref_a != CELL_TORCH, ref_a == CELL_TORCH, u, share, overflow);
     }
     if (all(isfinite(light)) && isfinite(share)) {
       sums.xy += float2(light.r, share);

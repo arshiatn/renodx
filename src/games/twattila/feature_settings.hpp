@@ -44,8 +44,14 @@ struct SssSliders {
   // Softer Away from the Caster (degrees of the sun's disk), Light Through Banners (the sun's share), Coloured Shadows,
   // Torch and Fire Shadows (Off, 4, 8, 16, 32 lights, All) and their range (metres from the camera, 0 any).
   float distance_softness = 0.f;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // Without their rows, off: the pass that lets the sun through never meets a banner in this game.
+  float banner_light = 0.f;
+  float coloured = 0.f;
+#else
   float banner_light = 0.35f;
   float coloured = 1.f;
+#endif
   float torches = 0.f;
   float torch_range = 0.f;
   float resolution = 0.f;  // Full, 3/4, 1/2, 1/4
@@ -206,7 +212,8 @@ inline anti_aliasing::Settings AaSettings(const AaSliders& sliders) {
       .frame_limit = reflex::FrameLimit(sliders.frame_limit),
       .frame_preset = static_cast<uint32_t>(std::clamp(sliders.frame_preset, 0.f, 3.f)),
       .hud_recomposition = ((dlaa_bridge::FrameGenerationBackend() == dlaa_bridge::FG_BACKEND_XESS ? sliders.hud_recomposition_xess : sliders.hud_recomposition) != 0.f),
-      .hud_layer = sliders.hud_layer != 0.f && sliders.hud_recomposition != 0.f,
+      // DLSS lays a HUD over with HUD Recomposition on alone; FSR's way has no such row.
+      .hud_layer = sliders.hud_layer != 0.f && (sliders.hud_recomposition != 0.f || dlaa_bridge::FrameGenerationBackend() == dlaa_bridge::FG_BACKEND_FSR),
       .hud_layer_shown = sliders.hud_layer_opacity != 0.f,
       .frame_debug_view = static_cast<uint32_t>(std::clamp(sliders.frame_debug_view, 0.f, 2.f)),
       .texture_lod_bias = std::clamp(static_cast<int>(sliders.texture_lod_bias), 0, 3),
@@ -227,7 +234,7 @@ inline bool OffersMode(const AaSliders& sliders, size_t mode) {
 
 // Screen-Space Shadows' settings, an empty line before them (after the GI, ATN); Bend's options after its own defaults.
 // `unit_banners_only`: of the cloth InstallThin knows, the game draws the unit banners alone, which count with Light Through All Banners.
-inline void AppendSss(std::vector<renodx::utils::settings::Setting*>* settings, SssSliders* sliders, bool unit_banners_only = false) {
+inline void AppendSss(std::vector<renodx::utils::settings::Setting*>* settings, SssSliders* sliders, [[maybe_unused]] bool unit_banners_only = false) {
   const auto sss_enabled = [sliders] { return sliders->enabled != 0.f; };
   const auto sss_toggle = [&](const std::string& key, float* binding, const std::string& label,
                               const std::string& tooltip) {
@@ -306,12 +313,13 @@ inline void AppendSss(std::vector<renodx::utils::settings::Setting*>* settings, 
                                             .label = "Softer Away from the Caster (Experimental)",
                                             .section = SSS_SECTION,
                                             .tooltip = "Shadows sharp where things touch the ground, softer farther from them, as under the sun.\n"
-                                                       "The sun's size in degrees. 0: off.",
+                                                       "The sun's size in degrees. 0: off. You only see it with a long Length (960 or more).",
                                             .min = 0.f,
                                             .max = 2.f,
                                             .format = "%.2f",
                                             .is_enabled = sss_enabled,
                                         },
+#if !defined(RENODX_TW_TRACED_GI_FORM)
                                         new renodx::utils::settings::Setting{
                                             .key = "ScreenSpaceShadowsBannerLight",
                                             .binding = &sliders->banner_light,
@@ -342,6 +350,7 @@ inline void AppendSss(std::vector<renodx::utils::settings::Setting*>* settings, 
                                             .is_enabled = [sliders] { return sliders->enabled != 0.f && sliders->banner_light > 0.f; },
                                             .is_visible = [] { return screen_space_shadows::thin_installed; },
                                         },
+#endif
                                         new renodx::utils::settings::Setting{
                                             .key = "ScreenSpaceShadowsTorches",
                                             .binding = &sliders->torches,
@@ -445,9 +454,11 @@ inline void AppendSss(std::vector<renodx::utils::settings::Setting*>* settings, 
                                         sss_toggle("ScreenSpaceShadowsAlongRay", &sliders->sample_along_ray, "Sample Along the Ray",
                                                    "Reads the depth along the shadow's ray instead of at pixel centres: better on grazing\n"
                                                    "surfaces, can be more jagged elsewhere."),
+#if !defined(RENODX_TW_TRACED_GI_FORM)
                                         sss_toggle("ScreenSpaceShadowsMirrorEdges", &sliders->mirror_edges, "Mirror Screen Edges",
                                                    "Near the screen's edges, shadows from what lies past them are guessed from what is just\n"
                                                    "inside (the grass goes on). Off: no shadows there when they would come from off screen."),
+#endif
                                         new renodx::utils::settings::Setting{
                                             .key = "ScreenSpaceShadowsPrecise",
                                             .binding = &sliders->precise,
@@ -749,7 +760,7 @@ inline void AppendAa(std::vector<renodx::utils::settings::Setting*>* settings, A
                                             .min = 0.f,
                                             .max = 240.f,
                                             .format = "%d fps",
-                                            .is_enabled = [sliders] { return dlaa_bridge::OnNvidia() || (Upscaling(*sliders) && sliders->frame_generation != 0.f); },
+                                            .is_enabled = [sliders] { return dlaa_bridge::OnNvidia() || anti_lag::Paces() || (Upscaling(*sliders) && sliders->frame_generation != 0.f); },
                                         },
                                         new renodx::utils::settings::Setting{
                                             .key = "FrameGenerationHudRecomposition",

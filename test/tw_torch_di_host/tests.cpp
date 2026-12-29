@@ -76,7 +76,8 @@ constexpr uint32_t SUN = 0xC64DB947;
 constexpr uint32_t LOWDEF_SUN = 0x9A79AB20;
 constexpr uint32_t UNLIT_SUN = 0xD54F2D3F;
 constexpr uint32_t MIRROR_SUN = 0x9ECED7F8;
-static constexpr std::array<twattila::light_bounce::SunDraw, 3> SUN_DRAWS = {{{.shader_hash = SUN, .standard = true},
+constexpr UINT SKY_SLOT = 5;
+static constexpr std::array<twattila::light_bounce::SunDraw, 3> SUN_DRAWS = {{{.shader_hash = SUN, .standard = true, .sky_slot = SKY_SLOT},
                                                                               {.shader_hash = LOWDEF_SUN, .standard = true, .low_definition = true},
                                                                               {.shader_hash = MIRROR_SUN, .standard = true, .mirror_view = true}}};
 
@@ -91,6 +92,8 @@ struct Request {
   uint32_t height = 0;
   uint32_t volume_quality = 0;
   uint32_t air_lights = 0;
+  uint32_t cube = 0;        // the sky cube's side and the count of its copies
+  uint32_t cube_count = 0;
 };
 static std::mutex requests_mutex;
 static std::vector<Request> requests;
@@ -110,6 +113,7 @@ struct Scene {
   ComPtr<ID3D11ShaderResourceView> depth_copy_srv;
   ComPtr<ID3D11RenderTargetView> target;
   std::array<ComPtr<ID3D11ShaderResourceView>, 3> channels;
+  ComPtr<ID3D11ShaderResourceView> sky;  // the cube the sun draws read; null: none
   ComPtr<ID3D11Buffer> camera;
   ComPtr<ID3D11Buffer> constants_read;
   ComPtr<ID3D11SamplerState> game_sampler;  // what the smoke's own draw finds at s11, none of ours
@@ -152,6 +156,7 @@ static Seen RunLightDraw(Scene* scene, const LightDraw& light) {
   const std::array<ID3D11ShaderResourceView*, 3> channels = {light.channels ? scene->channels[0].Get() : nullptr, scene->channels[1].Get(),
                                                              scene->channels[2].Get()};
   context->PSSetShaderResources(0, 3, channels.data());
+  context->PSSetShaderResources(SKY_SLOT, 1, scene->sky.GetAddressOf());
   Draw draw = {.cmd_list = (light.deferred ? &scene->deferred : &scene->cmd_list), .arguments = {.vertex_count = 3, .instance_count = 1}};
   std::vector<std::pair<action::CallbackResult<Draw>, const void*>> posts;
   action::internal::shared.data->callback_registrations_by_shader_hash.if_contains(light.hash, [&](const auto& entry) {
@@ -211,6 +216,7 @@ struct FrameIn {
   float brightness = 1.f;
   float radius = 0.f;             // Torch and Fire Shadow Softness
   bool reconstructing = true;     // Ray Reconstruction this frame
+  bool pair = false;              // without it: NVIDIA's NRD cleans the torches
   bool none_drawn = false;        // `lights` all stand outside the view: the whole list's alone
   bool traced = true;             // a frame without a trace: false
   bool store = false;             // Smoke Light: its list is taken in where the rows want it, as the game's light draws do
@@ -304,6 +310,8 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
   if (!in.none_drawn) {
     for (const core::LocalLight& light : in.lights) core::AddLocalLight(light);
   }
+  // Without Ray Reconstruction NVIDIA's NRD was refused too, unless `pair` says else (tw_unified_paths has more of its frames).
+  bridge.shared->rt_nrd_off = ((bridge.reconstructing || in.pair) ? 0u : bridge_api::RT_NRD_OFF_PAIR);
   core::Update(scene->settings);
   aa::internal::depth_copy.store(0);
   aa::internal::kept_depth.store(reinterpret_cast<uintptr_t>(scene->depth.Get()));
@@ -541,6 +549,7 @@ static void Restart(Scene* scene) {
   bridge.failed = false;
   bridge.pending = false;
   bridge.reconstructing = true;
+  bridge.reconstruction_answered = true;
   bridge.options.torch_di = true;
   scene->settings = {};
   scene->settings.sun_shadows = true;
@@ -567,13 +576,13 @@ static bool NoneBound(const FrameOut& frame) {
 }
 // What the light request carries beside RT_DI_LIGHTS: RT_DI_PARTS when half see-through things borrow light.
 static uint32_t torch_parts = 0;
-// A frame that asked and got its DI light.
-static bool Lit(const FrameOut& frame) {
+// A frame that asked and got its DI light. `di_flags`: what both its requests carry, that (the light request with `torch_parts`) and nothing else.
+static bool Lit(const FrameOut& frame, uint32_t di_flags = bridge_api::RT_DI_LIGHTS) {
   const Request* scene_request = Asked(frame, 1);
   const Request* di_request = Asked(frame, 4);
   const auto now = static_cast<uint32_t>(core::internal::runtime.frame);
-  return frame.words == 2u && frame.lights == LIGHTS && Kinds(frame, 1) == 1 && Kinds(frame, 4) == 1 && scene_request->di_flags == bridge_api::RT_DI_LIGHTS
-         && di_request->di_flags == (bridge_api::RT_DI_LIGHTS | torch_parts) && di_request->frame == now && di_request->width == WIDTH && di_request->height == HEIGHT
+  return frame.words == 2u && frame.lights == LIGHTS && Kinds(frame, 1) == 1 && Kinds(frame, 4) == 1 && scene_request->di_flags == di_flags
+         && di_request->di_flags == (di_flags | torch_parts) && di_request->frame == now && di_request->width == WIDTH && di_request->height == HEIGHT
          && frame.composited && AllBound(frame);
 }
 // A frame that did not ask: the lights traced as without the row.
@@ -974,18 +983,20 @@ static bool StacksWhole(Scene* scene) {
   return ok && off.words == 0u && off.lights == 32u && house(off) == 1;
 }
 
-// Torch and Fire Light from Path Tracing gives way to the row, but only with Ray Reconstruction (designs d_s8_1205.md [K M7]).
+// Torch and Fire Light and Shadows from Path Tracing give way to the row, whoever cleans its light.
 static bool Mapping(Scene* /*scene*/) {
   const auto in_bounce = [](float torch_di, float ray_reconstruction) {
     core::Sliders sliders;
     sliders.lights_in_bounce = 1.f;
+    sliders.light_ratio = 1.f;
     sliders.torch_di = torch_di;
     twattila::feature_settings::AaSliders aa_sliders;
     aa_sliders.method = 5.f;
     aa_sliders.ray_reconstruction = ray_reconstruction;
-    return core::SettingsOf(sliders, aa_sliders, 1.f).lights_in_bounce;
+    const core::Settings settings = core::SettingsOf(sliders, aa_sliders, 1.f);
+    return (settings.lights_in_bounce ? 1u : 0u) | (settings.light_ratio ? 2u : 0u);
   };
-  return !in_bounce(1.f, 1.f) && in_bounce(1.f, 0.f) && in_bounce(0.f, 1.f);
+  return in_bounce(1.f, 1.f) == 0u && in_bounce(1.f, 0.f) == 0u && in_bounce(0.f, 1.f) == 3u && in_bounce(0.f, 0.f) == 3u;
 }
 
 // A predicate that skips every draw, copy, update and dispatch under SetPredication(it, FALSE); null: none.
@@ -1060,11 +1071,18 @@ static bool WholeList(Scene* scene) {
   const Request* const tableless_request = Asked(tableless, 1);
   const bool nearest = Lit(tableless) && tableless_request->list_flags == bridge_api::RT_LIST_SMOKE && tableless.table.empty()
                        && std::ranges::none_of(tableless.seen, &Seen::table);
+  // The same where NVIDIA's NRD cleans them.
+  RunFrame(scene, {.all = true, .reconstructing = false, .pair = true});
+  const FrameOut by_nrd = RunFrame(scene, {.all = true, .reconstructing = false, .pair = true});
+  bridge_api::bridge.reconstructing = true;
+  const Request* const nrd_request = Asked(by_nrd, 1);
+  const bool nearest_by_nrd = Lit(by_nrd, bridge_api::RT_DI_LIGHTS | bridge_api::RT_DI_NRD) && nrd_request->list_flags == bridge_api::RT_LIST_SMOKE && by_nrd.table.empty()
+                              && std::ranges::none_of(by_nrd.seen, &Seen::table);
   core::internal::host.light_table_code = table_code;
   no_table();
   const FrameOut again = RunFrame(scene, {.all = true});
   const Request* const again_request = Asked(again, 1);
-  ok = ok && nearest && again.words == 6u && TableIsTheList(again) && again_request != nullptr && again_request->list_flags == bridge_api::RT_LIST_WHOLE;
+  ok = ok && nearest && nearest_by_nrd && again.words == 6u && TableIsTheList(again) && again_request != nullptr && again_request->list_flags == bridge_api::RT_LIST_WHOLE;
   // The list there for Smoke Light alone: no draw asks a table, and none is made.
   no_table();
   scene->settings.smoke_light = bridge_api::RT_VOLUME_LOW;
@@ -1213,7 +1231,8 @@ static bool RealTorches(Scene* scene) {
   RunFrame(scene, empty);
   const std::array<bool, 6> starts = {starts_over(true, 2.f), starts_over(true, 0.5f), starts_over(false, 0.5f), starts_over(false, 0.5f), starts_over(true, 0.5f), starts_over(true, 4.f)};
   wrong[4] += (starts == std::array<bool, 6>{false, false, true, false, true, false}) ? 0 : 1;
-  // Rule 0: Real brings the whole list, only where the helper lights the torches; its rows' counts stay.
+  // Rule 0: the whole list whatever the look, without a range; Real only where the helper lights the torches; their shadows from the bounce
+  // give way to Path-Traced Torch Light, and take the nearest alone without it.
   const auto settings_of = [](float torch_light, float torch_di, float ray_reconstruction, float ratio) {
     core::Sliders sliders;
     sliders.torch_light = torch_light;
@@ -1227,10 +1246,12 @@ static bool RealTorches(Scene* scene) {
     const core::Settings settings = core::SettingsOf(sliders, aa_sliders, 1.f);
     return std::tuple{settings.torch_real, settings.all_lights, settings.light_range, settings.light_count};
   };
-  const std::tuple on = {true, true, 0.f, 32u};
-  const std::tuple off = {false, false, 30.f, 32u};
+  constexpr uint32_t NEAREST = bridge_api::RT_ALL_LIGHTS;
+  const std::tuple on = {true, true, 0.f, NEAREST};
+  const std::tuple off = {false, true, 0.f, NEAREST};
+  const std::tuple nearest_alone = {false, false, 0.f, NEAREST};
   wrong[0] += (settings_of(0.f, 1.f, 1.f, 0.f) == on && settings_of(1.f, 1.f, 1.f, 0.f) == off && settings_of(0.f, 0.f, 1.f, 0.f) == off
-               && settings_of(0.f, 1.f, 0.f, 0.f) == off && settings_of(0.f, 1.f, 1.f, 1.f) == off)
+               && settings_of(0.f, 1.f, 0.f, 0.f) == on && settings_of(0.f, 1.f, 1.f, 1.f) == on && settings_of(0.f, 0.f, 1.f, 1.f) == nearest_alone)
                   ? 0
                   : 1;
   // Rule 6: without the rays' reflections the guides hold the roughness a real torch shines by, only with Ray Reconstruction and
@@ -1505,6 +1526,121 @@ static bool SunBesideRenderSize(Scene* scene) {
     if (texture != nullptr) texture->GetDesc(&desc);
     ok = ok && desc.Width == WIDTH && desc.Height == HEIGHT;
   }
+  return ok;
+}
+
+// NVIDIA's Sky Light with the sky in the torches' memory: the request at the first sun draw brings the cube of that very draw, the one the
+// fog reads with it, both counted, copied before it goes out and once a frame, so that the Light Bounce behind it finds the same sky. None
+// with Sky Light at Game's Look, before the paths bring the sky, on the campaign map, for a cube of 8 bits a colour, without the sun in the
+// memory and in a request whose checks failed.
+// NVIDIA room: none, this is the wiring between the game's draw and our request.
+static bool SunBringsSky(Scene* scene) {
+  constexpr UINT SIDE = 64;
+  auto* const device = scene->device.Get();
+  auto* const context = scene->context.Get();
+  auto& bridge = bridge_api::bridge;
+  auto& runtime = core::internal::runtime;
+  const SunInMemorySet set(scene);
+  const auto host_before = core::internal::host;
+  core::internal::host.environment_copy = __rt_environment_copy;
+  const auto faces = [&](DXGI_FORMAT format, UINT slices, UINT flags, UINT bind) {
+    const D3D11_TEXTURE2D_DESC desc = {SIDE, SIDE, 1, slices, format, {1, 0}, D3D11_USAGE_DEFAULT, bind, 0, flags};
+    ComPtr<ID3D11Texture2D> made;
+    device->CreateTexture2D(&desc, nullptr, &made);
+    return made;
+  };
+  const auto battle = faces(DXGI_FORMAT_R16G16B16A16_FLOAT, 6, D3D11_RESOURCE_MISC_TEXTURECUBE, D3D11_BIND_SHADER_RESOURCE);
+  const auto eight_bits = faces(DXGI_FORMAT_R8G8B8A8_UNORM, 6, D3D11_RESOURCE_MISC_TEXTURECUBE, D3D11_BIND_SHADER_RESOURCE);
+  const auto fog = faces(DXGI_FORMAT_R16G16B16A16_FLOAT, 6, 0, D3D11_BIND_SHADER_RESOURCE);
+  bridge.rt_environment = {.texture = faces(DXGI_FORMAT_R16G16B16A16_FLOAT, 12, 0, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS)};
+  ComPtr<ID3D11ShaderResourceView> battle_view;
+  ComPtr<ID3D11ShaderResourceView> eight_bits_view;
+  ComPtr<ID3D11ShaderResourceView> fog_view;
+  bool ok = battle && eight_bits && fog && bridge.rt_environment.texture
+            && SUCCEEDED(device->CreateUnorderedAccessView(bridge.rt_environment.texture.Get(), nullptr, &bridge.rt_environment.uav))
+            && SUCCEEDED(device->CreateShaderResourceView(battle.Get(), nullptr, &battle_view))
+            && SUCCEEDED(device->CreateShaderResourceView(eight_bits.Get(), nullptr, &eight_bits_view))
+            && SUCCEEDED(device->CreateShaderResourceView(fog.Get(), nullptr, &fog_view));
+  // The game draws its sky anew: the same half in every channel.
+  const auto new_sky = [&](uint16_t half) {
+    const std::vector<uint16_t> texels(size_t{SIDE} * SIDE * 4, half);
+    for (UINT face = 0; face < 6; ++face) context->UpdateSubresource(battle.Get(), face, nullptr, texels.data(), SIDE * 8, 0);
+  };
+  const FrameIn day = {.draws = {}, .none_drawn = true, .sun_draws = 1, .unified = true};
+  const FrameIn night = {.sun_draws = 1, .unified = true};
+  const auto fog_drawn = [&](bool there) {
+    const std::unique_lock lock(runtime.mutex);
+    scene->settings.reflection_fog = there;
+    bridge.options.fog_sky = there;
+    runtime.objects.fog_sky_faces = there ? fog_view : nullptr;
+    runtime.objects.fog_sky_side = there ? SIDE : 0u;
+    runtime.fog_sky_drawn_frame = there ? runtime.frame : UINT64_MAX;
+  };
+  const auto expect = [&ok](bool right, const char* what, const FrameOut& frame) {
+    ok = ok && right;
+    if (right || tw_host_mutant != 0) return;
+    const Request* const request = Asked(frame, 4);
+    std::printf("  the sky, %s: light request %x, cube %u, count %u of %u\n", what, (request != nullptr) ? request->di_flags : UINT32_MAX,
+                (request != nullptr) ? request->cube : 0u, (request != nullptr) ? request->cube_count : 0u, core::internal::runtime.environment_count);
+  };
+  scene->sky = battle_view;
+  for (const auto& [in, name] : {std::pair{day, "by day"}, std::pair{night, "by night"}}) {
+    if (!ok) break;
+    Restart(scene);
+    scene->settings.sky_picture = true;
+    runtime.path_ambient_on = true;
+    RunFrame(scene, in);
+    RunFrame(scene, in);
+    for (const bool foggy : {false, true}) {
+      for (const uint16_t half : {uint16_t{0x3C00}, uint16_t{0x4000}}) {
+        new_sky(half);
+        fog_drawn(foggy);
+        const uint32_t before = runtime.environment_count;
+        const FrameOut frame = RunFrame(scene, in);
+        const uint32_t after = runtime.environment_count;
+        const Request* const request = Asked(frame, 4);
+        bool right = request != nullptr && frame.asked_at_sun == 1 && request->cube == SIDE && request->cube_count == after && after == before + (foggy ? 2u : 1u)
+                     && FirstWord(scene, bridge.rt_environment.texture.Get()) == half * 0x10001u;
+        // The Light Bounce behind it.
+        const std::unique_lock lock(runtime.mutex);
+        right = right && core::internal::TakeSkyPicture(context, battle_view.Get()) && runtime.environment_count == after;
+        expect(right, name, frame);
+      }
+    }
+    fog_drawn(false);
+  }
+  struct Row {
+    const char* name;
+    bool row = true;
+    bool paths = true;
+    bool campaign = false;
+    bool high_range = true;
+    bool constant = true;
+    bool checks = true;
+  };
+  for (const Row& row : {Row{.name = "Game's Look", .row = false}, Row{.name = "no sky in the paths yet", .paths = false}, Row{.name = "the campaign map", .campaign = true},
+                         Row{.name = "8 bits a colour", .high_range = false}, Row{.name = "the constant off", .constant = false}, Row{.name = "checks that fail", .checks = false}}) {
+    if (!ok) break;
+    Restart(scene);
+    scene->settings.sky_picture = row.row;
+    scene->sky = row.high_range ? battle_view : eight_bits_view;
+    tw_host_sun_in_memory = row.constant;
+    runtime.path_ambient_on = row.paths;
+    RunFrame(scene, night);
+    RunFrame(scene, night);
+    history::campaign_frames.store(row.campaign ? 1u : 0u);
+    const uint32_t before = runtime.environment_count;
+    FrameIn in = night;
+    in.sun_channels = row.checks;
+    const FrameOut frame = RunFrame(scene, in);
+    history::campaign_frames.store(0);
+    const Request* const request = Asked(frame, 4);
+    expect(request != nullptr && request->cube == 0u && request->cube_count == 0u && (runtime.environment_count == before || !row.high_range), row.name, frame);
+  }
+  scene->sky.Reset();
+  runtime.path_ambient_on = false;
+  bridge.rt_environment = {};
+  core::internal::host = host_before;
   return ok;
 }
 
@@ -1787,7 +1923,7 @@ static bool OldFogKeepsFarTorches(Scene* scene) {
   return ok && Asked(whole, 1) != nullptr && Asked(whole, 1)->air_lights == 0u && whole.fog_lights;
 }
 
-static constexpr std::array<Gate, 31> GATES = {{
+static constexpr std::array<Gate, 32> GATES = {{
     {"the depth copy's source", CopySource},
     {"the 40 light shaders' callbacks in order", Registered},
     {"asked: request, composite, the game's stencil copy", AskedFrames},
@@ -1819,6 +1955,7 @@ static constexpr std::array<Gate, 31> GATES = {{
     {"the fog march keeps every torch", MarchKeepsTorches},
     {"Fog Light moved in a running battle", MarchRowMoves},
     {"the older fog pass has the torches past the range row", OldFogKeepsFarTorches},
+    {"NVIDIA's Sky Light: the light request brings the sky cube of its own sun draw", SunBringsSky},
 }};
 
 // RENODX_TW_DI_LIVE_STENCIL=1, no copy of the game's: the live stencil read, no copy made.
@@ -1936,7 +2073,8 @@ int main() {
       {
         const std::unique_lock lock(requests_mutex);
         requests.push_back({.kind = shared->rt_request, .di_flags = shared->rt_di_flags, .rt_flags = shared->rt_flags, .list_flags = shared->rt_light_flags, .frame = shared->rt_frame, .width = shared->rt_width, .height = shared->rt_height,
-                            .volume_quality = shared->rt_volume_quality, .air_lights = shared->rt_air_light_count});
+                            .volume_quality = shared->rt_volume_quality, .air_lights = shared->rt_air_light_count,
+                            .cube = shared->rt_environment_size, .cube_count = shared->rt_environment_count});
       }
       shared->evaluated = (refused_kind.load() == shared->rt_request) ? 0 : 1;
       // The fog march's answer; a later request does not take it back here, so that a reader of the answer alone shows.

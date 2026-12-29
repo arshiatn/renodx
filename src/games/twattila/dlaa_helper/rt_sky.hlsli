@@ -57,19 +57,32 @@ float3 OpenSky(float3 normal) {
   return AmbientCube(cube_normal) * sun[uint2(4, 0)].w;
 }
 
+// OpenSky's mean over every side: the sky on what shines the same way to all sides (rt_smoke_lit.hlsli). A side axis has the share
+// (1 - Int 16 y^2 / (1 + 15 y^2)) / 2 over y in [0, 1], without the 4x a third: rt_env_bake.hlsl FitMain's side_mean, whose Game's Look
+// map has this mean too.
+float3 OpenSkyMean() {
+  const float side_mean = (sun[uint2(6, 0)].w != 0.f) ? 0.148179257f : 0.333333333f;
+  const float3 sides = sun[uint2(3, 0)].rgb + sun[uint2(4, 0)].rgb + sun[uint2(7, 0)].rgb + sun[uint2(8, 0)].rgb;
+  const float3 height = sun[uint2(5, 0)].rgb + sun[uint2(6, 0)].rgb;
+  return (sides * side_mean + height * (1.f - 2.f * side_mean)) * (0.5f * sun[uint2(4, 0)].w);
+}
+
 // The sky's light along a path that escapes: the game's own ambient cube by the direction, scaled so its mean over
 // directions is the learned shade light (`shade`, which stood for the whole sky before: bluer from above, the ground's
 // colour from below now); the shade where the game gave none. With Path-Traced Ambient (the screen's shade the paths' own
 // sky then) the cube by the scale learned before it (light_kept[2]), for the reflections' paths too: their requests have
 // PATH_KEEP_LIGHT alone.
-// With the sky's map (rt_env.hlsli) that map at `mip`, nothing learned.
-float3 SkyLight(float3 direction, float3 shade, float mip) {
-  if (env_fit[0].form != 0u) return EnvEval(direction, mip);
+float3 CubeLight(float3 direction, float3 shade) {
   if (sun[uint2(3, 0)].w == 0.f) return shade;
   if ((path_flags & PATH_KEEP_CUBE) != 0u) return AmbientCube(direction) * sun[uint2(4, 0)].w * KEPT_CUBE_SHARE;
   const float4 scale = light_kept[2];
   if ((path_flags & (PATH_AMBIENT | PATH_KEEP_LIGHT)) != 0u && scale.w > 0.f) return scale.rgb * AmbientCube(direction);
   return shade * AmbientCube(direction) / max(AmbientCubeMean(), 1.00006895e-4f);
+}
+// With the sky's map (rt_env.hlsli) that map at `mip`, nothing learned.
+float3 SkyLight(float3 direction, float3 shade, float mip) {
+  if (env_fit[0].form != 0u) return EnvEval(direction, mip);
+  return CubeLight(direction, shade);
 }
 
 // Path-Traced Ambient: the camera rays' sky scaled so an open surface gets the game's own ambient at its normal, in the
@@ -86,22 +99,26 @@ float3 SkyCalibration(float3 normal) {
   const float3 shade = light_kept[0].rgb;
   const float3 base = (1.f + normal * normal) * 0.125f;
   const float3 side = normal * 0.25f;
-  const float3 open = SkyLight(float3(1.f, 0.f, 0.f), shade, 0.f) * (base.x + side.x) + SkyLight(float3(-1.f, 0.f, 0.f), shade, 0.f) * (base.x - side.x)
-                      + SkyLight(float3(0.f, 1.f, 0.f), shade, 0.f) * (base.y + side.y) + SkyLight(float3(0.f, -1.f, 0.f), shade, 0.f) * (base.y - side.y)
-                      + SkyLight(float3(0.f, 0.f, 1.f), shade, 0.f) * (base.z + side.z) + SkyLight(float3(0.f, 0.f, -1.f), shade, 0.f) * (base.z - side.z);
+  // +x, -x, +y, -y, +z, -z in a loop: written out, the six reads were a tenth of ReSTIR PT's programs, and none runs with the sky's map.
+  float3 open = 0.f;
+  [loop]
+  for (uint face = 0u; face < 6u; ++face) {
+    const float way = ((face & 1u) != 0u) ? -1.f : 1.f;
+    const float3 axis = float3(face / 2u == 0u, face / 2u == 1u, face / 2u == 2u);
+    open += CubeLight(axis * way, shade) * (dot(base, axis) + dot(side, axis) * way);
+  }
   return OpenSky(normal) / max(open, 1.0001094e-4f);
 }
 
 // Path-Traced Ambient's sky test of a ray from the bounce texel's surface (a path's first ray): open with the row on and no
-// grass within GRASS_AMBIENT_RANGE (Occluded's cap beside OCCLUDED_KIND_A: GRASS_STILL, the grass windows the cap exists
-// for, as the trace pass's AO keeps it, D-3 1.2). A solid cut-out stops the ray in TRACE_SURFACE (X10), so no sky through
+// grass within GRASS_AMBIENT_RANGE. A solid cut-out stops the ray in TRACE_SURFACE (X10), so no sky through
 // one; CONTROL_SURFACE_CUT_OUTS_CULLED's TRACE_SURFACE culls them, and its sky test for the pixel itself stays with it
 // (asked of every ray that escapes, the bounce and the reflections cost 7 to 8% more, 4K harness).
 // MUTANT_BRIDGE_PATHRADIANCE_SKY_OPEN: inverted.
-bool FirstSkyOpen(float3 origin, float3 direction, float range) {
-  const bool open = (path_flags & PATH_AMBIENT) != 0u && !Occluded(origin, direction, min(range, GRASS_AMBIENT_RANGE), GRASS_STILL)
+bool FirstSkyOpen(float3 origin, float3 direction, float range, float t_min = 0.f) {
+  const bool open = (path_flags & PATH_AMBIENT) != 0u && !Occluded(origin, direction, min(range, GRASS_AMBIENT_RANGE), GRASS_STILL, t_min)
 #if defined(OPACITY_MICROMAPS) && defined(CONTROL_SURFACE_CUT_OUTS_CULLED)
-                    && !Occluded(origin, direction, range, CUT_OUTS)
+                    && !Occluded(origin, direction, range, CUT_OUTS, t_min)
 #endif
       ;
 #if defined(MUTANT_BRIDGE_PATHRADIANCE_SKY_OPEN) && defined(UNIFIED_PT)

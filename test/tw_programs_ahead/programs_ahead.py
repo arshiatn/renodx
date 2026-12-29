@@ -5,7 +5,8 @@
 #   AHEAD    named in make_ahead;
 #   START    used in Initialize alone, or in a function that Initialize always runs on a thread beside make_ahead (MakeSkyPrograms: a
 #            root signature of its own, so make_ahead can not name its programs): no request waits for it;
-#   WORKER   in a table of UnifiedKernel alone: a worker makes it (TakePipelines), the hybrid runs meanwhile;
+#   WORKER   in a table of UnifiedKernel alone: a worker makes it (TakePipelines), the hybrid runs meanwhile; or in NEEAT_SIZED_KERNELS
+#            (NeeatListSizeNow), Torch Lists at Low meanwhile;
 #   LAB      used under the lab builds' defines alone;
 #   REQUEST  anything else: red, but for ALLOWED.
 # Then the test's own faults: each of FAULTS taken out of make_ahead's text and each of START_FAULTS must be found.
@@ -78,7 +79,7 @@ def programs(text):
     ahead = block(lines, r'const auto make_ahead = \[&\] \{', '    };')
     balanced = block(lines, r'^  static .* BalancedTwins\(\) \{', '  }') if any('BalancedTwins()' in lines[i] for i in ahead) else ()
     workers = [range(i, next(end for end in range(i, len(lines)) if re.search(r'\}\)?;\s*$', lines[end])) + 1)
-               for i, line in enumerate(lines) if 'UnifiedKernel' in line and re.search(r'\w_KERNELS = ', line)]
+               for i, line in enumerate(lines) if ('UnifiedKernel' in line and re.search(r'\w_KERNELS = ', line)) or ' NEEAT_SIZED_KERNELS = ' in line]
     starts = [block(lines, rf'^  bool {call.group(1)}\(\) \{{', '  }') for i in initialize
               if (call := re.match(START_CALL, lines[i])) and conditions[i] == conditions[initialize[0]]]
     uses = {}

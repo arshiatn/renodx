@@ -116,10 +116,9 @@ class HitReadTest {
     return pending_;
   }
 
-  // With the trace's tables and scene bound, and the rays' and the answers' root views the two given. The caller waits for the list, then Give.
-  // The trace gives its b0 (`settings_root`) only behind this pass: its first word, the frame's number, is what FadeNumber asks here.
-  void Read(ID3D12GraphicsCommandList* list, uint32_t frame, uint32_t capacity, uint32_t ring_first, UINT rays_root, UINT answers_root, UINT constants_root,
-            UINT settings_root) {
+  // With the trace's tables, scene, b0 (its first word is the frame's number that FadeNumber asks) and camera bound, and the rays' and the answers'
+  // root views the two given. The caller waits for the list, then Give.
+  void Read(ID3D12GraphicsCommandList* list, uint32_t frame, uint32_t capacity, uint32_t ring_first, UINT rays_root, UINT answers_root, UINT constants_root) {
     count_ = std::min(block_->ray_count, HIT_READ_RAYS);
     ring_first_ = ring_first;
     std::memcpy(rays_data_, block_->rays.data(), count_ * sizeof(HitReadRay));
@@ -129,7 +128,6 @@ class HitReadTest {
     list->SetComputeRootShaderResourceView(rays_root, rays_->GetGPUVirtualAddress());
     list->SetComputeRootUnorderedAccessView(answers_root, answers_->GetGPUVirtualAddress());
     list->SetComputeRoot32BitConstants(constants_root, static_cast<UINT>(constants.size()), constants.data(), 0);
-    list->SetComputeRoot32BitConstant(settings_root, frame, 0);
     D3D12_RESOURCE_BARRIER barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
                                       .Transition = {.pResource = answers_.Get(), .StateBefore = D3D12_RESOURCE_STATE_COMMON, .StateAfter = D3D12_RESOURCE_STATE_UNORDERED_ACCESS}};
     list->ResourceBarrier(1, &barrier);

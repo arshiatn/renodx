@@ -7,7 +7,8 @@ RAYQUERY_FLAG_ALLOW_OPACITY_MICROMAPS that meets a triangle with an OMM is undef
 the flag in allocateRayQuery2's third operand (bit 0), a 6.5 shader's allocateRayQuery has none.
 
 Rules:
-- a DXR 1.2 header (name *_omm) opts in at every ray query, and has one;
+- a DXR 1.2 header (name *_omm) opts in at every ray query, and has one; but the smoke's own scene (t15), which never has a micromap, is
+  asked without (rt_scene.hlsli SMOKE_QUERY), and not in the passes that find last frame's scene there (LAST_SCENE);
 - a DXR 1.1 header that traces has its _omm twin (the helper runs the twin when the device has DXR 1.2: its TLAS may be
   micromapped), the test builds' too (rt_probe, rt_reference_paths / _reflect: a build with RENODX_TW_REFERENCE_BUILD
   set holds them);
@@ -28,8 +29,31 @@ import sys
 
 WAITING = set()
 SORT = '@dx.op.maybereorderthread'
-PLAIN = re.compile(r'@dx\.op\.allocateRayQuery\(i32 178, i32 \d+\)')
+PLAIN = re.compile(r'(%\d+) = call i32 @dx\.op\.allocateRayQuery\(i32 178, i32 \d+\)')
 FLAGGED = re.compile(r'@dx\.op\.allocateRayQuery2\(i32 258, i32 \d+, i32 (\d+)\)')
+TRACED = re.compile(r'@dx\.op\.rayQuery_TraceRayInline\(i32 179, i32 (%\d+), %dx\.types\.Handle (%\d+),')
+NAMED = re.compile(r'(%\d+) = call %dx\.types\.Handle @dx\.op\.(?:annotateHandle\(i32 216|createHandleForLib\.dx\.types\.Handle\(i32 160), '
+                   r'%dx\.types\.Handle (%\d+)')
+# The smoke's scene: t15 in a compute build, its name in a sorted one (a library).
+SMOKE = re.compile(r'(%\d+) = (?:call %dx\.types\.Handle @dx\.op\.createHandleFromBinding\(i32 217, %dx\.types\.ResBind \{ i32 15, i32 15, i32 0, i8 0 \}'
+                   r'|load %dx\.types\.Handle, %dx\.types\.Handle\* @"\\01\?smoke_scene@@)')
+LAST_SCENE = ('rt_di_temporal', 'rt_pt_temporal', 'rt_hit_decoded')  # t15 is last frame's scene there (LAST_SCENE_PASS, PT_LAST_SCENE_BUILD)
+
+
+def plain_queries(listing):
+  """The queries without the flag: all, and those that ask anything but the smoke's scene."""
+  count = astray = 0
+  for body in listing.split('\ndefine ')[1:]:
+    own = PLAIN.findall(body)
+    if not own: continue
+    named, smoke, traced = dict(NAMED.findall(body)), set(SMOKE.findall(body)), {}
+    for query, handle in TRACED.findall(body):
+      while handle in named: handle = named[handle]
+      traced.setdefault(query, set()).add(handle in smoke)
+    count += len(own)
+    astray += sum(traced.get(query) != {True} for query in own)
+  return count, astray
+
 
 folder = pathlib.Path(sys.argv[1])
 host = pathlib.Path(sys.argv[2]).read_text(errors='replace') if len(sys.argv) > 2 else None
@@ -38,18 +62,19 @@ sorts = set()
 for header in sorted(folder.glob('*.h')):
   listing = header.read_text(errors='replace').split('#endif', 1)[0]
   flags = [int(flag) for flag in FLAGGED.findall(listing)]
-  plain = len(PLAIN.findall(listing))
+  plain, astray = plain_queries(listing)
   if SORT in listing.lower(): sorts.add(header.stem)
   if plain or flags:
-    queries[header.stem] = (plain, sum(1 for flag in flags if flag & 1), sum(1 for flag in flags if not flag & 1))
+    queries[header.stem] = (plain, astray, sum(1 for flag in flags if flag & 1), sum(1 for flag in flags if not flag & 1))
 failures = []
-for name, (plain, with_omm, without_omm) in queries.items():
+for name, (plain, astray, with_omm, without_omm) in queries.items():
   own = name.removesuffix('_ser').removesuffix('_materials').removesuffix('_neeat')
   if name.endswith('_ser') != (name in sorts):
     failures.append(f'{name}: ' + ('sorts, and is no _ser build' if name in sorts else 'a _ser build without a sort'))
   if own.endswith('_omm'):
-    if plain or without_omm or not with_omm:
-      failures.append(f'{name}: DXR 1.2 build with {plain} plain and {without_omm} unflagged ray queries ({with_omm} flagged)')
+    if own.startswith(LAST_SCENE): astray = plain
+    if astray or without_omm or not with_omm:
+      failures.append(f'{name}: DXR 1.2 build with {astray} plain queries past the smoke\'s scene and {without_omm} unflagged ones ({with_omm} flagged)')
     read = host is None or re.search(r'\b' + own.upper() + r'\b', host)
     if read and host is not None and own in WAITING:
       print(f'INFO {name} is read now: take it out of WAITING')

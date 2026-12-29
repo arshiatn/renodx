@@ -38,7 +38,7 @@ Anti-aliasing and sharpening
   MIT License. [SMAA_LICENSE.txt]
 - CMAA2: Filip Strugar, Copyright (c) 2018 Intel Corporation, Apache License 2.0. Changed by this mod.
   [APACHE_LICENSE-2.0.txt] It uses a part of Microsoft's MiniEngine, MIT License. [CMAA2_LICENSE_MINIENGINE.txt]
-- DLSS Sharpness: NVIDIA Image Scaling 1.0.3, Copyright (c) 2022-2023 NVIDIA CORPORATION & AFFILIATES, MIT License.
+- DLSS / XeSS Sharpness: NVIDIA Image Scaling 1.0.3, Copyright (c) 2022-2023 NVIDIA CORPORATION & AFFILIATES, MIT License.
   [NIS_LICENSE.txt]
 - The soldiers' triangle numbers on AMD's RX 5000 cards: meshoptimizer, Copyright (c) 2016-2026 Arseny Kapoulkine,
   MIT License. [MESHOPTIMIZER_LICENSE.md]
@@ -55,6 +55,8 @@ Upscaling, frame generation and ray tracing (the full download)
   [OMM_THIRD_PARTY_LICENSES.txt]
 - NVIDIA MathLib (its sampling sequence also in this mod's shaders) and ShaderMake, which are part of NRD, MIT License.
   [MATHLIB_LICENSE.txt, SHADERMAKE_LICENSE.txt]
+- Blender Cycles: how a shadow ray leaves a smooth-shaded triangle near the shadow's edge (kernel/light/sample.h), Copyright (c) 2011-2022
+  Blender Foundation, Apache License 2.0. Changed by this mod. [APACHE_LICENSE-2.0.txt]
 - NVIDIA Falcor: the neighbor patterns for sharing light between pixels, Copyright (c) 2020 NVIDIA Corporation,
   BSD 3-Clause License. [FALCOR_PAIRING_LICENSE.md]
 - The blue-noise tables of the sun shadows and Ray-Traced AO: Heitz et al. 2019, from AMD FidelityFX SDK and SSSR,
@@ -68,6 +70,7 @@ Upscaling, frame generation and ray tracing (the full download)
 - NVIDIA's RTXPT, NRD and RTX Remix projects showed how to put many of these parts together.
 - AMD FSR (Upscaling, Frame Generation, Ray Regeneration): Advanced Micro Devices, Inc., MIT License.
   [FSR_SDK_LICENSE.md, FSR_3RDPARTY_NOTICE.md]
+- AMD Radeon Anti-Lag 2 SDK: Copyright (c) 2024 Advanced Micro Devices, Inc., MIT License. [FFX_ANTILAG2_LICENSE.txt]
 - Intel XeSS, XeSS Frame Generation and Xe Low Latency: Copyright (C) 2025 Intel Corporation, Intel Simplified Software
   License. [XESS_SDK_LICENSE.txt, XESS_THIRD_PARTY_PROGRAMS.txt]
 - DirectX 12 Agility SDK: Microsoft Corporation. [AGILITY_SDK_LICENSE.txt]
@@ -78,6 +81,8 @@ Upscaling, frame generation and ray tracing (the full download)
 - Turning the game's shine into metalness: after Khronos' glTF examples, Copyright (c) 2016-2017 Gary Hsu, by way of
   NVIDIA's Donut, Copyright (c) 2014-2021 NVIDIA CORPORATION, both MIT License.
   [GLTF_SPECULAR_GLOSSINESS_LICENSE.txt]
+- How a surface's matte light and its shine share the light in unified path tracing: vk_gltf_renderer, Copyright (c) 2026
+  NVIDIA CORPORATION, Apache License 2.0. Changed by this mod. [APACHE_LICENSE-2.0.txt]
 - The normal a ray-traced reflection bends around, so that it leaves its own surface: after NVIDIA's RTX Remix, Copyright (c)
   2023-2024 NVIDIA CORPORATION, MIT License. [RTX_REMIX_DONUT_LICENSE.txt]
 

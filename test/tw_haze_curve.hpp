@@ -31,13 +31,17 @@ inline constexpr Fog MISTY_HIGH = {{{3.f, 3.f, 3.f, 1e30f}, {0.3f, 1.f / 12.f, 0
 inline constexpr Fog FAR_SKY = {{{3.f, 3.f, 3.f, 1e30f}, {0.f, 0.001f, -4.f, 0.5f}, {1.f, 0.f, 1.f, FOG_MARK}}};
 inline constexpr double SKY_WAY = 13000.;  // metres to it (rt_battle_fog.hlsli SKY_FOG_DISTANCE)
 
-// battlefog00's opacity at Fog Strength 1.
-inline double Opacity(const Fog& fog, double way, double across, double end_height) {
+// battlefog00's amount of fog before its clear distance; its colour's blend toward the sky follows it.
+inline double Amount(const Fog& fog, double way, double end_height) {
   const auto& [a, b, c] = fog;
   const double low = std::clamp((double{a[3]} - end_height) / a[3], 0., 1.);
-  const double amount = (b[0] * low * low * (3. - (2. * low))) + std::clamp(b[3] - (b[3] / std::exp2(1.44269502 * ((way * b[1]) + b[2]))), 0., 1.);
-  const double clear = std::min(across * c[0], 1.);
-  return std::clamp(clear * clear * (3. - (2. * clear)) * amount, 0., 1.);
+  return (b[0] * low * low * (3. - (2. * low))) + std::clamp(b[3] - (b[3] / std::exp2(1.44269502 * ((way * b[1]) + b[2]))), 0., 1.);
+}
+
+// battlefog00's opacity at Fog Strength 1.
+inline double Opacity(const Fog& fog, double way, double across, double end_height) {
+  const double clear = std::min(across * fog[2][0], 1.);
+  return std::clamp(clear * clear * (3. - (2. * clear)) * Amount(fog, way, end_height), 0., 1.);
 }
 
 // What reaches `start` of a light of `light` at `hit`: dimmed, and the haze's own with it (its colour without the sky's: c.y 0). `eye`: the
@@ -51,11 +55,11 @@ inline double Arriving(const Fog& fog, const Place& eye, const Place& start, con
   return (light * left) + (fog[0][0] * (1. - left));
 }
 
-// What reaches `start` of the light `whole` that arrives there without the smoke, haze and all, when a black card `metres` down the way covers
-// `covers` of what lies behind it: the haze before the card whole, all the rest by what the card leaves.
-inline double ArrivingPastCard(const Fog& fog, const Place& eye, const Place& start, const Place& direction, double metres, double covers, double whole) {
-  const double before = Arriving(fog, eye, start, {start[0] + (direction[0] * metres), start[1] + (direction[1] * metres), start[2] + (direction[2] * metres)}, 0.);
-  return before + ((1. - covers) * (whole - before));
+// What reaches `start` of the light `whole` that arrives there without the smoke, haze and all, when a card of light `card_light` `metres` down the way
+// covers `covers` of what lies behind it: the card's light through the haze before it, and `whole`, each by its share.
+inline double ArrivingPastCard(const Fog& fog, const Place& eye, const Place& start, const Place& direction, double metres, double covers, double whole, double card_light = 0.) {
+  const Place card = {start[0] + (direction[0] * metres), start[1] + (direction[1] * metres), start[2] + (direction[2] * metres)};
+  return (covers * Arriving(fog, eye, start, card, card_light)) + ((1. - covers) * whole);
 }
 
 // The same as Arriving, the mean over a matte surface's directions, under or over a level plane at `height` that sends `light` everywhere.

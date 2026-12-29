@@ -8,10 +8,12 @@ import sys
 CLANG = "C:/Program Files/LLVM/bin/clang-cl.exe"
 TARGETS = ("i686-pc-windows-msvc", "x86_64-pc-windows-msvc")
 FAULTS = [
-  ("v114's block read as v113's", "  if (version >= 114) return sizeof(Shared);\n", ""),
+  ("v114's block read as v113's", "  if (version >= 114) return sizeof(Shared);  // RT_LATE_TORCHES_VERSION's; v115: no bytes\n", ""),
   ("v113's block read as v111's", "  if (version >= RT_LATE_REFLECTION_VERSION) return offsetof(Shared, rt_late_torches);\n", ""),
-  ("v111's block read as v100's", "  if (version >= RT_LATE_BOUNCE_VERSION) return offsetof(Shared, rt_late_reflection);  // v112: no bytes\n", ""),
-  ("v100's block read as v96's", "  if (version >= FG_HUD_ALPHA_VERSION) return offsetof(Shared, rt_late_material);\n", ""),
+  ("v111's block read as v107's", "  if (version >= RT_LATE_BOUNCE_VERSION) return offsetof(Shared, rt_late_reflection);  // v112: no bytes\n", ""),
+  ("v107's block read as v105's", "  if (version >= 107) return offsetof(Shared, rt_late_material);  // v109: no bytes\n", ""),
+  ("v105's block read as v100's", "  if (version >= 105) return offsetof(Shared, rt_smooth_edges);\n", ""),
+  ("v100's block read as v96's", "  if (version >= 100) return offsetof(Shared, rt_added_count);\n", ""),
   ("v96's block read as v94's", "  if (version >= 96) return offsetof(Shared, fg_hud_alpha);\n", ""),
   ("v94's block read as v91's", "  if (version >= MOVING_VERSION) return offsetof(Shared, rr_last_camera);  // v95: no bytes\n", ""),
   ("v91's block read as v90's", "  if (version >= RT_BOUNCE_STRENGTH_VERSION) return offsetof(Shared, rt_moving_surface_count);\n", ""),
@@ -62,10 +64,12 @@ FAULTS = [
   ("a field after v111's without a version", "  uint32_t rt_late_bounce_fill = 0;\n", "  uint32_t rt_late_bounce_fill = 0;\n  uint64_t rt_new = 0;\n"),
   ("a field after v113's without a version", "  uint32_t rt_late_reflection_fill = 0;\n", "  uint32_t rt_late_reflection_fill = 0;\n  uint64_t rt_new = 0;\n"),
   ("a field after v114's without a version", "  uint32_t rt_late_torches_fill = 0;\n", "  uint32_t rt_late_torches_fill = 0;\n  uint64_t rt_new = 0;\n"),
+  ("a field after v105's without a version", "  RtAddedCorners rt_added_corners[RT_CAPTURES] = {};\n", "  RtAddedCorners rt_added_corners[RT_CAPTURES] = {};\n  uint64_t rt_new = 0;\n"),
   ("a field after v87's without a version", "  uint64_t rt_volume_torches[2] = {};\n", "  uint64_t rt_volume_torches[2] = {};\n  uint64_t rt_new = 0;\n"),
   ("a field after v89's without a version", "  float rt_smoke_brightness = 0.f;", "  uint64_t rt_new = 0;\n  float rt_smoke_brightness = 0.f;"),
   ("a field after the fog march's without a version", "  uint32_t rt_air_fill = 0;\n", "  uint32_t rt_air_fill = 0;\n  uint64_t rt_new = 0;\n"),
   ("a field after v99's without a version", "  uint32_t rt_bounce_strength_fill = 0;\n", "  uint32_t rt_bounce_strength_fill = 0;\n  uint64_t rt_new = 0;\n"),
+  ("a field after v107's without a version", "  uint32_t rt_smooth_edges_end = 0;  // the block ends on 8 bytes\n", "  uint32_t rt_smooth_edges_end = 0;\n  uint64_t rt_new = 0;\n"),
   ("padding before the handle", "  float rt_jitter[4] = {};\n", "  float rt_jitter[3] = {};\n"),
 ]
 # turns.cpp's: the formula, and what the add-on names for a request.

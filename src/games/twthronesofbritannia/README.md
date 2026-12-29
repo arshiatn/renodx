@@ -2,6 +2,12 @@
 
 ## Next release: notes draft
 
+- Changed: with path tracing on, sunlight that comes through sails and pennants lights what is near them softly; their shadow is darker than
+  before. **Coloured Shadows** is for ray-traced shadows without path tracing. (Not run in game.)
+- Fixed: **VFX Brightness** follows the effect's picture: on the campaign map shore foam and lightning now follow the slider, sparks, rain
+  and blood mist no longer do. Battles are unchanged. (Not run in game.)
+- Fixed: with **Particle Resolution** at Half or Quarter and DLSS smoke stood up to 1 pixel (Half) or 3 pixels (Quarter) off its place at
+  the right and lower side. (Not run in game.)
 - Fixed: greyed-out buttons, such as those that add a player or an AI in the multiplayer battle setup, were drawn far too strong, up to
   ten times. (Not run in game.)
 - Fixed: on the campaign map the **Light Bounce** and **Path-Traced Ambient** no longer shine through the painted rivers and borders: the
@@ -61,7 +67,7 @@
 - Changed: **Steadier Water Reflections** takes lone bright or dark dots out of calm water the way NVIDIA's denoiser does. Seen with
   **Softer Water Reflections** off. (Not run in game.)
 - Fixed: **the ships' sails and pennants** let about a third of the sun through in ray-traced shadows, like banners, in their
-  colour with Ray Reconstruction or Path Tracing. Before, their shadow was fully dark; Coloured Shadows off: dark again, as in
+  colour with Ray Reconstruction. Before, their shadow was fully dark; Coloured Shadows off: dark again, as in
   the game. (Not run in game.)
 - Changed: **Light Through Banners** and **Coloured Shadows** under Screen-Space Shadows say that they need **Light Through All
   Banners**: unit banners are the only cloth they reach in this game. Nothing else about them changed.
@@ -275,7 +281,7 @@ Fixed:
 - Ray-traced shadows: the Shader Model 4.1 / 5 versions of the far trees' cards and the sprite soldiers cast as the ones drawn with ATN's settings (the same code). Offline only, as above.
 
 Not done:
-- VFX Brightness: Snowflakes, Rain & Fire Sparks and Blood Splash & Storm Fog: Attila picks them by the particle texture's layers, unread here. Smallest step: a snow battle and a storm with ReShade's texture view of the particle array.
+- VFX Brightness: Snowflakes, Rain & Fire Sparks and Blood Splash & Storm Fog: Attila tells them by the picture, and this game's add-on now does too. The two sliders are not made yet.
 - The terrain's virtual texture page pass below 100%: no trace has drawn it yet.
 - Tessellation on (gfx_tesselation): its rigid objects (vs 9AEE504E, Attila's too) in the rays only through Rarer Objects in the Rays (round 2), without the displacement; no trace with tessellation on yet.
 - Settings other than ATN's draw other builds of shaders this mod replaces, which Attila doesn't replace either: the point lights with point shadows (32: no torch shadows from the rays; the shared torch step), the tone mappers "with_bloom_and_gamma" and the MSAA fog and lights (tools/tw/thrones/par_th_models/models.txt).

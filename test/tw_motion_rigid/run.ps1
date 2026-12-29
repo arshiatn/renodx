@@ -106,6 +106,9 @@ $Controls = @(
   @{ Name = 'surface_tdd_sm5_early'; Part = 'surface'; With = 'surface_wrong_normal' },
   @{ Name = 'surface_tdd_sm41_early'; Part = 'surface'; With = 'surface_wrong_normal' },
   @{ Name = 'surface_tdd_sm4_first'; Part = 'surface'; With = 'surface_wrong_normal' },
+  @{ Name = 'surface_of_nothing'; Part = 'surface'; File = 'fog_layers.hpp'; From = 'if (fog == nullptr) return {};'; To = 'if (PLANTED(surface_of_nothing) && code.empty()) return {0};
+  if (fog == nullptr) return {};' },
+  @{ Name = 'surface_of_our_bytes'; Part = 'surface'; File = 'fog_layers.hpp'; From = 'patched.after.data() == code.data()) return patched.before;'; To = 'patched.after.data() == code.data()) return (PLANTED(surface_of_our_bytes) ? patched.after : patched.before);' },
   @{ Name = 'surface_not_cleared'; Part = 'surface'; From = 'native->ClearRenderTargetView(depth.Get(), NOT_DRAWN.data());'; To = 'if (!PLANTED(surface_not_cleared)) native->ClearRenderTargetView(depth.Get(), NOT_DRAWN.data());' },
   @{ Name = 'motion_not_cleared'; Part = 'surface'; From = '  internal::ClearMotion(native.Get(), &objects);'; To = '  if (!PLANTED(motion_not_cleared)) internal::ClearMotion(native.Get(), &objects);' },
   @{ Name = 'motion_cleared_late'; Part = 'surface'; From = "  if (!objects.motion_cleared) {`n    ClearMotion"; To = "  if (PLANTED(motion_cleared_late) || !objects.motion_cleared) {`n    ClearMotion" },

@@ -9,7 +9,8 @@
 // B8 a hull and a sea (2BD86A89) drawn over the river after it: no lobe there, Ray Reconstruction's guides there and off the water byte for byte what they
 //    are without the lobe (with <parent's guides>: what the parent's shader writes); the river's have the mean's normal and the waves' width, and
 //    where no ray is traced the hit distance of the water as the player set it (the sky's, 65504), however wide the waves.
-// B9 Softer Water off, row on, no Ray Reconstruction: the request has the water's positions, the lobe and the player's samples.
+// B9 Softer Water off, row on, no Ray Reconstruction: the request has the water's positions, the lobe and the player's samples, and the next
+//    frame's compares with the water's places, not with the river bed's.
 // B13 the sky along the rays: row on, the request asks for whole reflections with the cube's size and a count that grows, no Own ReSTIR beside them, and
 //    the bridge's six slices are the cube's mip 0, every texel's bits. A refusal: split in the same frame, not asked again until the textures are made
 //    again. Row off, a cube over 512, or no depth of the water: split; without that depth its lobe is not asked either.
@@ -1389,9 +1390,10 @@ void MakeAsTheGame() {
     const auto made = made_by_the_game::Make(&game_device, GameCode(game_folder, hash), reshade::api::pipeline_stage::pixel_shader, hash,
                                              {builds::OnInitWater, faults_p34::OnInitWater, faults_p35::OnInitWater, faults_p36::OnInitWater, faults_p37::OnInitWater});
     const bool shadowed = std::ranges::find(twattila::forward_shadows::BATTLE_WATER, hash) != twattila::forward_shadows::BATTLE_WATER.end();
-    Bar(made.patched[2] == shadowed && made.patched[3] && !made.patched[4] && made.patched[6],
-        std::format("B24 {:08X} as the game gets it: render scale {}, sun shadow {}, water {}, grass {}, drawn surface {}", hash, made.patched[1], made.patched[2], made.patched[3],
-                    made.patched[4], made.patched[6]));
+    using namespace made_by_the_game;
+    Bar(made.patched[FOG_STRENGTH] == std::ranges::binary_search(twattila::fog_layers::LAYERS, hash) && made.patched[SUN_SHADOW] == shadowed && made.patched[WATER] && !made.patched[GRASS] && made.patched[DRAWN_SURFACE],
+        std::format("B24 {:08X} as the game gets it: fog strength {}, render scale {}, sun shadow {}, water {}, grass {}, drawn surface {}", hash, made.patched[FOG_STRENGTH],
+                    made.patched[RENDER_SCALE], made.patched[SUN_SHADOW], made.patched[WATER], made.patched[GRASS], made.patched[DRAWN_SURFACE]));
     Must(device->CreatePixelShader(made.code.data(), made.code.size(), nullptr, scene.pixels[hash].ReleaseAndGetAddressOf()), "a river shader as the game gets it");
   }
   scene.bind_more = BindStanding;
@@ -1857,6 +1859,10 @@ void AmountTests(ID3D11ShaderResourceView* sky) {
                                          .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .ComparisonFunc = D3D11_COMPARISON_NEVER, .MaxLOD = D3D11_FLOAT32_MAX};
   ComPtr<ID3D11SamplerState> point;
   Must(device->CreateSamplerState(&point_desc, point.GetAddressOf()), "a sampler");
+  auto smooth_desc = point_desc;
+  smooth_desc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+  ComPtr<ID3D11SamplerState> smooth;
+  Must(device->CreateSamplerState(&smooth_desc, smooth.GetAddressOf()), "a sampler");
   struct Target {
     ComPtr<ID3D11RenderTargetView> writes;
     ComPtr<ID3D11ShaderResourceView> reads;
@@ -1906,6 +1912,10 @@ void AmountTests(ID3D11ShaderResourceView* sky) {
          {gbuffer.views[0].Get(), gbuffer.views[1].Get(), material.Get(), depth_view.Get(), sky, scene.white.Get(), nullptr, scene.white.Get(), stencil_view.Get(), scene.white.Get()},
          {camera_constants.Get(), scene.shadow_constants.Get(), pass_constants.Get()});
     context->PSSetShader(pass_shader.Get(), nullptr, 0);
+    // By hand, where the game leaves this slot empty: ssr_nvidia.hpp's OnReflectionDraw binds the sampler only for NVIDIA's or AMD's method, and
+    // under Game's (as here) ssr01 is drawn without it. That is right: the shader reads through it only where rt_reflection_flags.z is 1, which the
+    // same function alone sets, and an empty slot is D3D11's default sampler, linear and clamped as ours. So B11 proves nothing about that empty slot.
+    context->PSSetSamplers(nv::internal::CHAIN_SAMPLER_SLOT, 1, smooth.GetAddressOf());
     rt::PrepareReflectionDraw(&commands, true);
     context->Draw(3, 0);
     rt::OnReflectionDrawn(&commands);
@@ -2034,10 +2044,6 @@ void AmountTests(ID3D11ShaderResourceView* sky) {
     const auto code = GameCode(game_folder, nv::BLUR_SHADERS[index]);
     Must(device->CreatePixelShader(code.data(), code.size(), nullptr, game_blurs[index].GetAddressOf()), "a blur of the game's");
   }
-  auto smooth_desc = point_desc;
-  smooth_desc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-  ComPtr<ID3D11SamplerState> smooth;
-  Must(device->CreateSamplerState(&smooth_desc, smooth.GetAddressOf()), "a sampler");
   constexpr std::array<float, 4> FULL_BLUR = {0.f, 0.98f, 0.5f, 1.f};
   const auto full_blur_constants = Constants(FULL_BLUR.data(), sizeof(FULL_BLUR));
   using Float4 = std::array<float, 4>;
@@ -2411,6 +2417,8 @@ void RequestTests() {
   rt::internal::host.guides_written = [] { return true; };
   rt::internal::water_lobe_written = &builds::Written;
   constexpr uint32_t SAMPLES = 3;
+  bridge.places_count = 3;
+  bridge.rt_places.fill(bridge.rt_positions);
   const auto ask = [&](bool far_water, bool river) {
     NextFrame();
     frame.lobe_target = far_water ? lobe_target.Get() : nullptr;
@@ -2426,6 +2434,9 @@ void RequestTests() {
     runtime.settings.far_water = far_water;
     runtime.settings.reflection_samples = SAMPLES;
     shared.rt_path_flags = shared.rt_reflection_flags = shared.rt_path_samples = 0;
+    // The trace and the Light Bounce of the frame, over the bed.
+    bridge_ns::TakePlaces(frame.number);
+    bridge.places_turn.ForPaths(frame.number);
     rt::Reflections(context.Get(), scene.bed_depth.Get());
     frame.lobe_target = lobe_target.Get();
     const bool positions = (shared.rt_path_flags & bridge_ns::RT_REFLECTIONS_WATER_POSITIONS) != 0;
@@ -2435,6 +2446,10 @@ void RequestTests() {
   };
   const auto [positions, lobe, samples, text] = ask(true, true);
   Bar(positions && lobe && samples == SAMPLES, "B9 row on, Softer Water off: " + text);
+  const uint32_t water_places = bridge.places_turn.water.texture;
+  ask(true, true);
+  Bar(bridge.places_turn.water_kept && water_places != bridge_ns::RT_PLACES_NONE && shared.rt_places_last == water_places,
+      std::format("B9 the next frame: it compares with places {}, the water's were {}", shared.rt_places_last, water_places));
   const auto [dry_positions, dry_lobe, dry_samples, dry_text] = ask(true, false);
   Bar(dry_positions && !dry_lobe && dry_samples == SAMPLES, "B9 row on, no river in the frame: " + dry_text);
   const auto [off_positions, off_lobe, off_samples, off_text] = ask(false, true);

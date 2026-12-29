@@ -124,10 +124,10 @@ struct LocalLight {
 // they count (dlaa_helper rt_d3d12.hpp PathConstants' samples [NV: RTXPT Rtxpt\SampleUI.h:164 ActualSamplesPerPixel]).
 constexpr const char* LIGHT_BOUNCE_RAYS_TOOLTIP =
     "More rays: less noise. Heavier.\n"
-    "With path tracing they count while Ray Reconstruction is on: else it traces one ray and shares it (NVIDIA's way).";
+    "With path tracing they count while Ray Reconstruction is on: else, and with ReSTIR PT, it traces one ray (NVIDIA's way).";
 constexpr const char* RAYS_A_PIXEL_GI_TOOLTIP =
     "Global Illumination takes the extra rays (up to 16 a pixel). The heaviest.\n"
-    "Path tracing without Ray Reconstruction keeps one ray (NVIDIA's way).";
+    "Path tracing without Ray Reconstruction, and ReSTIR PT, keep one ray (NVIDIA's way).";
 
 // Ray-Traced Smoke Shadow Quality's highest step, Rays: Maximum (Settings::smoke_quality).
 constexpr uint32_t SMOKE_QUALITY_MAXIMUM = 5;
@@ -207,14 +207,17 @@ struct Settings {
   bool reflection_fog = false;
   bool reflection_graze = false;  // Grazing-Angle Reflections (Experimental): dlaa_bridge.h RT_REFLECTION_GRAZE
   bool reflection_material = true;  // Shine on Rough Surfaces: NVIDIA's (dlaa_bridge.h RT_REFLECTION_MATERIAL), else the game's look
+  uint32_t reflection_limit = 0;    // dlaa_bridge.h RT_REFLECTION_LIMIT_SHIFT's number, 0 where the paths bring the shine
+  uint32_t reflection_faint = 0;    // Skip Faint Reflections (Test), with NVIDIA's shine: anti_aliasing.hpp SHINE_MARKS_NVIDIA, _FAINT, _SHARE
   // The local lights' shadows (bridge v9): of the lights the game's light draws had (AddLocalLight) the last frame's
   // nearest and brightest go with the trace; their lit bits and positions for the light draws: BindLocalLights. At most
   // `light_count` of them (v31: up to RT_ALL_LIGHTS, each 8 x 8 tile its own RT_MAX_LIGHTS), those within `light_range`
-  // metres of the camera (0: any distance).
+  // metres of the camera (0: any distance). Without `torches_on_surfaces` none of them, for fog, smoke and the paths alone.
   bool local_lights = false;
+  bool torches_on_surfaces = true;
   uint32_t light_count = dlaa_bridge::RT_MAX_LIGHTS;
   float light_range = 0.f;
-  bool all_lights = false;  // Torch and Fire Lights "All": light_count is 128, the helper gets the whole list too
+  bool all_lights = false;  // light_count is 128 and the helper gets the whole list too (RT_LIGHT_LIST's builds)
   // The light draws' torches are read: with `local_lights`, and for the paths alone where the rays trace no torch shadows (the light
   // draws then keep the look they have, and the helper gets the whole list): their row, or ReSTIR PT (bounce_pt_full).
   bool lights_collected = false;
@@ -235,10 +238,6 @@ struct Settings {
   bool fast_leaves = false;
   float grass_shadow_range = 0.f;
   float grass_range = 0.f;
-  // Grass Shadow Fix (Experimental, off: bridge RT_SCENE_GRASS_NEAREST_BLOCKER, the nearest blade, NVIDIA's one nearest hit a
-  // ray [NV: NRD-Sample TraceOpaque.cs.hlsl:677-692]): on, NRD's soft shadow edge in grass from the first blade the sun's
-  // ray meets.
-  bool grass_shadow_fix = false;
   // Units Ray Tracing Range (Experimental; older helpers ignore it): units farther than these metres are out of the scene
   // (0: all in).
   float units_range = 0.f;
@@ -297,7 +296,7 @@ struct Settings {
   uint32_t bounce_history = 0;
   // Importance-Sampled Torch Shadows (Experimental): two shadow rays a pixel toward the local lights, picked by their light.
   bool light_importance = false;
-  // Steady Torch Shadows (Experimental): every light a pixel reaches traced every frame, each soft ray to the same disk point.
+  // Steady Torch Shadows (Experimental): every light a pixel reaches traced every frame, with sharp edges.
   bool light_steady = false;
   // With path-traced Light Bounce (helper111, bridge RT_LIGHTS_IN_BOUNCE): Torch and Fire Light in the Light Bounce (the
   // first 32 lights' light and shadow from ReSTIR GI's reuse, one light a bounce texel, the game's light shaders adding none of it), or
@@ -316,7 +315,9 @@ struct Settings {
   // Path-Traced Torch Light (bridge RT_DI_LIGHTS, with Ray Reconstruction or ReSTIR PT's NRD, and the lights traced; Host::torch_di_ask's
   // hosts): the torches' and fires' direct light from RTXDI's sampled rays where many overlap. Experimental, off.
   bool torch_di = false;
+  bool keep_last_scene = true;  // Keep Last Frame's Scene (bridge RT_SCENE_KEEP_LAST)
   uint32_t torch_quality = 0;  // Torch Light Quality, the bridge's number (RT_DI_TORCH_QUALITY_SHIFT)
+  uint32_t torch_lists = 0;    // Torch Lists (RT_DI_TORCH_LISTS_SHIFT); not sent with ReSTIR PT, whose torches RTXDI picks
   // Torch Light "Real" (dlaa_bridge.h RT_LIGHT_REAL; torch_falloff.hlsli): every torch a sphere light as RTX Remix makes one, its
   // light without an end, so with all_lights. `torch_brightness`: on each torch's colour, 1 as Remix ships
   // [NV: dxvk-remix rtx_light_utils.cpp:181 lightConversionIntensityFactor]. In effect: TorchReal.
@@ -366,6 +367,7 @@ struct Settings {
   bool guides_rewritten = false;  // its colour guides hold more than the surfaces' colours after it ran (anti_aliasing.hpp LastGuidesAsked)
   bool start_past = false;     // dlaa_bridge.h RT_START_PAST
   bool sheets_unselfed = false;  // dlaa_bridge.h RT_SHEETS_UNSELFED
+  uint32_t smooth_edges = 0;     // Smooth Shadow Edges: dlaa_bridge.h RT_SMOOTH_EDGES_VALUE
   // The lit particles streamed out with no ray tracing (smoke_map.hpp: any GPU, no helper).
   bool stream_particles = false;
   // The game's sun shadow map gets no casters (InstallShadowsOnly; with the ray-traced sun shadows): the rays alone cast.
@@ -381,6 +383,8 @@ struct Settings {
   bool debug_log = false;
   // Sprite Soldier Shadows: the flat far soldiers in the scene (SceneShader::sun_facing).
   bool sprite_shadows = false;
+  // Its Every Ray: every other ray meets them too, turned to it (RT_SCENE_SPRITES_EVERY_RAY; SceneShader::standing_cards).
+  bool sprite_every_ray = false;
   bool far_tree_shadows = false;
   bool terrain_outside_view = false;
   // The tessellated draws' triangle count read when the GPU has it, a frame or more late, in place of waiting for it at the trace.
@@ -537,6 +541,9 @@ struct SceneShader {
   // Placed, and the game draws it moving (last rows in its vertex shader: a soldier's weapons and armour): its rows every frame, none kept.
   bool moving = false;
   bool terrain = false;
+  // Its vertices follow the camera (Attila's ground, lifted by the distance to it), so a capture holds for its frame alone: taken
+  // every frame whatever the draw's vertex buffers are. Not `dynamic`, which gives a draw the units' share too.
+  bool follows_camera = false;
   bool dynamic = false;
   bool severed = false;  // its capture versions give the game's cut in the corner's fourth number (RT_SEVERED)
   bool foliage = false;
@@ -559,6 +566,7 @@ struct SceneShader {
   // campaign billboards: their shroud at t0).
   UINT sun_slot = 0;
   bool far_tree = false;  // a far tree's billboard (with sun_facing)
+  bool standing_cards = false;  // sprite soldiers whose capture keeps RT_STANDING_CARDS' corners (with sun_facing)
   bool still = false;       // placed foliage without wind (the campaign's trees): no swaying copies
   // Its alpha test's cut-off where it isn't 0.5 (Troy's campaign trees: 0.01). 0: 0.5.
   float alpha_cutoff = 0.f;
@@ -748,6 +756,9 @@ struct Host {
   // Empty: OnFogDraw writes nothing.
   std::span<const uint8_t> fog_numbers;
   const float* fog_strength = nullptr;
+  // rt_ground's code: the colour of the ground under the horizon, for the reflections without a ray of their own (Settings::reflection_limit).
+  // Empty: the sky there alone, and no such limit.
+  std::span<const uint8_t> ground_colour;
   // The game's fog shader reads the fog march (rt_fog.hlsli TWATTILA_FOG_MARCH): the Fog Light row, and b10 at the fog's draws.
   bool fog_march = false;
   // A row (0: off) for placed draws in a clip-space game; off, they are captured every frame. Null: always placed.
@@ -855,15 +866,14 @@ namespace internal {
 
 // The sun as one more light of the torches' memory in frames of unified path tracing (dlaa_bridge.h RT_DI_SUN; R-2545) [NV: RTXDI
 // FullSample SceneRenderer.cpp:1120-1140, LightingPasses.cpp:680-690]. False until ALL of these are in:
-// 1. last frame's scene for the temporal ray (R-2520): its steps K1, K2, K3 (no last scene, no sun in the memory) and K5 (the
-//    add-on's RT_SCENE_KEEP_LAST);
-// 2. the question for room before the sun's memory is made;
-// 3. the first surface's sky in the same memory: the sun alone costs the memory and four passes by day for one light and gives no
-//    better picture than the exact ray;
-// 4. the shared textures and the torches' memory at the render size;
-// 5. the proof through the real helper (brief A3, C4), with the RT / PT preset's own rows too (the smoke's shadow map, Coloured Shadows):
+// 1. last frame's scene for the temporal ray (R-2520; K1, K2, K3 and K5 are in): its rows on the card;
+// 2. the proof through the real helper (brief A3, C4), with the RT / PT preset's own rows too (the smoke's shadow map, Coloured Shadows):
 //    the sun draws' mean light within 0.5 % of the exact rays', the memory given back within 16 MB, the card's idle time from the trace's
 //    end to the light request's start read; and where the helper refuses the sun, today's sun whole, its colour too (Occlusion).
+// In already: the first surface's sky in the same memory, by the surface's ray and by its map (without it the sun alone costs the memory
+// and four passes by day for one light and gives no better picture than the exact ray); the question for all the sun's room before
+// anything is made (the helper's trace); the shared textures at the render size (R-2535); with Sky Light at NVIDIA's the game's sky cube
+// in the light request too, so that the first surface and the paths have one sky in the frame the game draws its own anew (TakeSkyPicture).
 // RENODX_TW_TEST_SUN_IN_MEMORY=1 (a test switch): on without them.
 constexpr bool SUN_IN_MEMORY = false;
 inline bool SunInMemory() {
@@ -1193,7 +1203,7 @@ struct DeviceObjects {
   ComPtr<ID3D11Buffer> real_light_constants;
   std::array<float, 4> real_light_row = {};
   ComPtr<ID3D11ShaderResourceView> no_lit_bits;
-  light_table::CardTable light_table;  // Torch and Fire Lights "All": the place table (rt_light_table.h)
+  light_table::CardTable light_table;  // the whole list's place table (rt_light_table.h)
   ComPtr<ID3D11Buffer> reflection_flags;  // rt_reflection.hlsli's rt_reflection_flags (BindReflections)
   // The game's lighting constants with some of them at 0, made once a frame (rt_scene.hpp LightingWithout).
   struct LightingCopy {
@@ -1217,6 +1227,7 @@ struct DeviceObjects {
   ID3D11Resource* fog_sky_resource = nullptr;            // held by `fog_sky_faces` (null without it)
   uint32_t fog_sky_side = 0;                             // its faces' side
   ComPtr<ID3D11ComputeShader> light_copy_shader;  // Host::light_copy's, made at its first R16G16B16A16F light buffer
+  ComPtr<ID3D11ComputeShader> ground_colour_shader;  // Host::ground_colour's, made at the first pass that asks a limit
   ComPtr<ID3D11ComputeShader> fog_numbers_shader;  // Host::fog_numbers', made at its first fog draw
   ComPtr<ID3D11Texture2D> combined;
   ComPtr<ID3D11ShaderResourceView> combined_srv;
@@ -1821,8 +1832,9 @@ struct Runtime {
     bool over_old = false;
     uint32_t triangles_before = 0;
 #ifdef TWATTILA_HIT_MATERIALS
-    bool corners_before = false;  // held.corners before that capture
     rt_material::Surfaces::Held held;  // its materials
+    uint64_t values_frame = 0;         // its corners' values were streamed beside a draw in this frame
+    bool corners_before = false;       // held.corners before its last capture that went out
 #endif
   };
   std::unordered_map<uint64_t, Known> known;
@@ -1913,6 +1925,10 @@ struct Runtime {
   gtl::flat_hash_map<uint64_t, std::vector<BufferRange>> mesh_ranges;
   object_places::Budget mesh_budget;
   std::chrono::steady_clock::time_point mesh_budget_time;
+#ifdef TWATTILA_HIT_MATERIALS
+  object_places::Budget values_budget;  // of the meshes that stand and get their corners' values
+  std::chrono::steady_clock::time_point values_budget_time;
+#endif
   Camera object_camera;  // the main view's in frame object_camera_frame
   uint64_t object_camera_frame = 0;
   uint32_t middles_told = 0;   // Log Details: boxes' middles beside the game's own, once
@@ -1967,7 +1983,7 @@ struct Runtime {
   // objects.light_constants, b12) and whether it did.
   std::vector<LocalLight> lights_drawn;
   std::vector<LocalLight> lights_last;
-  // Torch and Fire Lights "All": every torch of the last readback and those that left the view (kept_lights.hpp); the list as sent.
+  // The whole list: every torch of the last readback and those that left the view (kept_lights.hpp); the list as sent.
   kept_lights::LightHistory<LocalLight> light_history;
   std::vector<dlaa_bridge::RtLight> listed_lights;
   std::vector<std::array<float, 4>> lights;
@@ -2028,6 +2044,7 @@ struct Runtime {
   uint64_t sun_drawn_frame = UINT64_MAX;  // the last frame the game drew its sun, also without the bridge (RaysShadowTheSun)
   uint64_t combined_frame = UINT64_MAX;   // the frame `combined` was made in
   uint64_t ambient_frame = UINT64_MAX;    // the frame an ambient occlusion pass took the traced ambient visibility
+  uint64_t trace_left_frame = UINT64_MAX;  // the frame whose ambient occlusion pass left the trace to the first sun draw
   uint64_t debug_ambient_frame = UINT64_MAX;  // the frame the game's AO pass drew into objects.debug_ambient
   float debug_ambient_mapping = 1.f;          // where its sun draws read it (KeepDebugAmbient), against a pixel's share of the picture
   // The frame the sun texture's texels 10 to 13 were written in (OnFogDraw). A whole frame without a fog draw: Trace takes their
@@ -2072,6 +2089,7 @@ struct Runtime {
   std::chrono::steady_clock::time_point sky_cover_missing = {};  // a battle's fog, and no cover for its sky: since then
   std::string_view whole_missing;         // what the last frame's whole reflections lacked, as logged
   bool light_copy_logged = false;
+  bool ground_missing_logged = false;
   bool light_missing_logged = false;
   // Path-Traced Ambient: on once the paths ran PATH_AMBIENT_FRAMES in a row with the game's ambient (the helper learns
   // the scale from its ambient cube to the screen's light meanwhile), the paths' frames so far.
@@ -2095,6 +2113,7 @@ struct Runtime {
   UINT ambient_slot = 0;
   PositionConstants positions = {};       // the trace's positions pass's (the reflection pass runs it again for the water)
   std::array<float, 4> eye = {};          // the eye those places are from, w 1 (the requests' rt_eye); 0: the map's origin
+  bool faces_drawn = false;               // that pass read the drawn faces: a sprite soldier's pixel is marked (RT_SCENE_SPRITES_EVERY_RAY)
   std::array<float, 4> drawn_jitter = {};  // with it, the requests' rt_jitter
   ComPtr<ID3D11ShaderResourceView> game_ao;  // the AO it was made from, null: none bound (compared only; to the present: Update)
   std::array<UINT, 2> traced_size = {};   // the render size traced
@@ -2177,24 +2196,13 @@ static std::atomic_bool active = false;
 static std::atomic_bool whole_ready = false;
 // NVIDIA's Sky Light is asked and the last Light Bounce had no sky cube for it: Game's Look in its place (the page's note).
 static std::atomic_bool sky_picture_missing = false;
-// Torch and Fire Lights "All" is on: the light readback turns at the trace too (rt_scene.hpp TurnLightRingBeforeTrace).
+// The whole list is asked: the light readback turns at the trace too (rt_scene.hpp TurnLightRingBeforeTrace).
 static std::atomic_bool all_lights_wanted = false;
 // The settings ask for real torches (Update); TorchReal says whether they are.
 static std::atomic_bool torch_real_wanted = false;
 
-// The torches' light goes to NVIDIA's NRD, with ReSTIR PT's (Update: NRD asked, the torches too, and the helper has not said it can not).
+// The torches' light goes to NVIDIA's NRD (Update: no Ray Reconstruction, the torches asked, and the helper has not said it can not).
 static std::atomic_bool torch_pair_wanted = false;
-
-// The other Light Bounces' torches too: not until their pictures are judged (R-2412 step 8). RENODX_TW_TEST_NRD_PAIR=1 asks it while a
-// recording is made.
-inline bool PairOnHybrid() {
-  static const bool on = [] {
-    std::array<char, 2> value = {};
-    return dlaa_bridge::RecorderAsked()
-           && GetEnvironmentVariableA("RENODX_TW_TEST_NRD_PAIR", value.data(), static_cast<DWORD>(value.size())) == 1 && value[0] == '1';
-  }();
-  return on;
-}
 
 inline bool TorchPairAsked() {
   return torch_pair_wanted.load(std::memory_order_relaxed) && !dlaa_bridge::bridge.reconstructing && dlaa_bridge::bridge.options.torch_di;
@@ -2244,7 +2252,7 @@ inline bool MarchesTorches(const Settings& settings) {
 // The air then needs every torch, whatever the surfaces take: the list is kept, b9 written in a frame that draws no torch, and sent.
 inline bool AirKeepsTorches(const Settings& settings) { return StoresSmokeLight(settings) || MarchesTorches(settings); }
 
-// The torches' whole list is there for every pick (bridge RT_LIST_WHOLE): ReSTIR PT in the hybrid, Torch and Fire Lights "All", or
+// The torches' whole list is there for every pick (bridge RT_LIST_WHOLE): ReSTIR PT in the hybrid, `all_lights`, or
 // where the rays trace no torch shadows and the paths alone ask the torches. Else it is the smoke's alone (RT_LIST_SMOKE), or none is
 // kept.
 inline bool ListedWhole(const Settings& settings) {
@@ -2252,7 +2260,7 @@ inline bool ListedWhole(const Settings& settings) {
 }
 
 // Whether the torches' picks can come from the tiles' lists: only there does a pixel's count of torches decide between the memory and the game's
-// own light, and the trace needs the cloth's marks for it (dlaa_helper rt_lights_pixel.hlsli `sheet`). Under Torch and Fire Lights "All" too: the
+// own light, and the trace needs the cloth's marks for it (dlaa_helper rt_lights_pixel.hlsli `sheet`). With the whole list asked too: the
 // helper falls back to them in a frame whose whole list or its cells have no room (rt_d3d12.hpp `lights_all`), known there alone.
 inline bool TilesPickTorches(const Settings& settings) { return settings.torch_di && settings.local_lights; }
 
@@ -2510,6 +2518,11 @@ inline bool UnifiedExpected() {
          || (runtime.settings.unified && runtime.settings.path_tracing && !dlaa_bridge::bridge.reconstruction_answered && ReconstructionExpected(runtime.settings));
 }
 
+// ReSTIR PT is chosen and rests, for the helper has no denoiser for it (PairRefused). Under the lock.
+inline bool UnifiedWaits() {
+  return runtime.settings.unified && runtime.settings.path_tracing && !dlaa_bridge::bridge.reconstructing && PairRefused();
+}
+
 // This frame's DI request, under the lock: NRD's as its trace's was. `before_bounce`: the Light Bounce's request goes out next.
 inline bool RequestDi(ID3D11DeviceContext* native, dlaa_bridge::DiRequest request, bool before_bounce) {
   const CpuTime requested(runtime.timed ? &runtime.costs.di_request_ticks : nullptr);
@@ -2531,19 +2544,22 @@ inline bool SharesSamples(const Settings& settings, bool reconstructed, bool uni
   return !reconstructed || unified || settings.lights_in_bounce || settings.light_ratio || (settings.reflections && settings.reflection_reuse);
 }
 
-// Whether the trace request reads this frame's G-buffer guides, written before it (Host::trace_guides or guides_before_trace;
-// anti_aliasing's Settings::trace_guides makes and allows them): Half Resolution (NVIDIA)'s AO normal [NV: RTXPT 1.9.0 RTAOTrace.hlsl:66],
+// Whether the trace request reads this frame's G-buffer normal: Half Resolution (NVIDIA)'s AO [NV: RTXPT 1.9.0 RTAOTrace.hlsl:66],
 // and with NRD (`nrd`) the normal its rays are spread around and its denoisers read [NV: NRD-Sample TraceOpaque.cs.hlsl:518, sandbox 515d0d5],
 // for the AO, the sun and the path-traced Light Bounce's SH mode; for the sun at Built-in too (BuiltInSoftSun's `reconstructed`).
-// Coloured Shadows look a cloth's colour up in the last frame's guides (rt_sun.hlsli ThinColour): in new ones where the last frame's
-// were rewritten for Ray Reconstruction (Settings::guides_rewritten).
-// AMD FSR Ray Regeneration reads them for every signal, the rays' Light Bounce too
+// AMD FSR Ray Regeneration reads the guides for every signal, the rays' Light Bounce too
 // [AMD: ffx_denoiser.h ffxDispatchDescDenoiser: normals, specularAlbedo, diffuseAlbedo].
-// The torches picked from the tiles' lists read the cloth's mark in them (TilesPickTorches).
-inline bool TraceTakesGuides(const Settings& settings, bool nrd, bool reconstructed) {
-  return (settings.ambient_occlusion && settings.ambient_half) || BuiltInSoftSun(settings, reconstructed) || TilesPickTorches(settings)
-         || (settings.coloured_shadows && settings.guides_rewritten)
+inline bool TraceReadsNormals(const Settings& settings, bool nrd, bool reconstructed) {
+  return (settings.ambient_occlusion && settings.ambient_half) || BuiltInSoftSun(settings, reconstructed)
          || (nrd && (settings.ambient_occlusion || settings.sun_shadows || (settings.light_bounce && (settings.path_tracing || settings.ray_regeneration))));
+}
+
+// Whether it reads this frame's G-buffer guides, written before it (Host::trace_guides or guides_before_trace; anti_aliasing's
+// Settings::trace_guides makes and allows them): for that normal; for the cloth's mark, which the torches picked from the tiles' lists read
+// (TilesPickTorches; no decal changes it); and for Coloured Shadows, which look a cloth's colour up in the last frame's guides (rt_sun.hlsli
+// ThinColour): in new ones where the last frame's were rewritten for Ray Reconstruction (Settings::guides_rewritten).
+inline bool TraceTakesGuides(const Settings& settings, bool nrd, bool reconstructed) {
+  return TraceReadsNormals(settings, nrd, reconstructed) || TilesPickTorches(settings) || (settings.coloured_shadows && settings.guides_rewritten);
 }
 
 // A mesh in the scene drawn this frame (its key), for the helper. Past RT_DRAWN the helper is not told: it takes those
@@ -3797,7 +3813,7 @@ void Capture(Context& command, const SceneShader& shader) {
   // with a record version by its first one (by its geometry it was a new mesh again and again; its instances' stream is
   // placed), any other by any (the terrain draws its pieces from a dynamic instance stream refilled in the same places:
   // keyed by it, pieces of earlier views stayed in the scene, black bands, pulsing shadows, ATN 2026-10-28).
-  bool dynamic = shader.dynamic || (shader.dynamic_row != nullptr && *shader.dynamic_row != 0.f)
+  bool dynamic = shader.dynamic || shader.follows_camera || (shader.dynamic_row != nullptr && *shader.dynamic_row != 0.f)
                  || (host.placed_row != nullptr && *host.placed_row == 0.f && !shader.rows_shader.empty());
   BoundInput input(native, shader.hash);
   if (StateCheck()) {
@@ -4234,6 +4250,9 @@ void Capture(Context& command, const SceneShader& shader) {
   // turn dropped the old level up to 3 frames before the new one's turn (ATN: shadows gone and back at each change).
   bool place = false;
   bool new_still = false;  // a still mesh to capture that the helper has not, or has in its shape before
+#ifdef TWATTILA_HIT_MATERIALS
+  const rt_material::Surfaces::Streamed* added_values = nullptr;  // of a placed mesh that gets its corners' values beside this draw
+#endif
   size_t full_share = SHARE_NAMES.size();  // the first of its shares that is full (none: their count)
   // Compact (v16): its mesh's blocks in place of its triangles, once its set is made and can go with this frame's trace;
   // what it takes of the vertex texture and the helper's frame. A placed draw of leaves sways (`sway`): its blocks besides
@@ -4604,6 +4623,28 @@ void Capture(Context& command, const SceneShader& shader) {
     if (traced && dynamic) {
       Count(CENSUS_DYNAMIC);
     }
+#ifdef TWATTILA_HIT_MATERIALS
+    // Grass and the campaign's plants without their corners' values: captured whole once more, over the one that stands, at the frame's first
+    // draw [OURS OP-569: an instance's rows turned their vectors, so those words and the build rows must come from one capture].
+    if (const auto known = ((placed && !dynamic && !cascade_draw && rt_material::surfaces.On()) ? runtime.known.find(key) : runtime.known.end());
+        known != runtime.known.end() && !known->second.gone && !known->second.held.corners && known->second.frame != runtime.frame && !runtime.captured_keys.contains(key)) {
+      const auto* const whole = rt_material::surfaces.ShadersOf(shader.hash);
+      const uint32_t corners = ((mesh != runtime.cluster_meshes.end() && mesh->second.kept && mesh->second.rewritten_frame == 0) ? mesh->second.kept_count : vertex_count);
+      if (whole != nullptr && (cut_out ? whole->cut_out : whole->capture).output && !runtime.values_budget.Full()
+          && rt_material::surfaces.WholeFits(*whole, renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader, &command.bound_state_cache),
+                                             corners, runtime.captures.size())
+          && (clip_captures ? runtime.world_vertices : runtime.captured_vertices + runtime.tessellated_reserved) + corners + row_texels <= MAX_VERTICES
+          && (kept_mask == nullptr ? !shader.foliage
+                                   : (runtime.objects.device != nullptr
+                                      && MaskOf(native, kept_mask, read_mask_resource(), shader, mask_limit, mask_modes).value_or(Mask{}).word != 0))
+          && (host.main_view == nullptr || host.main_view(native))) {
+        known->second.gone = true;
+        known->second.reshaped = true;
+        known->second.captured_again = false;
+        runtime.values_budget.taken += corners / 3;
+      }
+    }
+#endif
     // A dynamic draw is never a known mesh: not looked up.
     if (const auto known = (dynamic ? runtime.known.end() : runtime.known.find(key)); known != runtime.known.end() && !known->second.gone) {
       if (traced) {
@@ -4676,9 +4717,21 @@ void Capture(Context& command, const SceneShader& shader) {
         sway = false;
         sway_answer = SCENE_NOT_ASKED;
       }
+      bool in_turn = (key + runtime.frame) % PLACE_TURNS == 0;
+#ifdef TWATTILA_HIT_MATERIALS
+      // It stands without its corners' values (the materials came after it): they are streamed beside this draw's rows, and this frame's
+      // other draws of it bring their surfaces too.
+      if (const auto* const standing = ((rt_material::surfaces.On() && !cascade_draw && !seen.held.corners) ? rt_material::surfaces.ShadersOf(shader.hash) : nullptr);
+          standing != nullptr && rt_material::OwnCorners(standing->layout) && !runtime.captured_keys.contains(key) && seen.values_frame != runtime.frame
+          && seen.triangles * 3 == vertex_count && !runtime.values_budget.Full() && rt_material::surfaces.AddedFit(vertex_count)) {
+        const auto& version = (plant != nullptr ? standing->rest[plant->upright ? 1 : 0] : (cut_out ? standing->cut_out : standing->capture));
+        added_values = (version.output ? &version : nullptr);
+      }
+      in_turn = in_turn || added_values != nullptr || seen.values_frame == runtime.frame;
+#endif
       // An Unreal draw goes in every frame: its fades run by time, not by the camera.
       if (!sway && !moving && !corners_wanted && !once_wanted && shader.layout == nullptr && !seen.all_draws && !runtime.camera_moving && seen.instances <= seen.last_instances
-          && (key + runtime.frame) % PLACE_TURNS != 0 && !runtime.captured_keys.contains(key)) {
+          && !in_turn && !runtime.captured_keys.contains(key)) {
         // Drawn all the same (RT_DRAWN_PLACED: its kept instances stay; not in the frame that captures its mesh once more, which the helper
         // builds at another place).
         if (seen.Drawn(runtime.frame)) {
@@ -4991,6 +5044,7 @@ void Capture(Context& command, const SceneShader& shader) {
                          // Sprite soldiers and far trees let no light through where a path meets them, as grass.
                          | ((shader.grass || shader.sun_facing) ? dlaa_bridge::RT_GRASS : 0u)
                          | (shader.sun_facing ? dlaa_bridge::RT_SUN_ONLY : 0u) | (shader.far_tree ? dlaa_bridge::RT_SCATTERED : 0u)
+                         | (shader.standing_cards ? dlaa_bridge::RT_STANDING_CARDS : 0u)
                          // A rigid mesh the game's shadow pass alpha-tests too (a fence, a thatched house): as leaves a house let a
                          // quarter of the sun through.
                          | (cut_out ? dlaa_bridge::RT_SOLID_CUT_OUT : 0u) | (shader.severed ? dlaa_bridge::RT_SEVERED : 0u);
@@ -5064,9 +5118,13 @@ void Capture(Context& command, const SceneShader& shader) {
   // (rt_material_table.hpp). A mesh in the scene without its corners' values has none; neither has the shadow pass's draw.
   const auto* values = (rt_material::surfaces.On() && placed && !cascade_draw) ? rt_material::surfaces.ShadersOf(shader.hash) : nullptr;
   const rt_material::Surfaces::Streamed* corner_values = nullptr;
+  // The added values' draw needs its positions' room behind the rows for as long as it runs.
+  if (!place || room_answer != SCENE_IN || next_vertex + (sway ? block_texels : 0u) + row_texels + vertex_count > end_vertex) {
+    added_values = nullptr;
+  }
   if (values != nullptr && place) {
     const auto known = runtime.known.find(key);
-    bool corners = known != runtime.known.end() && known->second.held.corners;
+    bool corners = known != runtime.known.end() && (known->second.held.corners || known->second.values_frame == runtime.frame || added_values != nullptr);
     // Captured for the next trace already: that capture's count, not the mesh's before it.
     if (runtime.captured_keys.contains(key)) {
       const auto index = static_cast<size_t>(std::ranges::find(runtime.captures, key, &dlaa_bridge::RtCapture::key) - runtime.captures.begin());
@@ -5347,7 +5405,7 @@ void Capture(Context& command, const SceneShader& shader) {
   uint32_t corners_first = dlaa_bridge::RT_NO_CORNERS;
   if (values != nullptr) {
     dlaa_bridge::BeforeSharedWrites(native);
-    if (corner_values != nullptr) {
+    if (corner_values != nullptr || added_values != nullptr) {
       corners_first = rt_material::surfaces.TakeCorners(vertex_count);
     }
     if (!values->is_depth_draw) {
@@ -5753,6 +5811,28 @@ void Capture(Context& command, const SceneShader& shader) {
         plant->read = true;
       }
     }
+#ifdef TWATTILA_HIT_MATERIALS
+    // The corners' values of a mesh that stands already, into their own place and without a build [NV: vk_gltf_renderer gltf_scene_vk.cpp:1323-1353,
+    // RTX Remix rtx_scene_manager.cpp:737-748], streamed by its capture version once more [OURS OP-567: RTX Remix copies every attribute with the
+    // mesh's first build; here that room is what the materials wait for, and the game's packed vertices are read by its vertex shader alone]. The
+    // positions land past this draw's own texels, where the next draw writes over them.
+    if (added_values != nullptr) {
+      const std::array<ID3D11Buffer*, 2> value_targets = {objects.captured.Get(), rt_material::surfaces.VertexValues()};
+      const std::array<UINT, 2> value_offsets = {(rows_vertex + row_texels) * 16, corners_first * dlaa_bridge::RT_VERTEX_VALUE_BYTES};
+      native->IASetPrimitiveTopology(shader.patch_triangles ? D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST : topology);
+      native->VSSetShader(added_values->shader.Get(), nullptr, 0);
+      native->GSSetShader(added_values->output.Get(), nullptr, 0);
+      native->SOSetTargets(static_cast<UINT>(value_targets.size()), value_targets.data(), value_offsets.data());
+      if constexpr (INDEXED) {
+        native->DrawIndexedInstanced(arguments.index_count, 1, arguments.first_index, arguments.vertex_offset, arguments.first_instance);
+      } else {
+        native->DrawInstanced(arguments.vertex_count, 1, arguments.first_vertex, arguments.first_instance);
+      }
+      rt_material::surfaces.added_corners.push_back({.key = key, .first_corner = corners_first, .triangles = vertex_count / 3});
+      runtime.values_budget.taken += vertex_count / 3;
+      runtime.known.at(key).values_frame = runtime.frame;
+    }
+#endif
     native->IASetPrimitiveTopology(topology);
   }
 #ifdef TWATTILA_HIT_MATERIALS
@@ -7057,6 +7137,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                  (camera.pixel_offsets.has_value() ? POSITIONS_FROM_EYE : 0u) | (host.ground_lifted ? POSITIONS_GROUND_LIFTED : 0u)},
     };
     runtime.eye = {};
+    runtime.faces_drawn = false;
     if (!host.positions_code.empty() && std::ranges::all_of(camera.position, [](float axis) { return std::isfinite(axis); })) {
       // For the depth from the far plane, z - 1, which float32 holds exactly [NV: the reversed depth of Donut's and RTXPT's
       // views]: clip z near 1 cancels the w row, and its own rounding moves the whole frame by up to a depth step.
@@ -7074,6 +7155,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     }
     if (runtime.eye[3] != 0.f) {
       const auto drawn = (host.drawn_surface != nullptr ? host.drawn_surface(native) : std::array<ComPtr<ID3D11ShaderResourceView>, 2>{});
+      runtime.faces_drawn = drawn[1] != nullptr;
       // The game's targets off for it, as for WriteMotion's (anti_aliasing.hpp): what it reads may be among them.
       BoundSlots<ID3D11RenderTargetView, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> game_targets;
       ComPtr<ID3D11DepthStencilView> game_depth_target;
@@ -7110,14 +7192,14 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                                 && runtime.settings.path_tracing && RaysBounceLately();
   const bool light_ratio = lights_in_bounce && runtime.settings.light_ratio;
   // Path-Traced Torch Light: the helper's RTXDI passes light the listed torches where many overlap (its DI request at
-  // the host's first main-view light draw); only with Ray Reconstruction (dlaa_bridge.h RT_DI_LIGHTS) and the set's
-  // textures, and while the host's light draws allow it.
+  // the host's first main-view light draw); only with a denoiser for them (TorchesDenoised) and the set's textures, and
+  // while the host's light draws allow it.
   bool di_ask = false;
   // Real torches light surfaces that no torch of the view reaches too: the whole list is asked for without one. Every light of
   // this request and b9 take this one form, whatever became of the ask.
   const bool torch_real = TorchReal();
   const float torch_brightness = (torch_real ? runtime.settings.torch_brightness : 1.f);
-  // Torch and Fire Lights "All", or Smoke Light: every torch (light_history), past the range row and the 128; none with both off. The
+  // The whole list (`all_lights`), or Smoke Light: every torch (light_history), past the range row and the 128; none with both off. The
   // place table and the request read this one list.
   auto& listed_lights = runtime.listed_lights;
   listed_lights.clear();
@@ -7132,7 +7214,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   // map, the smaller form that needs none; RTXPT LightsBaker.cpp:1047-1061: a pass missing, no light list on either side].
   bool whole_list = ListedWhole(runtime.settings);
   if (whole_list && runtime.settings.local_lights && runtime.settings.torch_di && host.torch_di_ask != nullptr && !listed_lights.empty()
-      && dlaa_bridge::bridge.light_data != nullptr && dlaa_bridge::bridge.reconstructing && dlaa_bridge::bridge.options.torch_di
+      && dlaa_bridge::bridge.light_data != nullptr && TorchesDenoised() && dlaa_bridge::bridge.options.torch_di
       && !objects.light_table.Make(objects.device.Get(), host.light_table_code)) {
     if (static bool said = false; !std::exchange(said, true)) {
       renodx::utils::log::i("[Total War] No room for the whole list of torches: the nearest 128 alone.");
@@ -7173,8 +7255,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
              / std::max(distance_squared(light), least_distance_squared);
     };
     auto& candidates = runtime.lights_last;
-    if (const float range = runtime.settings.light_range * RangeScale(); range > 0.f) {
-      const auto past = [&](const LocalLight& light) { return distance_squared(light) > range * range; };
+    if (const float range = runtime.settings.light_range * RangeScale(); range > 0.f || !runtime.settings.torches_on_surfaces) {
+      const auto past = [&](const LocalLight& light) { return !runtime.settings.torches_on_surfaces || distance_squared(light) > range * range; };
       runtime.air_apart = std::ranges::any_of(candidates, past);
       if (runtime.air_apart) {
         // The row chooses whose shadows the surfaces get; smoke and dust keep every torch's light [NV: RTX Remix's volume picks among all
@@ -7260,7 +7342,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       constants[index] = light.light;
       constants[dlaa_bridge::RT_ALL_LIGHTS + 1 + index] = {colour[0], colour[1], colour[2], static_cast<float>(falloff)};
     }
-    // "All": the light shaders find their torch among those the helper gets (listed_lights: the same ones); the helper's
+    // The whole list: the light shaders find their torch among those the helper gets (listed_lights: the same ones); the helper's
     // marker in the mask says whether its picks were from them (rt_local_lights.hlsli).
     const bool all_ask = di_ask && listed && objects.light_table.Make(objects.device.Get(), host.light_table_code);
     if (all_ask) {
@@ -7277,7 +7359,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   const bool air_lights = lights_asked || runtime.air_apart || AirKeepsTorches(runtime.settings);
   // The last torch is gone, right behind a frame whose torches NRD cleaned: asked once more without one, before the Light Bounce, so that
   // the helper's light for them is dark in this frame and NRD hears that they changed. The game's torch draws know nothing of it.
-  // "All" may still list torches out of the view: they light no pixel of it. Not with real ones, which do, nor with one past the range row
+  // The whole list may still hold torches out of the view: they light no pixel of it. Not with real ones, which do, nor with one past the range row
   // in the view: the helper would light the picture a second time beside the game's own draw.
   const bool last_torch = !di_ask && !lights && !(listed && (torch_real || runtime.air_apart)) && runtime.di_torch_frame + 1 == runtime.frame
                           && TorchPairAsked() && runtime.settings.local_lights && runtime.settings.torch_di && runtime.settings.light_bounce && runtime.bounce_scale == 1;
@@ -7441,6 +7523,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   if (host.take_ground != nullptr) {
     host.take_ground(native);
   }
+  // One captured whole later in the frame brings its own.
+  std::erase_if(rt_material::surfaces.added_corners, [](const dlaa_bridge::RtAddedCorners& added) { return runtime.captured_keys.contains(added.key); });
 #endif
   const dlaa_bridge::TraceRequest request = {
       .flags = (runtime.settings.sun_shadows ? dlaa_bridge::RT_SUN_SHADOWS : 0u)
@@ -7513,9 +7597,10 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       .grass_range = runtime.settings.grass_range * RangeScale(),
       .units_range = runtime.settings.units_range * FigureScale(),
       // RT_SCENE_LIGHT_BITS: every host's light shaders read the mask through rt_local_lights.hlsli.
+      // RT_SCENE_GRASS_NEAREST_BLOCKER: helpers from before 12-29 take the first blade without it.
       .scene_flags = (runtime.settings.smoke_fast_build ? dlaa_bridge::RT_SCENE_SMOKE_FAST_BUILD : 0u) | dlaa_bridge::RT_SCENE_LIGHT_BITS
                      | (runtime.settings.tlas_fast_build ? dlaa_bridge::RT_SCENE_TLAS_FAST_BUILD : 0u)
-                     | (runtime.settings.grass_shadow_fix ? 0u : dlaa_bridge::RT_SCENE_GRASS_NEAREST_BLOCKER)
+                     | dlaa_bridge::RT_SCENE_GRASS_NEAREST_BLOCKER
                      | (runtime.settings.faster_ao ? 0u : dlaa_bridge::RT_SCENE_AO_HIT_DISTANCE)
                      | (runtime.settings.ambient_half ? dlaa_bridge::RT_SCENE_AO_HALF : 0u)
                      | (((runtime.settings.ambient_half || nrd || built_in_soft_sun || torches_from_tiles) && (host.trace_guides != nullptr || host.guides_before_trace) && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u)
@@ -7523,17 +7608,24 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                      | (runtime.bounce_sh_asked ? dlaa_bridge::RT_SCENE_BOUNCE_SH : 0u)
                      | (runtime.settings.river_real_water ? dlaa_bridge::RT_SCENE_RIVER_REAL_WATER : 0u)
                      | (runtime.settings.nrd_exact ? dlaa_bridge::RT_SCENE_NRD_EXACT : 0u)
+                     | ((runtime.settings.sprite_every_ray && runtime.faces_drawn) ? dlaa_bridge::RT_SCENE_SPRITES_EVERY_RAY : 0u)
                      | ((runtime.keep_seen && (host.moving_indexed != nullptr || host.unreal != nullptr || host.object_engine != nullptr)) ? dlaa_bridge::RT_SCENE_OWN_MOTION : 0u)
                      | (kept_cut ? dlaa_bridge::RT_SCENE_CAMERA_CUT : 0u)
                      | (camera_cut::untold_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_SCENE_RESET : 0u)
+                     // Whether anything needs it now or not: the helper gives the scene back at once for a row that is off, after 600 frames
+                     // for one that nobody asks.
+                     | ((runtime.settings.keep_last_scene && host.torch_di_ask != nullptr) ? dlaa_bridge::RT_SCENE_KEEP_LAST : 0u)
                      | (runtime.settings.ray_regeneration ? dlaa_bridge::RT_SCENE_RAY_REGENERATION : 0u),
       .lobe_guide = runtime.settings.ray_regeneration && host.lobe_roughness_guide,
       // At every camera cut the torch light's history, ReSTIR PT's, the denoisers' and SHaRC's cache start again [NV: DLSS Programming Guide
       // 310.9.16 3.13; dxvk-remix rtx_context.cpp:423, :444]; a new battle's scene empties the cache by itself.
-      .di_flags = ((di_ask || sun_ask || last_torch) ? (dlaa_bridge::RT_DI_LIGHTS | (runtime.settings.torch_quality << dlaa_bridge::RT_DI_TORCH_QUALITY_SHIFT)) : 0u) | (sun_ask ? dlaa_bridge::RT_DI_SUN : 0u)
+      .di_flags = ((di_ask || sun_ask || last_torch) ? (dlaa_bridge::RT_DI_LIGHTS | (runtime.settings.torch_quality << dlaa_bridge::RT_DI_TORCH_QUALITY_SHIFT)
+                                                          | ((runtime.settings.unified && (unified_ask || UnifiedExpected()))
+                                                                 ? 0u : (runtime.settings.torch_lists << dlaa_bridge::RT_DI_TORCH_LISTS_SHIFT)))
+                                                       : 0u) | (sun_ask ? dlaa_bridge::RT_DI_SUN : 0u)
                   | (di_nrd ? dlaa_bridge::RT_DI_NRD : 0u)
                   | (unified_ask ? (dlaa_bridge::RT_DI_UNIFIED | (dlaa_bridge::bridge.reconstructing ? dlaa_bridge::RT_DI_UNIFIED_RR : 0u)) : 0u)
-                  | (UnifiedExpected() ? dlaa_bridge::RT_DI_UNIFIED_EXPECTED : 0u)
+                  | (UnifiedExpected() ? dlaa_bridge::RT_DI_UNIFIED_EXPECTED : 0u) | (UnifiedWaits() ? dlaa_bridge::RT_DI_UNIFIED_WAITS : 0u)
                   | (smoke_light_ask ? dlaa_bridge::RT_DI_LIGHT_VOLUME_SMOKE : 0u) | (fog_march_ask ? dlaa_bridge::RT_DI_LIGHT_VOLUME : 0u)
                   | (smoke_sun_ask ? dlaa_bridge::RT_DI_LIGHT_VOLUME_SUN : 0u)
                   | (camera_cut::untold_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_DI_RESET : 0u),
@@ -7548,6 +7640,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       .smoke_brightness = runtime.settings.smoke_brightness,
 #ifdef TWATTILA_HIT_MATERIALS
       .materials = rt_material::surfaces.Request(),
+      .smooth_edges = runtime.settings.smooth_edges | (rt_material::surfaces.CornersAlone() ? dlaa_bridge::RT_SMOOTH_EDGES_CORNERS_ALONE : 0u),
 #endif
   };
   part_done(3);
@@ -7714,10 +7807,10 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
         seen.mask = (alpha_tested ? runtime.masks[index] : Mask{});
         seen.grass = (capture.flags & dlaa_bridge::RT_GRASS) != 0;
 #ifdef TWATTILA_HIT_MATERIALS
-        seen.corners_before = corners_before;
         // A request without one surface brings no materials (Surfaces::Request): the helper took no corners from it.
         seen.held = {.corners = !(request.materials.surfaces.empty() && request.materials.moving_surfaces.empty()) && index < rt_material::surfaces.capture_values.size()
                                 && rt_material::surfaces.capture_values[index] != dlaa_bridge::RT_NO_CORNERS};
+        seen.corners_before = corners_before;
         if (const uint32_t word = (seen.held.corners ? rt_material::surfaces.capture_surfaces[index] : 0u);
             word != 0u && !rt_material::surfaces.Hold(&seen.held, rt_material::surfaces.MaterialOfWord(word))) {
           seen.reshaped = !seen.gone || seen.reshaped;  // the same mesh, unless its buffers went, too
@@ -7731,6 +7824,12 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       runtime.sent_stills.push_back(stills);
     }
 #ifdef TWATTILA_HIT_MATERIALS
+    // A request without one surface has none of them (Surfaces::Request): their next draws bring the values again.
+    for (const auto& added : request.materials.added_corners) {
+      if (const auto known = runtime.known.find(added.key); known != runtime.known.end()) {
+        known->second.held.corners = true;
+      }
+    }
     // The materials of the other draws of a mesh in the frame it was captured.
     for (const auto& placement : runtime.placements) {
       if (placement.surface == 0u || !runtime.captured_keys.contains(placement.key)) continue;
@@ -7900,6 +7999,14 @@ inline uint32_t CopySkyCube(ID3D11DeviceContext* native, ID3D11ShaderResourceVie
   return side;
 }
 
+// NVIDIA's Sky Light: the cube the game's sun draw reads (`sky`), for the first request of the frame that needs it [NV: RTXPT 1.9.0
+// Sample.cpp:2120], the torches' with the sky in their memory or the paths'. Not on the campaign map: its cube is a picture of another place
+// (1024 a side, RGBA16F, its sun elsewhere than the map's). false: Game's Look. Under the lock.
+inline bool TakeSkyPicture(ID3D11DeviceContext* native, ID3D11ShaderResourceView* sky) {
+  return runtime.settings.sky_picture && runtime.path_ambient_on && frame_history::campaign_frames.load(std::memory_order_relaxed) == 0
+         && CopySkyCube(native, sky) != 0 && runtime.environment_hdr;
+}
+
 // The Light Bounce's trace through rays (light_bounce.hpp SetRayTracedTrace): its prepared light (its first level's
 // top-left `width` x `height`, a texel each `scale` render pixels) to the helper, the bounce into `traced`.
 // `traced_kept`: `traced` holds the rays' last bounce (the caller's last trace was theirs, its target not made again
@@ -7964,7 +8071,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
       runtime.plain_resolves = UINT64_MAX;
     }
     // A bounce without the paths' sky and those lights stands for a miss as long as one with them: the game draws both itself. Not where
-    // this frame's request was to bring the sky (path_ambient_on; a caller starts its average anew there), nor with the row off. [OURS, as
+    // this frame's request was to bring the sky (path_ambient_on; a caller starts its average anew there), nor with the row off. [OURS OP-212, as
     // the kept bounce itself: NVIDIA's samples trace in every frame they draw.]
     const bool plain = runtime.settings.light_bounce && runtime.bounced_plain && !runtime.path_ambient_on && RaysBounceLately();
     if (!traced_kept || (!replacing && !torches_dark && !plain) || !torches_once || runtime.bounce_size != std::array{width, height}
@@ -8036,16 +8143,13 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   // The Light Bounce alone asks ReSTIR PT; refused, its bit goes on beside today's words, so that the helper keeps its answer.
   const bool bounce_pt_ask = runtime.bounce_pt_ask_frame == runtime.frame;
   const bool bounce_pt = bounce_pt_ask && runtime.settings.bounce_pt_full;
-  // NVIDIA's Sky Light: the sky cube this very sun draw reads, before the paths that need it [NV: RTXPT 1.9.0 Sample.cpp:2120]. Not on the
-  // campaign map: its cube is a picture of another place (1024 a side, RGBA16F, its sun elsewhere than the map's).
-  const bool sky_picture = runtime.settings.sky_picture && runtime.path_ambient_on && frame_history::campaign_frames.load(std::memory_order_relaxed) == 0
-                           && CopySkyCube(native, draw.sky) != 0 && runtime.environment_hdr;
+  const bool sky_picture = TakeSkyPicture(native, draw.sky);
   sky_picture_missing.store(runtime.settings.sky_picture && runtime.path_ambient_on && !sky_picture, std::memory_order_relaxed);
   // The shine in the paths, only behind a frame whose reflections were whole: its pass then shows this light and the cube is its copy (without
   // NVIDIA's Sky Light above this frame's comes later). Without that pass the shine would be missing from the picture.
-  const bool shine = runtime.settings.reflections_unified && runtime.unified_ask_frame == runtime.frame && bridge.reconstructing
-                     && runtime.reflect_whole && runtime.reflected_frame + 1 >= runtime.frame && bridge.specular_f0.texture
-                     && host.lobe_roughness_guide && host.guides_written();
+  const bool whole_stands = runtime.reflect_whole && runtime.reflected_frame + 1 >= runtime.frame && bridge.specular_f0.texture
+                            && host.lobe_roughness_guide && host.guides_written();
+  const bool shine = runtime.settings.reflections_unified && runtime.unified_ask_frame == runtime.frame && bridge.reconstructing && whole_stands;
   // The haze on every path (dlaa_helper/rt_path.hlsli FogBetween), whoever denoises it, with the reflections off too: the numbers of the last
   // frame's fog draw, for the game draws its fog after this, and the fog's cube as it was copied last: with NVIDIA's Sky Light just above. Beside
   // the shine or that sky, whose cube comes in the same texture, only at that one's side.
@@ -8119,7 +8223,10 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
 #endif
                                  )
                           : 0u,
-      .reflection_flags = shine ? (dlaa_bridge::RT_SHINE_IN_PATHS | (runtime.settings.reflection_material ? dlaa_bridge::RT_REFLECTION_MATERIAL : 0u)) : 0u,
+      .reflection_flags = (shine ? (dlaa_bridge::RT_SHINE_IN_PATHS | (runtime.settings.reflection_material ? dlaa_bridge::RT_REFLECTION_MATERIAL : 0u)) : 0u)
+                          // The reflections that follow leave the rough surfaces to this request's rays, where the helper can.
+                          | ((whole_stands && runtime.settings.reflections && runtime.settings.reflection_squared_lobe && runtime.settings.reflection_material)
+                                 ? (runtime.settings.reflection_limit << dlaa_bridge::RT_REFLECTION_LIMIT_SHIFT) : 0u),
       .environment_size = sky_sent ? runtime.environment_side : (haze ? runtime.fog_sky_size : 0u),
       .environment_count = (sky_sent || haze) ? runtime.environment_count : 0u,
       .strength = draw.strength,
@@ -8576,7 +8683,7 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
           const auto drawn = (internal::host.drawn_surface != nullptr && runtime.eye[3] != 0.f ? internal::host.drawn_surface(native)
                                                                                                : std::array<ComPtr<ID3D11ShaderResourceView>, 2>{});
           const internal::ComputeState kept(native);
-          dlaa_bridge::TakePlaces(static_cast<uint32_t>(runtime.frame), true, runtime.settings.water_soft);
+          dlaa_bridge::TakePlaces(static_cast<uint32_t>(runtime.frame), true, runtime.settings.water_soft || runtime.settings.far_water);
           internal::Dispatch(native, (runtime.eye[3] != 0.f ? objects.positions_eye_shader : objects.positions_shader).Get(),
                              {objects.surface_depth.Get(), drawn[0].Get(), drawn[1].Get()},
                              {bridge.rt_positions.uav.Get(), bridge.rt_sun.uav.Get(), bridge.rt_geo_normal.uav.Get()}, &runtime.positions, sizeof(runtime.positions),
@@ -8679,7 +8786,7 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
                             | (internal::host.lobe_roughness_guide ? dlaa_bridge::RT_REFLECTION_LOBE_GUIDE : 0u)
                             | (internal::host.occlusion_round_normal ? dlaa_bridge::RT_REFLECTION_OCCLUSION_NORMAL : 0u)
                             | (light_missing ? dlaa_bridge::RT_REFLECTION_LIGHT_MISSING : 0u)
-                            | (whole ? dlaa_bridge::RT_REFLECTION_WHOLE : 0u)
+                            | (whole ? (dlaa_bridge::RT_REFLECTION_WHOLE | (runtime.settings.reflection_limit << dlaa_bridge::RT_REFLECTION_LIMIT_SHIFT)) : 0u)
                             | ((whole && runtime.settings.reflection_material && bridge.specular_f0.texture) ? dlaa_bridge::RT_REFLECTION_MATERIAL : 0u)
                             | ((runtime.settings.far_water && runtime.water_traced && internal::water_lobe_written != nullptr && internal::water_lobe_written(runtime.frame))
                                    ? dlaa_bridge::RT_REFLECTION_WATER_LOBE
@@ -9000,6 +9107,16 @@ inline UnifiedState UnifiedStateNow() {
   return (!runtime.unified_never && GetTickCount64() < runtime.unified_ready_tick) ? UnifiedState::GETTING_READY : UnifiedState::FALLS_BACK;
 }
 
+// Why the mod's older torch shadows stand in for Path-Traced Torch Light, for its lines on the page: the helper has no denoiser for it, for
+// want of video memory (it looks again by itself) or for good.
+enum class TorchStandIn : uint8_t { NONE, NO_ROOM, NEVER };
+inline TorchStandIn TorchStandInNow() {
+  const auto& runtime = internal::runtime;
+  const std::shared_lock lock(internal::runtime.mutex);
+  if (!runtime.settings.torch_di || !runtime.settings.local_lights || internal::ReconstructionExpected(runtime.settings) || !internal::PairRefused()) return TorchStandIn::NONE;
+  return (dlaa_bridge::bridge.shared->rt_nrd_off & dlaa_bridge::RT_NRD_OFF_PAIR_ROOM) != 0u ? TorchStandIn::NO_ROOM : TorchStandIn::NEVER;
+}
+
 // Every present: the settings and a new frame; scene keys unseen for RELEASE_FRAMES forgotten (the helper released them).
 inline void Update(const Settings& settings) {
   ray_regeneration::Update();
@@ -9031,8 +9148,10 @@ inline void Update(const Settings& settings) {
 #endif
   const uint32_t nrd_off = (dlaa_bridge::bridge.shared != nullptr) ? dlaa_bridge::bridge.shared->rt_nrd_off : 0u;
   dlaa_bridge::bridge.nrd_bounce = dlaa_bridge::bridge.nrd_ask_bounce && (nrd_off & dlaa_bridge::RT_NRD_OFF_BOUNCE) == 0;
-  internal::torch_pair_wanted.store(nrd && settings.torch_di && settings.local_lights && !internal::PairRefused()
-                                        && (internal::UnifiedAsked() || internal::PairOnHybrid()),
+  // NVIDIA's NRD takes the torches wherever Ray Reconstruction does not, whatever the Denoiser row says [NV: RTXDI FullSample fdbd9b3
+  // SceneRenderer.cpp:890-898]: AMD's Ray Regeneration takes no light of theirs, and Built-in has nothing for a few rays' noise, as for
+  // the sun's soft shadows there (BuiltInSoftSun).
+  internal::torch_pair_wanted.store(settings.torch_di && settings.local_lights && !internal::ReconstructionExpected(settings) && !internal::PairRefused(),
                                     std::memory_order_relaxed);
   dlaa_bridge::bridge.nrd_reflections = dlaa_bridge::bridge.nrd_ask_reflections && (nrd_off & dlaa_bridge::RT_NRD_OFF_REFLECTIONS) == 0;
   if (!dlaa_bridge::bridge.rt_sun_share.texture) {
@@ -9065,7 +9184,7 @@ inline void Update(const Settings& settings) {
   const bool keep_placed = internal::host.keep_placed && (settings.casters_out_of_view || keep_seen)
                            && (internal::host.placed_row == nullptr || *internal::host.placed_row != 0.f);
   runtime.keep_seen = keep_placed && keep_seen;
-  // Torch and Fire Lights "All" with the rays tracing the torches, or the paths' torches alone [NV: RTXDI FullSample
+  // The whole list with the rays tracing the torches, or for the paths alone [NV: RTXDI FullSample
   // SceneRenderer.cpp:1472-1480 PrepareLights: every light, every frame], Smoke Light or the fog march; else the list is forgotten here, not at a
   // light draw.
   const bool all_lights = internal::ListedWhole(settings) || internal::AirKeepsTorches(settings);
@@ -9898,12 +10017,15 @@ inline void Update(const Settings& settings) {
     runtime.mesh_ranges.clear();
   }
 #ifdef TWATTILA_HIT_MATERIALS
-  // From the first frame that carries materials on (the row, the first path-traced frame, a new helper): what the scene holds has none, so it
-  // goes once, as at a new battle's start.
+  // From the first frame that carries materials on (the end of the helper's wait) what the scene holds gets them as it is drawn. It goes, as at a new
+  // battle's start, with a new helper, after the player's own pause and at his first asking in its middle (Surfaces::Begin).
   const bool carried = rt_material::surfaces.On();
+  const bool textures = carried && !rt_material::surfaces.CornersAlone();
   if (bool fresh = false; runtime.objects.device
                           && rt_material::surfaces.Begin(runtime.objects.device.Get(),
-                                                         (runtime.settings.path_tracing || runtime.settings.reflections) && !dlaa_bridge::RefusesHitMaterials(), &fresh)) {
+                                                         (runtime.settings.path_tracing || runtime.settings.reflections),
+                                                         runtime.settings.smooth_edges != 0 && (runtime.settings.sun_shadows || runtime.settings.local_lights),
+                                                         dlaa_bridge::RefusesHitMaterials(), &fresh)) {
     if (fresh) {
       runtime.known.clear();
       internal::ForgetWaiting();
@@ -9911,6 +10033,9 @@ inline void Update(const Settings& settings) {
       runtime.scene_gone = true;
       runtime.things.Clear();
       runtime.mesh_ranges.clear();
+    } else if (textures && rt_material::surfaces.CornersAlone()) {
+      // The corners stay for Smooth Shadow Edges; no hit reads the textures any more.
+      for (auto& known : std::views::values(runtime.known)) known.held.materials.clear();
     }
   } else if (carried) {
     // No hit reads them any more: their textures are let go (rt_material_table.hpp KeepAll).
@@ -9919,6 +10044,9 @@ inline void Update(const Settings& settings) {
       known.corners_before = false;
     }
   }
+  // Their values within RTX Remix's budget [NV: dxvk-remix rtx_blas_build_budget.h:55, 30 million triangles a second].
+  const auto values_now = std::chrono::steady_clock::now();
+  runtime.values_budget.Begin(runtime.frame, std::chrono::duration<double>(values_now - std::exchange(runtime.values_budget_time, values_now)).count(), false);
   if (internal::host.use_ground != nullptr) {
     internal::host.use_ground(rt_material::surfaces.GroundSize());
   }

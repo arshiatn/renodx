@@ -51,6 +51,7 @@ param(
   [string]$Build = (Join-Path 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_ruse_bridge' (Split-Path -Leaf (Split-Path (Split-Path $PSScriptRoot))))
 )
 $ErrorActionPreference = 'Stop'
+$env:RENODX_TW_TEST_NO_NEWER_MODELS = '1'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_ruse_bridge'
 $testBuild = $Build

@@ -26,6 +26,7 @@
 #include <d3d12.h>
 #include <dxgi1_6.h>
 #include "src/games/talesofarise_dlss/ngx_backend.hpp"
+#include "test/tw_end_if_asked.hpp"
 using talesofarise::dlss::CreatesAtActive;
 using namespace twattila::dlaa_bridge;
 using namespace twattila::dlaa_helper;
@@ -113,6 +114,7 @@ int Real(const std::wstring& folder) {
       ComPtr<ID3D12Fence> fence;
       ID3D12CommandList* lists[] = {list.Get()};
       CHECK(SUCCEEDED(list->Close()) && SUCCEEDED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(fence.GetAddressOf()))));
+      tw_test::EndIfAsked();
       queue->ExecuteCommandLists(1, lists);
       queue->Signal(fence.Get(), 1);
       fence->SetEventOnCompletion(1, nullptr);

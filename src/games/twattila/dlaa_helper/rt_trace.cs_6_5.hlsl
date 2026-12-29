@@ -123,7 +123,17 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
   if ((flags & AMBIENT_OCCLUSION) != 0u && ambient_rays != 0u) {
     // By the depth's normal, whatever the sun's part took (R-061: `exact`, a control's alone).
-    const float3 ambient_origin = StartPast(RayOrigin(start_place, depth_normal, exact ? Planar(int2(id.xy), position, depth_normal) : planar), start_place);
+    // At the drawn place each ray leaves from its own side of the triangle (RayStart).
+    DrawnFace face = DrawnFaceAt(int2(id.xy), start_place);
+    KnowSoldier(face);
+    start_card = face.soldier - 1u;
+    const bool at_place = any(face.normal != 0.f);
+    float3 ambient_origin;
+    if (at_place) {
+      ambient_origin = PastHidden(start_place);
+    } else {
+      ambient_origin = StartPast(RayOrigin(start_place, depth_normal, exact ? Planar(int2(id.xy), position, depth_normal) : planar), start_place);
+    }
     // The rays spread over the hemisphere: each its band of the cosine-weighted disk's radius, the golden angle from
     // the last, the set turned per pixel and jittered within the bands.
     // Under Ray Reconstruction the turn is white noise, new each frame, NVIDIA's form [NV: DLSS-RR Integration Guide 3.5,
@@ -160,9 +170,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     // `ambient` takes half of it, 0 to 1, as the finish reads the denoised one out (rt_nrd_finish.hlsl). WHITE_NOISE_SITES
     // (AMD FSR Ray Regeneration's rays): `ambient` is min(t, f) / f and the rays end at f; NRD, which draws them until AMD's
     // is shown, gets its own from the same rays.
-    // The nearest hit, so the rays are not accept-first here (the same alpha test and caps, TRACE_NEAREST_REACHING);
-    // the grass ray's hit counts at its own t (past MAX_CANDIDATES blades TRACE_NEAREST commits one untested, the same
-    // block rule as Occluded's: at most GRASS_AMBIENT_RANGE / range off). Without the bit (rt_trace's own builds) NRD
+    // The nearest hit, so the rays are not accept-first here; the grass ray's hit counts at its own t. Without the bit (rt_trace's own builds) NRD
     // gets the open share [OURS: ATN 11-22's; the add-on's Faster AO (Experimental) row and the form older add-ons keep
     // (ATN 12-11 16:49): this route was closer to a 1536-ray truth on all 7 parts, noisier on ground, and cost +0.30 ms
     // (battle) / +4.18 ms (forest) in NS-6 (swl2b_1211, BARS 321EC223)]. The built-in denoisers and RR keep the share.
@@ -183,7 +191,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     // world's up, which is the normal the games' blades hold].
     // [OURS: a leaf's or a blade's pixel is known by a ray across it, asked once and only at the first draw that needs the
     // answer: NVIDIA reads its material's flag, the G-buffer holds none. The start past the card is this one's start mirrored
-    // at the pixel's place: the cards have no thickness of their own.]
+    // at the pixel's place: the cards have no thickness of their own. Where the draw gave its triangle it named the plant too: there only
+    // a plant is asked whether it is a leaf, and what is none is a blade.]
     // Only this route tests the draws below the surface: without it the rays stay around the depth's normal,
     // the built-in AO's too: the guides are there for the sun's SIGMA then.
     const float3 guide = (nrd_hit_distance && (path_flags & PATH_GUIDES) != 0u) ? guide_normals[id.xy].xyz : 0.f;
@@ -232,17 +241,23 @@ void main(uint3 id : SV_DispatchThreadID) {
 #else  // no local: one moves the bytes Ray Reconstruction's requests run
       const float3 direction = CosineDirection(AMBIENT_NORMAL, ((float)ray + band_jitter) / (float)ambient_rays, frac(turn + (float)ray * 0.618034f));
 #endif
+      // A solid's ray under its own triangle meets that triangle and counts as blocked [NV: RTXPT IntroSample\RTAOTrace.hlsl:44, :80-93].
+      if (UnderFace(face, direction)) continue;
 #if defined(NRD_AO_HIT_DISTANCE)
       if (nrd_hit_distance) {
         const bool below = dot(depth_normal, direction) < 0.f;
         const bool through_leaf = Random(uint4(id.xy, frame, DIM_AO_LEAF + ray)) < LEAF_THROUGH_SHARE;
-        if ((below || through_leaf) && !leaf_asked) {
+        if ((below || through_leaf) && !leaf_asked && (!at_place || face.plant)) {
           leaf_asked = true;
           leaf = ShowsCard(position, LEAVES);
         }
         if (below && !leaf && !blade_asked) {
           blade_asked = true;
-          blade = ShowsCard(position, GRASS | GRASS_STILL);
+          if (at_place) {
+            blade = face.plant;
+          } else {
+            blade = ShowsCard(position, GRASS | GRASS_STILL);
+          }
         }
         if (leaf && through_leaf) {
           direction = -direction;
@@ -255,9 +270,9 @@ void main(uint3 id : SV_DispatchThreadID) {
       // Grass only within GRASS_AMBIENT_RANGE: its blades darken what they stand on, farther ones barely, and a ray
       // escaping through a field met every blade within the range.
       RayDesc ao_ray;
-      ao_ray.Origin = AMBIENT_START;
+      ao_ray.Origin = at_place ? RayStart(ambient_origin, face, direction) : AMBIENT_START;
       ao_ray.Direction = direction;
-      ao_ray.TMin = 0.f;
+      ao_ray.TMin = RayBegin(face, AMBIENT_RAY_TMIN);
       ao_ray.TMax = AMBIENT_RAY_RANGE;
 #if defined(NRD_AO_HIT_DISTANCE)
       if (nrd_hit_distance) {
@@ -266,12 +281,12 @@ void main(uint3 id : SV_DispatchThreadID) {
         ao_ray.TMax = NRD_RAY_REACH;
 #endif
         TRACE_NEAREST_REACHING(ao_hit, ao_ray, NO_GRASS_SMOKE)
-        bool met = ao_hit.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+        bool met = ao_hit.CommittedStatus() != COMMITTED_NOTHING;
         if (met) ao_ray.TMax = ao_hit.CommittedRayT();
         if (AMBIENT_GRASS) {
           RayDesc grass_ray = ao_ray;
           grass_ray.TMax = min(ao_ray.TMax, GRASS_AMBIENT_RANGE);
-          TRACE_NEAREST(grass_hit, grass_ray, GRASS_STILL)
+          TRACE_TESTED(grass_hit, RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, grass_ray, scene_ray_flags, GRASS_STILL)
           if (grass_hit.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
             ao_ray.TMax = grass_hit.CommittedRayT();
             met = true;
@@ -287,8 +302,8 @@ void main(uint3 id : SV_DispatchThreadID) {
       }
 #endif
       OCCLUDED_REACHING(ao_query, ao_ray, NO_GRASS_SMOKE)
-      if (ao_query.CommittedStatus() != COMMITTED_TRIANGLE_HIT
-          && !(AMBIENT_GRASS && Occluded(ambient_origin, direction, min(AMBIENT_RAY_RANGE, GRASS_AMBIENT_RANGE), GRASS_STILL))) {
+      if (ao_query.CommittedStatus() == COMMITTED_NOTHING
+          && !(AMBIENT_GRASS && Occluded(ao_ray.Origin, direction, min(AMBIENT_RAY_RANGE, GRASS_AMBIENT_RANGE), GRASS_STILL, ao_ray.TMin))) {
         ++escaped;
       }
     }

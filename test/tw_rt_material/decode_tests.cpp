@@ -8,8 +8,13 @@
 // D2 the alpha cuts where the game's shader cuts; the writers whose depth pre-pass cut them (CUT_BEFORE) have the form of the
 //    sibling that cuts; the game cuts something with every other writer that can.
 // D3 is RUNS: weather, snow, time, the editor's view without maps, fades.
-// D4 skin converts to metalness 0, F0 0.04 and its own gloss (roughness 1 - it as its map stores it, R-3030); grass and the floor to Remix's legacy surface.
+// D4 skin: F0 its reflectance, grey, its own gloss (roughness 1 - it as its map stores it, R-3030), its colour whole over 1 - F0; grass has no shine:
+//    F0 0, metalness 0, roughness 1, its colour whole; the floor Remix's legacy surface. CONTROLS (D5): skin of F0 0.04; skin's colour
+//    x (1 - reflectance); Remix's pair on grass.
+// D4b the matte light beside the shine is what the game's own lights take of the writer's texel, colour x (1 - reflectance), skin's whole, within
+//    2/255. CONTROL: the weight 1 - the largest F0, on every writer whose own numbers can show it.
 // D5 CONTROLS (Fault): each fails on every writer that has the part.
+//    The second colour map (s_ambient_map): all SECOND_WRITERS that read it have it in their form and no other, and each sees every fault of it.
 // D6 what the G-buffer does not show: FireWeight of the inputs a hit hands on is the glow in the colour of D1, within 2/255 of the
 //    brightest one's; the fire map is read where FireUv of the form it hands on says; an instance dissolves and fades by its words.
 // D7 a layer's map that is not on the card (MaterialMissing) leaves the layer out; grass whose writer binds no dissolve map is not
@@ -26,6 +31,8 @@
 // L3 the address modes: a texture through the sampler that the four bits beside its number name (address.hlsl), and through the
 //    game's own, from UV -2 to 3, within 1/255. CONTROLS: a clamped texture read with wrap; U and V the other way round. A decal
 //    array's layer by MaterialTexture is the one D3D reads, slices from -2 to 14 of 5. CONTROL: not held to the last.
+// NVIDIA room: none: the game's own pixel shaders are the truth. Looked at: Khronos' MetalRoughSpheresNoTextures (rooms.py balls, row nv_room_balls),
+// RTXPT's convergence-test (plain).
 // decode_tests.exe <the census's packs: the shaders the dump lacks> <the dump of the game's shaders> <decode.cso> <address.cso> <the build with the factor before the snow> [a writer's hash or 0] [<old.cso> <new.cso>]
 #include "../tw_device.hpp"
 
@@ -55,6 +62,9 @@ static std::vector<uint8_t> Load(const std::filesystem::path& path) {
 
 constexpr float LAYER_BAR = 1e-4f;  // D7
 constexpr float LEVEL_BAR = 0.05f;  // D8
+constexpr float SURFACE_BAR = 1e-5f;  // D4
+constexpr size_t SECOND_WRITERS = 32;  // rigidambientmap*'s: 16 of the game's, 16 of The Dawnless Days'
+constexpr size_t SECOND_FIRE_WRITERS = 16;
 enum class Fault : uint8_t {
   NONE,
   NO_FACTION,
@@ -73,12 +83,21 @@ enum class Fault : uint8_t {
   OTHER_INSTANCE,
   RAIN_WITH_ANY_WEATHER,
   WHOLE_FAR_TREES,
+  SKIN_DIELECTRIC,
+  SKIN_LESS,
+  GRASS_LEGACY,
+  NO_SECOND_COLOUR,
+  SECOND_AT_FIRST_UV,
+  SECOND_BEHIND_SNOW,
+  SECOND_BEHIND_FIRE,
+  SECOND_SRGB,
   COUNT,
 };
 constexpr std::array<const char*, static_cast<size_t>(Fault::COUNT)> FAULT_NAMES = {
     "none", "no faction colours", "no decal", "no dirt", "no blood", "no fire", "no rain", "no snow", "reflectance 1", "F0 without the reflectance",
     "the other run's time", "a bitangent made of the other two", "the maps one off", "faction colours 0", "another instance's values",
-    "rain with any weather", "far trees whole beside the camera"};
+    "rain with any weather", "far trees whole beside the camera", "skin of F0 0.04", "skin's colour x (1 - reflectance)", "Remix's pair on grass", "no second colour map",
+    "the second colour map at the first UV", "the second colour map behind the snow", "the second colour map behind the fire", "the second colour map read as sRGB"};
 
 // decode.hlsl's.
 constexpr uint32_t MUTANT_BITANGENT = 1;
@@ -87,6 +106,14 @@ constexpr uint32_t MUTANT_F0 = 3;
 constexpr uint32_t MUTANT_FIRE = 4;
 constexpr uint32_t MUTANT_HALF_FIRE = 5;
 constexpr uint32_t MUTANT_LEVELS = 6;
+constexpr uint32_t MUTANT_MATTE = 7;
+constexpr uint32_t MUTANT_MATTE_BY_F0 = 8;
+constexpr uint32_t MUTANT_SKIN_DIELECTRIC = 9;
+constexpr uint32_t MUTANT_SKIN_LESS = 10;
+constexpr uint32_t MUTANT_GRASS_LEGACY = 11;
+constexpr uint32_t MUTANT_SECOND_AT_FIRST_UV = 12;
+constexpr uint32_t MUTANT_SECOND_LAST = 13;
+constexpr uint32_t MUTANT_SECOND_SRGB = 14;
 // Beside a map's number + 1: the game binds nothing to it, else it is not on the card; its texels are 0, whatever it is.
 constexpr uint32_t MISSING_UNBOUND = 0x100;
 constexpr uint32_t MISSING_ZERO = 0x200;
@@ -119,6 +146,14 @@ static bool Applies(Fault fault, const Shader& shader, const Run& run) {
     case Fault::MAPS_ONE_OFF:    return true;
     case Fault::RAIN_WITH_ANY_WEATHER: return run.other_weather && (has(MATERIAL_RAIN) || tree);
     case Fault::WHOLE_FAR_TREES: return has(MATERIAL_CAMERA_CUT);
+    case Fault::SKIN_DIELECTRIC:
+    case Fault::SKIN_LESS:       return has(MATERIAL_SKIN);
+    case Fault::GRASS_LEGACY:    return kind == MATERIAL_KIND_GRASS;
+    case Fault::NO_SECOND_COLOUR:
+    case Fault::SECOND_AT_FIRST_UV:
+    case Fault::SECOND_SRGB:     return has(MATERIAL_SECOND_COLOUR);
+    case Fault::SECOND_BEHIND_SNOW: return has(MATERIAL_SECOND_COLOUR) && run.snow == 1.f && run.snows_on_it;
+    case Fault::SECOND_BEHIND_FIRE: return has(MATERIAL_SECOND_COLOUR) && has(MATERIAL_FIRE) && run.snow == 0.f && run.burn != 0.f;
     // (The unlit limbs and the texture-less plants, cloth, sails and imposters read none.)
     case Fault::OTHER_INSTANCE:  return lit && (object || tree || kind == MATERIAL_KIND_GRASS || kind == MATERIAL_KIND_ROPE || kind == MATERIAL_KIND_BILLBOARD
                                                || kind == MATERIAL_KIND_BLEND || kind == MATERIAL_KIND_CAMPAIGN_TREE);
@@ -146,11 +181,19 @@ static Parameters Faulty(Fault fault, const Shader& shader, Parameters parameter
     case Fault::NO_SNOW:                parameters.snow = 0; break;
     case Fault::REFLECTANCE_ONE:        parameters.mutant = MUTANT_REFLECTANCE; break;
     case Fault::F0_WITHOUT_REFLECTANCE: parameters.mutant = MUTANT_F0; break;
+    case Fault::SKIN_DIELECTRIC:        parameters.mutant = MUTANT_SKIN_DIELECTRIC; break;
+    case Fault::SKIN_LESS:              parameters.mutant = MUTANT_SKIN_LESS; break;
+    case Fault::GRASS_LEGACY:           parameters.mutant = MUTANT_GRASS_LEGACY; break;
     case Fault::OTHER_TIME:             parameters.time = (parameters.time == EARLY ? LATE : EARLY); break;
     case Fault::MADE_BITANGENT:         parameters.mutant = MUTANT_BITANGENT; break;
     case Fault::MAPS_ONE_OFF:           parameters.map_shift = 1; break;
     case Fault::BLACK_FACTIONS:         parameters.faction = {}; break;
     case Fault::OTHER_INSTANCE:         parameters.instance = other.instance; break;
+    case Fault::NO_SECOND_COLOUR:       parameters.form &= ~MATERIAL_SECOND_COLOUR; break;
+    case Fault::SECOND_AT_FIRST_UV:     parameters.mutant = MUTANT_SECOND_AT_FIRST_UV; break;
+    case Fault::SECOND_BEHIND_SNOW:
+    case Fault::SECOND_BEHIND_FIRE:     parameters.mutant = MUTANT_SECOND_LAST; break;
+    case Fault::SECOND_SRGB:            parameters.mutant = MUTANT_SECOND_SRGB; break;
     default: break;
   }
   return parameters;
@@ -196,10 +239,10 @@ static Parameters HiddenParameters(const Shader& shader, Parameters parameters, 
 
 // D7. The maps whose layer is out when they are not there, and the layer. (Not a unit's skin's faction mask: it has a fourth colour
 // over it.)
-constexpr std::array<std::pair<uint32_t, uint32_t>, 7> LAYER_MAPS = {{{MATERIAL_MAP_COLOUR_MASK, MATERIAL_FACTION}, {MATERIAL_MAP_DECAL_MASK, MATERIAL_DECAL},
+constexpr std::array<std::pair<uint32_t, uint32_t>, 8> LAYER_MAPS = {{{MATERIAL_MAP_COLOUR_MASK, MATERIAL_FACTION}, {MATERIAL_MAP_DECAL_MASK, MATERIAL_DECAL},
                                                                       {MATERIAL_MAP_DECAL_DIFFUSE, MATERIAL_DECAL}, {MATERIAL_MAP_DECAL_DIFFUSES, MATERIAL_DECAL},
                                                                       {MATERIAL_MAP_DIRT, MATERIAL_DIRT}, {MATERIAL_MAP_DIRT_MASK, MATERIAL_DIRT},
-                                                                      {MATERIAL_MAP_BLOOD, MATERIAL_BLOOD}}};
+                                                                      {MATERIAL_MAP_BLOOD, MATERIAL_BLOOD}, {MATERIAL_MAP_SECOND_COLOUR, MATERIAL_SECOND_COLOUR}}};
 // The largest difference of two decodes in what the lights read.
 static float Apart(const std::vector<Result>& a, const std::vector<Result>& b) {
   float largest = 0;
@@ -374,6 +417,8 @@ int main(int argc, char** argv) {
   const ULONGLONG start = GetTickCount64();
   size_t compared = 0;
   size_t floor = 0;
+  size_t second_writers = 0;  // that read a second colour map
+  size_t second_wrong = 0;    // and those whose form says otherwise
   size_t failed_bind = 0;
   size_t wrong_writers = 0;
   size_t cut_writers = 0;
@@ -396,6 +441,11 @@ int main(int argc, char** argv) {
   double most_left_out = 0;
   std::array<size_t, static_cast<size_t>(Fault::COUNT)> tried = {};
   std::array<std::vector<uint32_t>, static_cast<size_t>(Fault::COUNT)> missed;
+  Matte matte;  // D4b
+  size_t matte_writers = 0;
+  size_t matte_wrong = 0;
+  size_t matte_tried = 0;
+  size_t matte_caught = 0;
   float laid_off = 0;  // D9, and its three controls' largest
   std::array<float, 3> laid_controls = {};
   size_t laid_texels = 0;
@@ -423,8 +473,13 @@ int main(int argc, char** argv) {
       continue;
     }
     ++compared;
+    const bool reads_second = twattila::dxbc::ReadReflection(code)->FindBinding("s_ambient_map", twattila::dxbc::Reflection::KIND_TEXTURE) != nullptr;
+    second_writers += (reads_second ? 1 : 0);
+    second_wrong += (reads_second != ((form & MATERIAL_SECOND_COLOUR) != 0) ? 1 : 0);
     shader.cut_before = std::ranges::find(CUT_BEFORE, hash, &std::pair<uint32_t, uint32_t>::first) != CUT_BEFORE.end();
     float first_level_off = 0;
+    Matte own_matte;
+    size_t matte_control = 0;
     Differences all;
     std::array<bool, static_cast<size_t>(Fault::COUNT)> applied = {};
     std::array<bool, static_cast<size_t>(Fault::COUNT)> caught = {};
@@ -480,6 +535,12 @@ int main(int argc, char** argv) {
       const auto left_out = LeftOut(shader, truth, moved);
       const Differences differences = Compare(shader, truth, left_out, results);
       all.Add(differences);
+      Parameters unified = parameters;
+      unified.mutant = MUTANT_MATTE;
+      const Matte kept_light = CompareMatte(shader, truth, left_out, bench.Decode(unified));
+      own_matte = {own_matte.texels + kept_light.texels, own_matte.wrong + kept_light.wrong, own_matte.telling + kept_light.telling, std::max(own_matte.worst, kept_light.worst)};
+      unified.mutant = MUTANT_MATTE_BY_F0;
+      matte_control += CompareMatte(shader, truth, left_out, bench.Decode(unified)).wrong;
       if (differences.wrong != 0 || differences.cut_wrong != 0) {
         line += std::format(" run {}: {} of {}, {} cuts, off {:.3f} {:.3f} {:.3f} {:.3f} {:.3f} {:.1f};", r, differences.wrong, differences.texels, differences.cut_wrong,
                             differences.worst[0], differences.worst[1], differences.worst[2], differences.worst[3], differences.worst[4], differences.worst[5]);
@@ -597,7 +658,8 @@ int main(int argc, char** argv) {
         if (caught[f] || !Applies(fault, shader, run)) continue;
         applied[f] = true;
         const Differences faulty = Compare(shader, truth, left_out, bench.Decode(Faulty(fault, shader, parameters, other)));
-        caught[f] = double(faulty.wrong + faulty.cut_wrong) > LEFT_OUT * double(truth::TEXELS);
+        const bool by_surface = fault == Fault::SKIN_DIELECTRIC || fault == Fault::SKIN_LESS || fault == Fault::GRASS_LEGACY;
+        caught[f] = (by_surface ? faulty.worst_metal > SURFACE_BAR : double(faulty.wrong + faulty.cut_wrong) > LEFT_OUT * double(truth::TEXELS));
       }
     }
     const bool has_shroud = shader.shroud_texture < D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT;
@@ -672,6 +734,14 @@ int main(int argc, char** argv) {
       if (applied[f] && !caught[f]) missed[f].push_back(hash);
     }
     kinds[form & MATERIAL_KIND].Add(all);
+    matte = {matte.texels + own_matte.texels, matte.wrong + own_matte.wrong, matte.telling + own_matte.telling, std::max(matte.worst, own_matte.worst)};
+    matte_writers += (own_matte.texels != 0 ? 1 : 0);
+    matte_wrong += (own_matte.wrong != 0 ? 1 : 0);
+    if (own_matte.wrong != 0 && printed[form]++ < 2) std::printf("  0x%08X form %06X: the matte light of %zu texels, %.4f off at most\n", hash, form, own_matte.wrong, own_matte.worst);
+    if (double(own_matte.telling) > LEFT_OUT * double(truth::TEXELS)) {
+      ++matte_tried;
+      matte_caught += (matte_control != 0 ? 1 : 0);
+    }
     const double left_out = double(all.left_out) / double(RUNS.size() * truth::TEXELS);
     most_left_out = std::max(most_left_out, left_out);
     wrong_writers += (all.wrong != 0 ? 1 : 0);
@@ -687,7 +757,7 @@ int main(int argc, char** argv) {
     scaled_writers += (scaled ? 1 : 0);
     unscaled_reads += (scaled && first_level_off <= LEVEL_BAR ? 1 : 0);
     loose_writers += (left_out > LEFT_OUT ? 1 : 0);
-    metal_writers += (all.worst_metal > 1e-5f ? 1 : 0);
+    metal_writers += (all.worst_metal > SURFACE_BAR ? 1 : 0);
     empty_writers += (all.texels < truth::TEXELS ? 1 : 0);
     if ((all.wrong != 0 || all.cut_wrong != 0 || left_out > LEFT_OUT || all.texels < truth::TEXELS) && printed[form]++ < 2) {
       std::printf("  0x%08X form %06X: %zu texels, %.2f %% left out;%s\n", hash, form, all.texels, left_out * 100, line.c_str());
@@ -714,7 +784,10 @@ int main(int argc, char** argv) {
         "D2 the writers after a depth pre-pass have the form of the sibling that cuts");
   float floor_off = 0;
   for (const Result& result : bench.Decode({.form = MATERIAL_KIND_FLOOR, .own_rows = {{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}}})) floor_off = std::max(floor_off, LegacyOff(result));
-  Check(metal_writers == 0 && floor_off <= 1e-5f, std::format("D4 skin a plain dielectric with its gloss, grass and the floor Remix's legacy surface: not in {} writers, the floor {:.1e} off", metal_writers, floor_off));
+  Check(metal_writers == 0 && floor_off <= SURFACE_BAR, std::format("D4 skin's shine its reflectance, grass without a shine, the floor Remix's legacy surface: not in {} writers, the floor {:.1e} off", metal_writers, floor_off));
+  Check(matte_wrong == 0 && (matte.texels > 0 || only != 0),
+        std::format("D4b the matte light of {} texels of {} writers against the game's colour x (1 - reflectance): {:.4f} off at most, over the bar in {} writers", matte.texels, matte_writers, matte.worst, matte_wrong));
+  Check(matte_caught == matte_tried && (matte_tried != 0 || only != 0), std::format("D4b control, the weight 1 - the largest F0: fails on {} of {} writers whose texels show it", matte_caught, matte_tried));
   constexpr float GLOW_BAR = COLOUR_BAR * 0.0855f;  // of FIRE_BRIGHTEST
   Check((fires > 0 || only != 0) && hidden.glow <= GLOW_BAR && hidden.place <= 1e-5f && hidden.words <= 1e-6f,
         std::format("D6 {} glowing texels of {} writers: FireWeight {:.1e} off the colour's glow (bar {:.1e}), the fire map's UV {:.1e}, the words {:.1e}", hidden.glowing, fires, hidden.glow, GLOW_BAR,
@@ -741,6 +814,12 @@ int main(int argc, char** argv) {
   }
   Check(level_reads > 0 && level_off <= LEVEL_BAR, std::format("D8 {:.0f} reads at the level of their own place: {:.4f} off at most", level_reads, level_off));
   Check(unscaled_reads == 0, std::format("D8 control, the first UV's level for all maps: off in {} of {} writers with a scaled map", scaled_writers - unscaled_reads, scaled_writers));
+  const auto tried_of = [&](Fault fault) { return tried[static_cast<size_t>(fault)]; };
+  Check(second_wrong == 0 && (only != 0 || (second_writers == SECOND_WRITERS && tried_of(Fault::NO_SECOND_COLOUR) == SECOND_WRITERS && tried_of(Fault::SECOND_AT_FIRST_UV) == SECOND_WRITERS
+                                             && tried_of(Fault::SECOND_SRGB) == SECOND_WRITERS && tried_of(Fault::SECOND_BEHIND_SNOW) == SECOND_WRITERS
+                                             && tried_of(Fault::SECOND_BEHIND_FIRE) == SECOND_FIRE_WRITERS)),
+        std::format("D5 {} writers read a second colour map, {} have another form; its faults asked of {}, {} of them with a fire", second_writers, second_wrong,
+                    tried_of(Fault::NO_SECOND_COLOUR), tried_of(Fault::SECOND_BEHIND_FIRE)));
   Check(unnamed == 0, std::format("D writers: {} compared, {} of the game's debug views take the floor, {} neither", compared, floor, unnamed));
   for (size_t f = 1; f < missed.size(); ++f) {
     std::string which;

@@ -49,7 +49,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
   float first_distance;
   float3 first_normal;
-  const float3 light_there = PathRadiance(LeavingOrigin(wall.position, wall.face_normal, wall.error_scale), direction, 1e4f, 1.f, id.xy, 0u, bounce, first_distance, first_normal);
+  const float3 light_there = PathRadiance(LeavingOrigin(wall.position, wall.face_normal, wall.error_scale), direction, 1e4f, 0.f, 1.f, id.xy, 0u, bounce, first_distance, first_normal);
   reader_sums[index] += float4(light_there, 1.f);
   reader_rays[index] = float4(light_there.x, first_distance, density, roughness);
 }

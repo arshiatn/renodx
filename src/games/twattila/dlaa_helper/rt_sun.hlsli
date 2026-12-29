@@ -68,10 +68,6 @@ static const float GRASS_SHADOW_HEIGHT = 2.5f;  // metres
 static const float GRASS_SHADOW_REACH = 40.f;   // metres
 static const float GRASS_SELF_SURFACE_OFFSETS = 4.f;
 static const float GRASS_SELF_REACH = 0.25f;    // metres
-// TEST_GRASS_BLOCKER_CAP's cap on NearestBlocker over grass (R-876 fix 1a; MAX_CANDIDATES otherwise): each passed blade
-// commits and shortens the ray, so the first few candidates already hold the near ones; 8, not 16, because R-876 needs
-// ~3.6 ms off the grass arm and nrdd_1209's estimate is -3.4 ms at 8, -2.5 ms at 16 [OURS].
-static const uint GRASS_BLOCKER_CANDIDATES = 8u;
 // CONTROL_SUN_START_TWO_STEPS alone: a surface this edge-on to the sun (the cosine; more with distance: the depth's normal
 // gets worse) asks its triangle which way it faces (the shown surface's ray in main).
 static const float EDGE_ON = 0.1f;
@@ -100,20 +96,6 @@ uint ShownSheet(float4 position) {
   return (((records[record].z >> 16) & (RECORD_GRASS | RECORD_MASKED | RECORD_THIN)) == RECORD_THIN) ? record : NO_SHEET;
 }
 
-// For NRD's SIGMA the nearest surface of `instances` along the sun's ray within [t_min, accepted] (an accept-first
-// query's blocker, any one met: SIGMA takes its penumbra's width from the distance); else `accepted`. Past `candidates`
-// alpha-tested surfaces the nearest passed so far.
-float NearestBlocker(float3 origin, float3 direction, uint instances, float t_min, float accepted, uint candidates) {
-  if ((flags & NRD_SUN) == 0u) return accepted;
-  RayDesc ray;
-  ray.Origin = origin;
-  ray.Direction = direction;
-  ray.TMin = t_min;
-  ray.TMax = accepted;
-  TRACE_NEAREST_PASSED(query, ray, instances, candidates)
-  return (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? query.CommittedRayT() : accepted;
-}
-
 // The ray toward the sun against `instances`: the share of its light that arrives (x, its brightest channel; the colour in
 // sun_tint) and the distance of the first thing met (y, for soft shadows; 0 none). Cloth, sails and banners are see-through
 // where Coloured Shadows is on: one ray, each of their hits times its filter in whatever order they come, until something
@@ -134,21 +116,21 @@ float NearestBlocker(float3 origin, float3 direction, uint instances, float t_mi
   sun_sheet_near = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT && query.CommittedRayT() < SHEET_SELF_REACH                 \
                    && ((records[query.CommittedInstanceID() + query.CommittedGeometryIndex()].z >> 16)                           \
                        & (RECORD_GRASS | RECORD_MASKED | RECORD_THIN)) == RECORD_THIN;
-float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
+float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet, float t_min = 0.f) {
   RayDesc ray;
   ray.Origin = origin;
   ray.Direction = direction;
-  ray.TMin = 0.f;
+  ray.TMin = t_min;
   ray.TMax = 1.0e4f;
   const bool nearest = sun_cone != 0.f && (flags & RECONSTRUCTED) == 0u;
   sun_sheet_near = false;
   if ((flags & SHEETS_MET) == 0u || ((flags & CLOTH_LIGHT) == 0u && sheet == NO_SHEET)) {
     if (!nearest) {
-      OCCLUDED_REACHING(sun_query, ray, instances)
+      TRACE_TESTED(sun_query, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, ray, scene_ray_flags, instances)
       SUN_SHEET_NEAR(sun_query)
       return float2((sun_query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? 0.f : 1.f, 0.f);
     }
-    TRACE_NEAREST_REACHING(query, ray, instances)
+    TRACE_TESTED(query, RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, ray, scene_ray_flags, instances)
     SUN_SHEET_NEAR(query)
     return (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? float2(0.f, query.CommittedRayT()) : float2(1.f, 0.f);
   }
@@ -170,6 +152,9 @@ float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
     if ((flags & CLOTH_LIGHT) != 0u && (record_flags & RECORD_THIN) != 0u) {
       if (sheet == NO_SHEET && met < SHEET_SELF_REACH) sun_sheet_near = true;
       light *= ThinFilter(record_flags, ThinColour(origin + direction * met));
+#if defined(CONTROL_CLOTH_TWICE)  // tests only: a sheet's triangle met twice
+      light *= ThinFilter(record_flags, ThinColour(origin + direction * met));
+#endif
       if (cloth_distance) first = min(first, met);
       if (any(light > LEAST_LIGHT)) continue;
     }

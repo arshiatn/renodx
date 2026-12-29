@@ -289,7 +289,7 @@ inline constexpr uint64_t TilesKept(uint64_t pool_tiles, uint64_t room_tiles, ui
   return pool_tiles + room_tiles - std::min(room_tiles, room_brings);
 }
 
-// Clusters and their blocks in clas_.
+// Clusters and their blocks in a set's clas (rt_d3d12.hpp SceneSet).
 struct ClusterSum {
   uint64_t clusters = 0;
   uint64_t blocks = 0;
@@ -319,7 +319,7 @@ inline constexpr ClusterMemory MemoryFor(const RequestCount& count, const Cluste
           .needed_waiting = placed_waiting * most_bytes};
 }
 
-// Where a request's runs start in clas_, in bytes: behind `front_bytes` (the repaired clusters) those built from triangles (one IMPLICIT batch, its size known before the
+// Where a request's runs start in its set's clas, in bytes: behind `front_bytes` (the repaired clusters) those built from triangles (one IMPLICIT batch, its size known before the
 // draws are placed), the templates' instances of the draws without RT_UNIT, then the RT_UNIT ones, the open end. The first two starts
 // are known before the draw loop, the last one behind it. Each run's blocks count from its own start.
 struct ClusterStarts {
@@ -425,7 +425,7 @@ struct PlaceFaults {
   uint32_t first_cluster = UINT32_MAX;
 };
 
-// `places`: byte offsets in clas_ (one before it wraps around, so it is past the budget). A cluster's end counts the larger of
+// `places`: byte offsets in the set's clas (one before it wraps around, so it is past the budget). A cluster's end counts the larger of
 // its two sizes. The run built from triangles is one more entry: its start, and its whole answer twice (at most 32 bits of it).
 inline PlaceFaults ComparePlaces(std::span<const uint64_t> places, std::span<const uint32_t> real_sizes,
                                  std::span<const uint32_t> asked_sizes, uint64_t budget_bytes) {
@@ -448,7 +448,7 @@ inline PlaceFaults ComparePlaces(std::span<const uint64_t> places, std::span<con
     if (place < last_end) count_fault(cluster, &faults.overlapping);
     if (place > budget_bytes || bytes > budget_bytes - place) count_fault(cluster, &faults.past_budget);
     if (place % CLUSTER_BLOCK_BYTES != 0) count_fault(cluster, &faults.misaligned);
-    // A place that would wrap (before clas_) has no end the next one could begin behind.
+    // A place that would wrap (before the clas) has no end the next one could begin behind.
     if (place <= UINT64_MAX - bytes) last_end = std::max(last_end, place + bytes);
   }
   return faults;
@@ -471,7 +471,7 @@ enum class StepKind : uint8_t {
 inline constexpr std::array<std::string_view, 6> STEP_NAMES = {"map", "write", "copy", "wait", "read", "host_read"};
 inline constexpr std::string_view STEP_MARK = "RT step ";
 inline constexpr std::string_view STEP_ALL = "all";    // a WAIT on every buffer (a UAV barrier without a resource)
-inline constexpr std::string_view STEP_CLAS = "clas";  // clas_: no write in a request may meet an earlier one of it
+inline constexpr std::string_view STEP_CLAS = "clas";  // a set's clas: no write in a request may meet an earlier one of it
 // But the repaired clusters', over the empty ones the templates' call wrote there, behind a wait [OURS OP-326].
 inline constexpr std::string_view STEP_EMPTIED = "emptied";
 inline constexpr std::string_view STEP_REPAIRED = "repaired";

@@ -137,7 +137,20 @@ inline void RunPass(reshade::api::command_list* cmd_list, uint32_t shader_hash, 
         // RecordSurface below), and last frame's share would stand.
         const PredicateOff predicate_off(native);
         return run(
-            SharedViews(), [&](uint32_t di_flags) { return trace_di(RequestOf(draw, di_flags)); },
+            SharedViews(),
+            [&](uint32_t di_flags) {
+              dlaa_bridge::DiRequest request = RequestOf(draw, di_flags);
+              // The sky in this memory is this frame's: the cube of this very draw, which the Light Bounce behind it then finds copied.
+              if (sun_draw != nullptr && sun_draw->sky_slot != UINT_MAX && (di_flags & dlaa_bridge::RT_DI_SUN) != 0u) {
+                ComPtr<ID3D11ShaderResourceView> sky;
+                native->PSGetShaderResources(sun_draw->sky_slot, 1, sky.GetAddressOf());
+                if (rt_scene::internal::TakeSkyPicture(native, sky.Get())) {
+                  request.environment_size = rt_scene::internal::runtime.environment_side;
+                  request.environment_count = rt_scene::internal::runtime.environment_count;
+                }
+              }
+              return trace_di(request);
+            },
             [&](const char* name) {
               // The profile's part timer (design 5.8): the own copy and the clears + pack, not the composite (GPU bars).
               struct TimedPass {

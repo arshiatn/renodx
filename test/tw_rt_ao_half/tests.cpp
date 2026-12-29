@@ -69,6 +69,7 @@
 #include "../../src/games/twattila/dlaa_helper/rt_reuse_bits.h"
 #include "../../src/games/twattila/dlaa_helper/rt_rrg_constants.h"
 #include "../tw_device.hpp"
+#include "../tw_end_if_asked.hpp"
 #include "./rtxpt_ao.hpp"
 
 using Microsoft::WRL::ComPtr;
@@ -119,7 +120,8 @@ struct CutRule {
     return ask.cut;
   }
 
-  static bool GiGoesOn(const dlaa_bridge::Shared& shared) {
+  // last_faces_fit: the drawn normals of the last frame are there, or none are kept.
+  static bool GiGoesOn(const dlaa_bridge::Shared& shared, bool last_faces_fit = true) {
     constexpr bool history_valid_ = true;
     constexpr bool no_temporal = false;
     constexpr uint32_t frame = 7;
@@ -150,8 +152,9 @@ struct CutRule {
     struct State {
       bool forgotten = false;
       void Forget() { forgotten = true; }
-      bool StartsOver(uint32_t, uint32_t, uint32_t) const { return forgotten; }
+      bool StartsOver(uint32_t, uint32_t, uint32_t, uint32_t) const { return forgotten; }
     } state;
+    uint32_t ListSize() const { return 0; }
   };
   static bool NeeatGoesOn(const dlaa_bridge::Shared& shared) {
     constexpr uint32_t frame = 7;
@@ -717,6 +720,7 @@ bool ResetRules() {
   judge(CutRule::Rrg(*cut_trace) && CutRule::Rrg(*cut_after_di) && CutRule::Rrg(*cut_before_its_word) && !CutRule::Rrg(*no_cut) && !CutRule::Rrg(*cut_before_its_word, 31),
         "AMD's denoisers at a cut, in every request of its frame");
   judge(!CutRule::GiGoesOn(*cut_after_di) && CutRule::GiGoesOn(*no_cut), "ReSTIR GI's history ends at a cut");
+  judge(!CutRule::GiGoesOn(*no_cut, false), "ReSTIR GI's reuse waits for the last frame's drawn normals");
   judge(!CutRule::SkyGoesOn(*cut_after_di) && CutRule::SkyGoesOn(*no_cut), "Path-Traced Ambient's kept sky ends at a cut");
   judge(!CutRule::NeeatGoesOn(*cut_after_di) && CutRule::NeeatGoesOn(*no_cut), "NEE-AT's lists and votes end at a cut");
 
@@ -807,6 +811,7 @@ int main(int argc, char** argv) {
   const auto execute = [&]() {
     list->Close();
     ID3D12CommandList* lists[] = {list.Get()};
+    tw_test::EndIfAsked();
     queue->ExecuteCommandLists(1, lists);
     queue->Signal(fence.Get(), ++fence_value);
     fence->SetEventOnCompletion(fence_value, nullptr);

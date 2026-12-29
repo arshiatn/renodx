@@ -14,9 +14,11 @@
 #include "./rt_gi_bridge.hlsli"
 #define RTXDI_LoadGIReservoir     GiLoadReservoir
 #define RTXDI_CombineGIReservoirs GiCombineReservoirs
+#define RAB_GetTemporalConservativeVisibility(surface, previous, place) GiVisibleTemporal(surface, previous, place, curReservoir.normal)
 #include "Rtxdi/GI/TemporalResampling.hlsli"
 #undef RTXDI_LoadGIReservoir
 #undef RTXDI_CombineGIReservoirs
+#undef RAB_GetTemporalConservativeVisibility
 #include "./rt_pt_boiling.hlsli"
 #include "Rtxdi/GI/BoilingFilter.hlsli"
 
@@ -36,7 +38,8 @@ void main(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThreadID) {
     const uint2 packed = PackGiSurface(surface_normal[texel].xyz, guides ? guide_albedo[pixel].rgb : UNSEEN_ALBEDO, guides ? guide_roughness[pixel] : 1.f,
                                        guides ? Luminance(guide_specular_albedo[pixel].rgb) : 0.f);
     gi_surfaces[REUSE_SET][texel] = packed;
-    surface = GiWithBack(GiSurface(surface_origins[REUSE_SET][texel], packed, false), texel, surface_origins[REUSE_SET][texel], false);
+    const float4 start = surface_origins[REUSE_SET][texel];
+    surface = GiWithBack(GiSurface(start, packed, DrawnFaceAt(int2(pixel), start), false), texel, start, false);
   }
   RTXDI_GIReservoir reservoir = RTXDI_EmptyGIReservoir();
   if (RAB_IsSurfaceValid(surface)) {
@@ -62,7 +65,8 @@ void main(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThreadID) {
   // Reflection Reuse "From ReSTIR GI" (rt_path.hlsli ReflectPixel) reads the surfaces' samples here; the sky's are none (their
   // hit's normal 0). Nothing after it holds a bright sample back there [RTX Remix takes those out of its reservoirs too: restir_gi_final_shading.comp.slang:107-111], so its copy is
   // the filtered one, as NVIDIA's one reservoir lights the reflections too [NV: RTXDI FullSample GI\TemporalResampling.hlsl:58-65,
-  // GI\FinalShading.hlsl:78, :122; RTXPT GITemporalResampling.hlsl:101-112, GIFinalShading.hlsl:35].
+  // GI\FinalShading.hlsl:78, :122; RTXPT GITemporalResampling.hlsl:101-112, GIFinalShading.hlsl:35]. The haze and the smoke of its way are in
+  // its light, and the reflections lay them on no second time (PATH_REUSE_HAZE, PATH_REUSE_SMOKE).
   Reservoir shown = (Reservoir)0;
   const float sample_distance = length(GiToSample(surface, filtered.position));
   if (filtered.weightSum > 0.f && !GiSampleIsSky(sample_distance)) {

@@ -20,6 +20,7 @@
 #include <Rtxdi/RtxdiUtils.h>
 
 #include "../../src/games/twattila/nrd_settings.hpp"
+#include "../tw_end_if_asked.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -101,6 +102,7 @@ int main(int argc, char** argv) {
     list->CopyBufferRegion(read.Get(), 0, counts.Get(), 0, 256);
     Need(list->Close(), "close");
     ID3D12CommandList* lists[] = {list.Get()};
+    tw_test::EndIfAsked();
     queue->ExecuteCommandLists(1, lists);
     Need(queue->Signal(fence.Get(), ++value), "signal");
     Need(fence->SetEventOnCompletion(value, nullptr), "wait");

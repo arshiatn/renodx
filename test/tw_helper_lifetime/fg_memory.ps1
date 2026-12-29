@@ -20,6 +20,8 @@ param(
 # above the kind's first one (before frame generation), or more than 5 MiB more a cycle. Drives tools\tw\fg_child\fg_bridge_test.cpp, built here against this
 # tree's bridge. The adapter counts every process: run it alone, on a quiet PC.
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_stop_program.ps1')
+$env:RENODX_TW_TEST_NO_NEWER_MODELS = '1'  # no newer models from NVIDIA between two runs (the helper it starts)
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $fgChild = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\tw\fg_child'
 $build = if ($BuildDir) { $BuildDir } else { Join-Path $repairRoot 'build\tw_fg_memory' }
@@ -83,8 +85,8 @@ try {
     while ($ends.Count -lt $lines.Count) { $ends.Add([pscustomobject]@{ At = $clock.Elapsed.TotalSeconds; Line = $lines[$ends.Count] }) }
   }
 } finally {
-  if (-not $test.HasExited) { Stop-Process -Id $test.Id -Force -ErrorAction SilentlyContinue; $test.WaitForExit() }
-  Get-Process renodx-tw-dlaa64 -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$realRoot\*" } | Stop-Process -Force -ErrorAction SilentlyContinue
+  if (-not $test.HasExited) { Stop-CardProgram $test }
+  Get-Process renodx-tw-dlaa64 -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$realRoot\*" } | ForEach-Object { Stop-CardProgram $_ }
   Remove-Item -LiteralPath (Join-Path $realRoot 'fg_bridge_test.exe') -Force -ErrorAction SilentlyContinue
 }
 $test.WaitForExit()

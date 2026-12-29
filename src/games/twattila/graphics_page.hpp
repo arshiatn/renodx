@@ -114,7 +114,8 @@ struct Texts {
 inline constexpr Texts ATTILA_TEXTS = {
     .aa_labels = {"Off", "SMAA", "CMAA2", "SMAA T2x", "TAA", "DLSS", "FSR", "XeSS"},
     .aa_tooltip = "Smooths jagged edges; turn the in-game anti-aliasing off. SMAA, CMAA2: sharp. SMAA T2x, TAA: steadier, softer.\n"
-                  "Upscalers: DLSS (NVIDIA RTX, the best), FSR (AMD's, any GPU; FSR 4 from Radeon RX 6000 on), XeSS (Intel's, any GPU).\n"
+                  "Upscalers: DLSS (NVIDIA RTX, the best), FSR (AMD FSR Upscaling, any GPU; FSR 4 from Radeon RX 6000 on),\n"
+                  "XeSS (Intel's XeSS-SR, any GPU).\n"
                   "Every ray-traced effect needs an upscaler. Upscalers need renodx-tw-dlaa64.exe and its DLLs in the game folder.",
     .reset_tooltip = "Everything on this page but Anti-Aliasing and Upscaling back to the game's: its SSAO, SSR and water.\n"
                      "The rest at its default.",
@@ -146,6 +147,7 @@ struct Bindings {
   float* ssao_mode = nullptr;
   float* light_bounce_strength = nullptr;
   float* ssr_hierarchical = nullptr;  // FidelityFX SSSR's; null: the game's march and the rays only
+  float* anti_lag = nullptr;  // AMD Anti-Lag 2 (anti_lag.hpp); null: no such row
   bool has_amd_reflections = false;   // a second method of that row (Attila 64: NVIDIA's, then AMD's whole one)
   // The smoke's shadows without rays (smoke_map.hpp); null: no such rows.
   float* smoke_strength = nullptr;
@@ -179,6 +181,7 @@ struct Bindings {
   float* rays_faded_parts = nullptr;  // Instances the game fades out stay out of the rays (rt_core.hpp Host::faded_row); null: no such row
   float* rays_trunks_as_drawn = nullptr;  // Tree trunks captured every frame as drawn (rt_core.hpp SceneShader::dynamic_row); null: no such row
   float* rays_sheets_unselfed = nullptr;  // Cloth and sails don't shade themselves in the sun's rays; null: no such row
+  float* rays_smooth_edges = nullptr;  // The sun's and the torches' rays leave round things from their round shape; null: no such row
   float* engine_code = nullptr;  // Faster Game CPU Code (twattila/engine_code.hpp), any anti-aliasing; null: no such row
   Setting* pixel_trace = nullptr;      // The pixel trace's row, in the rays' extra options; null: elsewhere or none
   // The upscaler's optional inputs, rows under its More Options: Ray Reconstruction's, or a row's own is_visible.
@@ -220,7 +223,7 @@ struct Bindings {
   bool has_scale_rows = true;
   bool has_dlss_auto = false;       // With the scale rows: DLSS's Auto mode (feature_settings.hpp AUTO_MODE).
   bool has_dlss_input = false;      // DLSS Input: a game whose readers of the lit scene are installed (InstallSceneReaders).
-  bool has_dlss_sharpness = false;  // DLSS Sharpness (anti_aliasing.hpp InstallSharpener).
+  bool has_dlss_sharpness = false;  // DLSS / XeSS Sharpness (anti_aliasing.hpp InstallSharpener).
   bool has_object_motion = false;  // Without the scale rows: Object Motion Vectors still has an effect.
   bool lod_bias_at_game_scale = false;  // Without the scale rows: Texture LOD Bias follows the game's own scale.
   bool has_foliage_light = true;  // Screen-space shadows know grass and leaves.
@@ -229,6 +232,7 @@ struct Bindings {
   bool smoke_shadows_tested = true;  // false: the rays' Smoke Shadows Experimental and left out of RT/PT (its default the game's to set)
   bool far_cards_tested = true;  // false: Sprite Soldier and Far Tree Shadows the same (their defaults the game's to set)
   bool sprites_tested = true;  // false: Sprite Soldier Shadows Experimental and left out of RT/PT (its default the game's to set)
+  bool sprites_every_ray = false;  // the game's sprite soldiers can be met by every ray (SceneShader::standing_cards): that row Off, Sun Only, Every Ray
   bool water_caustics_tested = true;  // false: Water Caustics left out of RT/PT (its default the game's to set)
   float water_caustics_preset = 0.5f;  // Water Caustics in RT/PT
   bool banner_light_tested = true;  // false: Light Through All Banners left out of RT/PT (its default the game's to set)
@@ -441,12 +445,15 @@ inline void WriteLevel(const Bindings& b, int level) {
   renodx::utils::settings::UpdateSettings(values);
 }
 
-// Whether RTXDI's passes light the torches, what Torch Light Quality is for: under ReSTIR PT, or for Path-Traced Torch Light with the game's
-// torch light and a counted list (real torches and "All" go whole to NEE-AT: rt_scene.hpp SettingsOf torch_real, all_lights).
+// Whether RTXDI's passes light the torches, what Torch Light Quality is for: under ReSTIR PT, or for Path-Traced Torch Light where NVIDIA's
+// NRD cleans it. Under Ray Reconstruction NEE-AT picks them [NV: RTXPT 1.9.0 Rtxpt/SampleUI.h:163, :345].
 inline bool TorchQualityActs(const Bindings& b, bool reconstructs, bool restir_pt) {
-  if (restir_pt) return true;
-  const bool real = b.rt->torch_light == 0.f && !(b.light_ratio != nullptr && *b.light_ratio != 0.f && GiMethodOf(b) >= GI_PATHS);
-  return ShadowMethodOf(b) == SHADOW_RAYS && b.rt->local_lights != 0.f && rt_scene::TorchDiOn(*b.rt, reconstructs) && !real && b.rt->light_count != 3.f;
+  return restir_pt || (ShadowMethodOf(b) == SHADOW_RAYS && b.rt->local_lights != 0.f && b.rt->torch_di != 0.f && !reconstructs);
+}
+
+// Whether NVIDIA's NEE-AT lights them, what Torch Lists is for: the rest of what the helper lights.
+inline bool TorchListsAct(const Bindings& b, bool reconstructs, bool restir_pt) {
+  return ShadowMethodOf(b) == SHADOW_RAYS && b.rt->local_lights != 0.f && b.rt->torch_di != 0.f && !TorchQualityActs(b, reconstructs, restir_pt);
 }
 
 // Whether a row does something, asked of what `level` would make of the page: every level turns Ray Reconstruction on where it can run.
@@ -479,7 +486,7 @@ inline bool RowActs(const Bindings& b, std::string_view key, int level) {
   }
   if (key == "RayTracedTorchQuality") return TorchQualityActs(b, reconstructs, unified);
   if (key == "RayTracedNrdExact") {
-    return !reconstructs && rt_scene::HelperDenoises(*b.rt, false) && (gi >= GI_RAYS || (rays_reflect && level != LEVEL_LOW));
+    return !reconstructs && rt_scene::NrdChosen(*b.rt) && (gi >= GI_RAYS || (rays_reflect && level != LEVEL_LOW));
   }
   // Water Caustics is no ray's: Low is not offered for it alone.
   return key == "PathTracedUnifiedQuality" && restir_pt;
@@ -739,6 +746,18 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     });
   }
 
+  // The default of 1 that was On (revision 1 above) is Every Ray now, an Off stays. A 1 saved from here on is Sun Only.
+  if (const auto sprites = std::ranges::find(*settings, "RayTracedSpriteShadows", &Setting::key); b.sprites_every_ray && sprites != settings->end()) {
+    Setting* const row = *sprites;
+    row->value_type = SettingValueType::INTEGER;
+    row->default_value = SPRITES_EVERY_RAY;
+    row->labels = {"Off", "Sun Only", "Every Ray"};
+    ClearSavedRows(2, {"RayTracedSpriteShadows"}, "SpriteShadowsRevision", [](const std::string& preset) {
+      float saved = 0.f;
+      return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedSpriteShadows", saved) && saved == 0.f;
+    });
+  }
+
   // Faster Smoke Shadow Build, every game's (shown where Smoke Shadows are installed): placed under Ray-Traced Smoke Shadow Quality below.
   settings->push_back(rt_scene::SmokeFastBuildRow(b.rt, b.aa));
   const auto always = [] { return true; };
@@ -770,6 +789,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
   const auto frame_generation = [b] { return feature_settings::Upscaling(*b.aa) && b.aa->frame_generation != 0.f; };
   const auto dlss_generation = [frame_generation] { return frame_generation() && dlaa_bridge::FrameGenerationBackend() == dlaa_bridge::FG_BACKEND_DLSS; };
   const auto composing_generation = [frame_generation] { return frame_generation() && dlaa_bridge::FrameGenerationBackend() != dlaa_bridge::FG_BACKEND_FSR; };
+  // What takes the HUD's own opacity (dlaa_bridge.hpp `fg_hud_alpha`).
+  const auto layered_generation = [frame_generation] { return frame_generation() && dlaa_bridge::FrameGenerationBackend() != dlaa_bridge::FG_BACKEND_XESS; };
   const auto ao_is = [b](int method) { return [b, method] { return AoMethodOf(b) == method; }; };
   const auto shadows_are = [b](int method) { return [b, method] { return ShadowMethodOf(b) == method; }; };
   const auto gi_is = [b](int method) { return [b, method] { return GiMethodOf(b) == method; }; };
@@ -789,6 +810,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
   const auto restir_pt_on = [b, unified_on] { return unified_on() || rt_scene::SettingsOf(*b.rt, *b.aa, 1.f).bounce_pt_full; };
   const auto unless_restir_pt = [restir_pt_on](std::function<bool()> shown) {
     return [restir_pt_on, shown = std::move(shown)] { return shown() && !restir_pt_on(); };
+  };
+  const auto unless_refused = [](uint32_t refusal, std::function<bool()> shown) {
+    return [refusal, shown = std::move(shown)] { return shown() && !dlaa_bridge::CardRefuses(refusal); };
   };
   const std::string part_of_unified = (b.unified ? "\nWith Global Illumination at ReSTIR PT: part of it." : "");
   // frame_history::EffectSteps: the render scale's steps come off these rows' own.
@@ -883,6 +907,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                     const std::shared_lock lock(dlaa_bridge::bridge.dlss_refusal.mutex);
                     return dlss() && dlaa_bridge::bridge.dlss_refusal.refused == dlaa_bridge::DLSS_REFUSED_START;
                   }));
+    page.Add(Note("Ray Reconstruction does not run (the line above says why): DLSS runs instead.\n"
+                  "If video memory is short, a lower upscaling mode tries it again.",
+                  section, WARNING_TINT, [reconstructing] { return reconstructing() && dlaa_bridge::bridge.rr_refused; }));
     // Custom's size. Its key's value changes only when the slider is let go: a new size can make the upscaler start again.
     page.Take({.match = "AntiAliasingRenderScale", .section = section, .shown = [] { return false; }});
     const auto custom_scale = [&](std::function<bool()> shown) {
@@ -962,12 +989,12 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .key = "AntiAliasingDlssSharpness",
           .binding = &b.aa->dlss_sharpness,
           .default_value = 0.f,
-          .label = "DLSS Sharpness (Experimental)",
+          .label = "DLSS / XeSS Sharpness (Experimental)",
           .section = section,
-          .tooltip = "Sharpens DLSS's image (NVIDIA Image Scaling's sharpening; 0: off).",
+          .tooltip = "Sharpens DLSS's or XeSS's image (NVIDIA Image Scaling's sharpening; 0: off).",
           .max = 1.f,
           .format = "%.2f",
-          .is_visible = dlss,
+          .is_visible = [b] { return anti_aliasing::HostSharpens(feature_settings::AaSettings(*b.aa).method); },
       });
     }
     page.Take({.match = "AntiAliasingDlssMode", .section = section, .shown = [] { return false; }});
@@ -1028,8 +1055,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                           "NVIDIA's Default (default): the preset NVIDIA picks. F: always preset F.\n"
                           "Needs nvngx_dlssd.dll next to nvngx_dlss.dll."});
     page.Take({.match = "FrameGeneration", .section = section, .shown = upscaling, .label = "Frame Generation (Experimental)",
-               .tooltip = "Frames shown per rendered frame: smoother, with a little more input lag. V-Sync works with it; off: less lag.\n"
-                          "Needs a windowed or borderless game.\n"
+               .tooltip = "Frames shown per rendered frame: smoother, with a little more input lag. Best from 60 rendered frames a second.\n"
+                          "V-Sync works with it; off: less lag. Needs a windowed or borderless game.\n"
                           "DLSS: 2x on RTX 40 or newer, 3x to 6x and Dynamic on RTX 50. FSR: 2x. XeSS: 2x, up to 4x on Intel Arc."});
     page.Add(new Setting{
         .key = "FrameGenerationMethod",
@@ -1039,7 +1066,11 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .label = "Frame Generation Method (Experimental)",
         .section = section,
         .tooltip = "Auto: DLSS on an RTX 40 or newer, XeSS on Intel, else FSR.\n"
-                   "FSR and XeSS run on any GPU and with any upscaler, in the game's HDR10, scRGB or SDR.\n"
+                   "FSR (AMD FSR Frame Generation) and XeSS (XeSS-FG) run on any GPU and with any upscaler,\n"
+                   "in the game's HDR10, scRGB or SDR.\n"
+                   "XeSS needs 40 rendered frames a second, FSR 60 (30 on a Radeon RX 9000 with Windows 11).\n"
+                   "FSR: turn V-Sync on, or keep the rendered frames a little under half your screen's rate: on NVIDIA with\n"
+                   "Frame Rate Limit, on AMD with Radeon Chill in the game's own profile (Min and Max the same), not for all programs.\n"
                    "DLSS needs NVIDIA. Needs their files next to renodx-tw-dlaa64.exe.",
         .labels = {"Auto", "DLSS", "FSR", "XeSS"},
         .is_visible = frame_generation,
@@ -1071,24 +1102,50 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                          },
                          .is_visible = frame_generation});
     page.Take({.match = "Reflex", .section = section, .shown = nvidia});
+    if (b.anti_lag != nullptr) {
+      page.Add(new Setting{
+          .key = "AntiLag2",
+          .binding = b.anti_lag,
+          .value_type = SettingValueType::BOOLEAN,
+          // Off: it has never run on a real Radeon. Once one has played it, it may go on, as in AMD's own sample where the driver takes it
+          // (FidelityFX SDK 2.4.0 Cauldron2 device_dx12.cpp:281-288).
+          .default_value = 0.f,
+          .label = "AMD Anti-Lag 2 (Experimental)",
+          .section = section,
+          .tooltip = "Less input lag on Radeon RX 5000 and newer, with any anti-aliasing: each frame starts only as the\n"
+                     "graphics card needs it. Rests while Frame Generation runs.",
+          .labels = {"Off", "On"},
+          .is_visible = anti_lag::Available,
+      });
+    }
     page.Take({.match = "FrameGenerationFrameLimit", .section = section,
-               .shown = [nvidia] { return nvidia() || dlaa_bridge::FrameGenerationBackend() == dlaa_bridge::FG_BACKEND_XESS; },
-               .tooltip = "Caps the rendered frame rate with NVIDIA Reflex or Xe Low Latency (frame generation multiplies it). A\n"
-                          "cap the game always reaches keeps the frame rate steady: less VRR flicker on OLED displays.\n"
+               // ReShade's menu pauses frame generation, so Paces() alone is true here with FSR's too, which holds no limit in play.
+               .shown = [nvidia, frame_generation] { return nvidia() || dlaa_bridge::FrameGenerationBackend() == dlaa_bridge::FG_BACKEND_XESS
+                                                         || (anti_lag::Paces() && (!frame_generation() || dlaa_bridge::FrameGenerationFailed())); },
+               .tooltip = "Caps the rendered frame rate with NVIDIA Reflex, AMD Anti-Lag 2 or Intel's XeLL (frame generation multiplies it).\n"
+                          "A cap the game always reaches keeps the frame rate steady: less VRR flicker on OLED displays.\n"
                           "With XeSS's Frame Generation or DLSS's Dynamic: the frame rate shown, generated frames included.\n"
                           "0: off. The lowest cap is 20."});
     page.Take({.match = "SharperGround", .section = section, .shown = always, .only_some_games = true});
     const auto cmaa = [b] { return b.aa->method == 2.f; };
     page.Add(MoreOptions(section, &more_aa, [b] { return feature_settings::Upscaling(*b.aa) || b.aa->method == 2.f; }));
     const auto more_rays = more(&more_aa, extra_rays);
+    // Rays a Pixel: no row where its number is never read (rt_scene::SettingsOf): the paths bring the sky, or ReSTIR PT takes its one path.
+    const auto rays_settings = [b] { return rt_scene::SettingsOf(*b.rt, *b.aa, *b.light_bounce_strength); };
     page.Take({.match = "RayTracingRaysShadows", .section = section, .shown = more_rays, .tooltip = b.texts->rays_a_pixel_shadows_tooltip});
-    page.Take({.match = "RayTracingRaysAmbient", .section = section, .shown = more_rays});
-    page.Take({.match = "RayTracingRaysReflections", .section = section, .shown = more(&more_aa, [b, extra_rays] { return b.has_reflections && extra_rays(); })});
-    page.Take({.match = "RayTracingRaysPaths", .section = section, .shown = more_rays, .tooltip = b.texts->rays_a_pixel_paths_tooltip});
+    page.Take({.match = "RayTracingRaysAmbient", .section = section,
+               .shown = more(&more_aa, [extra_rays, rays_settings] { return extra_rays() && rays_settings().ambient_occlusion; })});
+    // Also with the reflections off: the occlusion of the screen's own reflections takes this number too (`reflection_samples`).
+    page.Take({.match = "RayTracingRaysReflections", .section = section,
+               .shown = more(&more_aa, [b, extra_rays, rays_settings] { return b.has_reflections && extra_rays() && !rays_settings().reflections_unified; })});
+    page.Take({.match = "RayTracingRaysPaths", .section = section,
+               .shown = more(&more_aa, [extra_rays, rays_settings, restir_pt_on] { return extra_rays() && rays_settings().light_bounce && !restir_pt_on(); }),
+               .tooltip = b.texts->rays_a_pixel_paths_tooltip});
     page.Take({.match = "AntiAliasingExtraSharpness", .section = section, .shown = more(&more_aa, cmaa), .label = "Extra Sharpness"});
     page.Take({.match = "AntiAliasingTextureLodBias", .section = section, .shown = more(&more_aa, lod_bias_rows),
                .tooltip = "How sharp textures are while the upscaler runs. Matched: as sharp as at your display's resolution\n"
-                          "without it. Sharper: one step more, NVIDIA's advice. Sharpest: two (more detail, can shimmer).",
+                          "without it. Sharper: one step more, NVIDIA's advice. Sharpest: two (more detail, can shimmer).\n"
+                          "With XeSS, Matched and Sharper are the same (Intel's advice).",
                // The row's own check reads the upscaler's render scale, which stays 100% while the game owns its scale.
                .enabled = (b.lod_bias_at_game_scale ? std::function<bool()>(upscaling) : std::function<bool()>())});
     if (b.lod_bias_trilinear != nullptr) {
@@ -1184,6 +1241,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "FrameGenerationHudRecomposition", .section = section, .shown = more(&more_aa, composing_generation)});
     page.Take({.match = "FrameGenerationHudRecompositionXess", .section = section, .shown = more(&more_aa, composing_generation)});
     if (b.hud_layer != nullptr) {
+      // FSR takes the HUD as its own picture, without HUD Recomposition (feature_settings.hpp AaSettings `.hud_layer`).
+      const auto takes_hud_layer = [b] { return b.aa->hud_recomposition != 0.f || dlaa_bridge::FrameGenerationBackend() == dlaa_bridge::FG_BACKEND_FSR; };
       page.Add(new Setting{
           .key = "FrameGenerationHudLayer",
           .binding = b.hud_layer,
@@ -1192,10 +1251,10 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .label = "Smooth Battle Behind HUD (Experimental)",
           .section = section,
           .tooltip = "Keeps text and icons on see-through panels sharper in the generated frames, and the battle around them cleaner.\n"
-                     "DLSS Frame Generation with HUD Recomposition on; NVIDIA's presets A and C have none.",
+                     "With DLSS (HUD Recomposition on; NVIDIA's presets A and C have none) or FSR Frame Generation.",
           .labels = {"Off", "On"},
-          .is_enabled = [b] { return b.aa->hud_recomposition != 0.f; },
-          .is_visible = more(&more_aa, dlss_generation),
+          .is_enabled = takes_hud_layer,
+          .is_visible = more(&more_aa, layered_generation),
       });
       page.Add(new Setting{
           .key = "FrameGenerationHudLayerOpacity",
@@ -1209,8 +1268,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                      "HDR-Matched: worked out for the HDR picture, as NVIDIA's guide asks. Cleaner; plain strong blue or red panels can get a "
                      "little worse in some scenes.",
           .labels = {"Game's Value", "HDR-Matched"},
-          .is_enabled = [b] { return b.aa->hud_recomposition != 0.f && b.aa->hud_layer != 0.f; },
-          .is_visible = more(&more_aa, dlss_generation),
+          .is_enabled = [b, takes_hud_layer] { return takes_hud_layer() && b.aa->hud_layer != 0.f; },
+          .is_visible = more(&more_aa, layered_generation),
       });
     }
     page.Take({.match = "FrameGenerationPreset", .section = section, .shown = more(&more_aa, dlss_generation)});
@@ -1299,6 +1358,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     }
     for (auto& [key, value] : rays_values) {
       if (key == "WaterCaustics") value = b.water_caustics_preset;
+      if (key == "RayTracedSpriteShadows" && b.sprites_every_ray) value = SPRITES_EVERY_RAY;
     }
     auto* rays_preset = preset_button("RT/PT", b.texts->rays_tooltip, rays_values);
     // Ray Reconstruction where the player had it off: the presets leave the rest of the upscaler alone, and without it the rays
@@ -1446,10 +1506,11 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                           [shadow_methods](int place) { ChooseShadows(shadow_methods[place]); }));
     add_rays_notes(section, [b] { return ShadowMethodOf(b) == SHADOW_RAYS; });
     // The game's shadow maps' size and the UI 4K mod's lock on it (Graphics 2 of 2's before v120): Bend's shadows draw over
-    // the game's maps too, and so do the rays where they multiply them (always, or with Rays Replace Shadow Maps off). Of
-    // Bend's rows only Length on the page, the rest and the smoke's shadows without rays under More Options (ATN).
+    // the game's maps too, and so do the rays where they multiply them (always, or with Rays Replace Shadow Maps off). The maps
+    // also stay where Ray-Traced is chosen and no ray can run (no upscaler, the card, the game's MSAA). Of Bend's rows only
+    // Length on the page, the rest and the smoke's shadows without rays under More Options (ATN).
     const auto game_maps = [b] {
-      return ShadowMethodOf(b) != SHADOW_RAYS || b.rays_multiply_maps || (b.rays_replace_maps != nullptr && *b.rays_replace_maps == 0.f);
+      return !rt_scene::SettingsOf(*b.rt, *b.aa, 1.f).sun_shadows || b.rays_multiply_maps || (b.rays_replace_maps != nullptr && *b.rays_replace_maps == 0.f);
     };
     page.Take({.match = "GraphicsSteadyShadowMaps", .section = section, .shown = game_maps, .only_some_games = true});
     page.Take({.match = "GraphicsShadowMapSize", .section = section, .shown = game_maps, .only_some_games = true});
@@ -1459,7 +1520,14 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     if (b.rays_hit_materials == nullptr) {
       page.Take({.match = "RayTracedLeafLight", .section = section, .shown = rays});
     }
-    page.Take({.match = "RayTracedColouredShadows", .section = section, .shown = rays, .tooltip = b.texts->coloured_shadows_tooltip});
+    // With this page's strength: not every host gives AppendSettings one, and at a Light Bounce of 0 % no path runs.
+    const auto settings_now = [b] {
+      return rt_scene::SettingsOf(*b.rt, *b.aa, (b.light_bounce_strength != nullptr) ? *b.light_bounce_strength : 1.f);
+    };
+    page.Take({.match = "RayTracedColouredShadows", .section = section, .shown = rays, .tooltip = b.texts->coloured_shadows_tooltip,
+               .enabled = [b, settings_now] {
+                 return feature_settings::Upscaling(*b.aa) && b.rt->sun_shadows != 0.f && !settings_now().path_tracing;
+               }});
     page.Take({.match = "RayTracedSmokeShadows", .section = section, .shown = rays,
                .label = b.smoke_shadows_tested ? "Smoke Shadows" : "Smoke Shadows (Experimental)"});
     page.Add(MoreOptions(section, &more_shadows, [b] { return ShadowMethodOf(b) != SHADOW_GAME || b.smoke_strength != nullptr; }));
@@ -1481,11 +1549,14 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .is_visible = more_screen,
       });
     }
-    for (const auto* key : {"ScreenSpaceShadowsDistanceSoftness", "ScreenSpaceShadowsBannerLight", "ScreenSpaceShadowsColoured",
+    for (const auto* key : {"ScreenSpaceShadowsDistanceSoftness",
+#if !defined(RENODX_TW_TRACED_GI_FORM)
+                            "ScreenSpaceShadowsBannerLight", "ScreenSpaceShadowsColoured", "ScreenSpaceShadowsMirrorEdges",
+#endif
                             "ScreenSpaceShadowsTorches", "ScreenSpaceShadowsTorchRange", "ScreenSpaceShadowsResolution", "ScreenSpaceShadowsContrast",
                             "ScreenSpaceShadowsHardSamples", "ScreenSpaceShadowsFadeSamples", "ScreenSpaceShadowsEdgeThreshold",
                             "ScreenSpaceShadowsIgnoreEdges", "ScreenSpaceShadowsPrecisionOffset", "ScreenSpaceShadowsAlongRay",
-                            "ScreenSpaceShadowsMirrorEdges", "ScreenSpaceShadowsPrecise", "ScreenSpaceShadowsDebugView"}) {
+                            "ScreenSpaceShadowsPrecise", "ScreenSpaceShadowsDebugView"}) {
       page.Take({.match = key, .section = section, .shown = more_screen});
     }
     if (b.smoke_strength != nullptr) {
@@ -1524,34 +1595,36 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     const auto rays_or_unified = [rays, unified_on] { return rays() || unified_on(); };
     const auto more_torches = more(&more_shadows, [b, rays, unified_on] { return (rays() && b.rt->local_lights != 0.f) || unified_on(); });
     const auto torches_work = [b, rays_or_unified] { return feature_settings::Upscaling(*b.aa) && rays_or_unified(); };
-    const auto torch_di_on = [b, ray_reconstruction, unified_on] {
-      return rt_scene::TorchDiOn(*b.rt, ray_reconstruction()) || unified_on();
+    const auto torch_di_on = [b, unified_on] { return b.rt->torch_di != 0.f || unified_on(); };
+    page.Take({.match = "RayTracedSmokeQuality", .section = section, .shown = more_rays});
+    page.Take({.match = "RayTracedSmokeFastBuild", .section = section, .shown = more_rays});
+    page.Take({.match = "RayTracedPointLightShadows", .section = section, .shown = more_rays, .only_some_games = true});
+    page.Take({.match = "RayTracedParticleLightShadows", .section = section, .shown = more_lights, .only_some_games = true});
+#if defined(RT_LIGHT_LIST)
+    // Who reads the torches' size without Path-Traced Torch Light (the helper's light_size): a path that meets a torch, the fog's march, and
+    // the Light Bounce that carries their light or shadows under Ray Reconstruction.
+    const auto torch_size_read = [ray_reconstruction, settings_now] {
+      const rt_scene::Settings settings = settings_now();
+      return (settings.path_tracing
+              && (settings.path_torch_light || ((settings.lights_in_bounce || settings.light_ratio) && ray_reconstruction())))
+             || rt_scene::internal::MarchesTorches(settings);
     };
+    page.Take({.match = "RayTracedLightSoftness", .section = section, .shown = more_torches,
+               .enabled = [torches_work, torch_di_on, torch_size_read] { return torches_work() && (torch_di_on() || torch_size_read()); }});
+#else
+    page.Take({.match = "RayTracedLightSoftness", .section = section, .shown = more_torches, .enabled = torches_work});
     // Path-Traced Torch Light lights and shadows every torch itself: these two rows do nothing then.
     const auto own_torch_rays = [b, torch_di_on] {
       return feature_settings::Upscaling(*b.aa) && b.rt->sun_shadows != 0.f && !torch_di_on();
     };
     const std::string not_with_torch_di = (b.torch_di ? "\nNot used with Path-Traced Torch Light on." : "");
-    page.Take({.match = "RayTracedSmokeQuality", .section = section, .shown = more_rays});
-    page.Take({.match = "RayTracedSmokeFastBuild", .section = section, .shown = more_rays});
-    page.Take({.match = "RayTracedPointLightShadows", .section = section, .shown = more_rays, .only_some_games = true});
-    page.Take({.match = "RayTracedParticleLightShadows", .section = section, .shown = more_lights, .only_some_games = true});
-    page.Take({.match = "RayTracedLightSoftness", .section = section, .shown = more_torches, .enabled = torches_work});
     page.Take({.match = "RayTracedLightImportance", .section = section, .shown = more_lights, .label = "Importance-Sampled Torch Shadows (RIS)",
                .more_tooltip = not_with_torch_di, .enabled = own_torch_rays});
     page.Take({.match = "RayTracedLightSteady", .section = section, .shown = more_lights, .more_tooltip = not_with_torch_di,
                .enabled = own_torch_rays});
-    page.Take({.match = "RayTracedLightCount", .section = section, .shown = more_torches,
-               .more_tooltip = (b.torch_di ? "\nAll needs Path-Traced Torch Light or ReSTIR PT, else it is 128.\n"
-                                             "With real torches in use (Torch Light): all of them, whatever this says."
-                                           : ""),
-               .enabled = torches_work});
-    page.Take({.match = "RayTracedLightRange", .section = section, .shown = more_torches,
-               .more_tooltip = (b.torch_di ? "\nNot used with real torches in use (Torch Light)." : ""),
-               .enabled = [b, torches_work] {
-                 return torches_work() && b.rt->light_count != 3.f
-                        && !rt_scene::internal::torch_real_wanted.load(std::memory_order_relaxed);  // SettingsOf: real torches have no range
-               }});
+    page.Take({.match = "RayTracedLightCount", .section = section, .shown = more_torches, .enabled = torches_work});
+    page.Take({.match = "RayTracedLightRange", .section = section, .shown = more_torches, .enabled = torches_work});
+#endif
     page.Take({.match = "RayTracedGamePointShadows", .section = section, .shown = more_lights, .only_some_games = true});
     if (b.lights_in_bounce != nullptr && b.light_ratio != nullptr) {
       // The two rows show greyed under the other GI methods, so their "Needs" line can be read.
@@ -1585,9 +1658,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .tooltip = "The torches' and fires' own light, their shadows from the path-traced Light Bounce instead of their own\n"
                      "rays: faster with many fires. Softer shadows that follow moving units a little later; 32 fires at most.\n"
                      "Needs Global Illumination's Path-Traced (ReSTIR GI)."
-                     + part_of_unified,
+                     + std::string(b.torch_di ? "\nNot used with Path-Traced Torch Light on: that shadows these torches then." : "") + part_of_unified,
           .labels = {"Off", "On"},
-          .is_enabled = [path_gi, restir_pt_on] { return path_gi() && !restir_pt_on(); },
+          .is_enabled = [path_gi, torch_di_on, restir_pt_on] { return path_gi() && !torch_di_on() && !restir_pt_on(); },
           .is_visible = more_lights,
       });
       page.Add(new Setting{
@@ -1601,7 +1674,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                      "Ray Reconstruction; at Full resolution without it a little noisier."
                      + part_of_unified,
           .labels = {"Off", "On"},
-          .is_enabled = [restir_pt_on] { return !restir_pt_on(); },
+          .is_enabled = [torch_di_on, restir_pt_on] { return !torch_di_on() && !restir_pt_on(); },
           .is_visible = [b, more_path_lights] { return more_path_lights() && *b.light_ratio != 0.f; },
       });
       page.Add(new Setting{
@@ -1625,18 +1698,50 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
             .key = "RayTracedTorchDi",
             .binding = &b.rt->torch_di,
             .value_type = SettingValueType::BOOLEAN,
-            .default_value = 0.f,
-            .label = "Path-Traced Torch Light (Experimental)",
+            .default_value = rt_scene::TORCH_DI_DEFAULT,
+            .label = "Path-Traced Torch Light",
             .section = section,
-            .tooltip = "Torches and fires lit NVIDIA's way (RTXDI) where many overlap: a few rays, picked among all of them.\n"
-                       "Set Torch and Fire Shadow Lights to 128 or All: at 32 it hardly changes the picture. Torch light then\n"
-                       "has no ambient occlusion, so corners near torches are lighter. A little grain where fires crowd.\n"
-                       "Needs DLSS Ray Reconstruction (NVIDIA RTX cards)."
+            .tooltip = "Torches, fires and lamps light the world by rays, NVIDIA's way (RTXDI): all of them, with soft shadows.\n"
+                       "Cleaned by DLSS Ray Reconstruction, else by NVIDIA's NRD, which loses some of their light and needs\n"
+                       "much more video memory. Corners near torches are lighter; a little grain can show where many fires burn.\n"
+                       "Off: the game lights them itself, without shadows.\n"
+                       "Not tested on AMD and Intel cards yet."
                        + part_of_unified,
             .labels = {"Off", "On"},
-            .is_enabled = [ray_reconstruction, unified_on] { return ray_reconstruction() && !unified_on(); },
+            .is_enabled = [torches_work, unified_on] { return torches_work() && !unified_on(); },
             .is_visible = more_lights,
         });
+        // ReSTIR PT, which brings its own torches, says so itself.
+        const auto stands_in = [&](const char* text, rt_scene::TorchStandIn why) {
+          page.Add(Note(text, section, MORE_TINT, [b, rays, torches_work, unified_on, why] {
+            return rays() && b.rt->local_lights != 0.f && torches_work() && !unified_on() && rt_scene::TorchStandInNow() == why;
+          }));
+        };
+        stands_in("Path-Traced Torch Light needs more free video memory: lower the render scale. It starts by itself once there is room.\n"
+                  "The mod's older torch shadows stand in.",
+                  rt_scene::TorchStandIn::NO_ROOM);
+        stands_in("Path-Traced Torch Light can not run without DLSS Ray Reconstruction on this graphics card (Log Details says why).\n"
+                  "The mod's older torch shadows stand in.",
+                  rt_scene::TorchStandIn::NEVER);
+        page.Add(new Setting{
+            .key = "RayTracedKeepLastScene",
+            .binding = &b.rt->keep_last_scene,
+            .value_type = SettingValueType::BOOLEAN,
+            .default_value = 1.f,
+            .label = "Keep Last Frame's Scene",
+            .section = section,
+            .tooltip = "Remembers where everything stood one frame ago, as NVIDIA's RTXDI does.\n"
+                       "Moving shadows leave much less of a trail in torch light.\n"
+                       "Uses about 0.6 to 3.2 GB of video memory. Turns itself off when memory runs low.\n"
+                       "Works without DLSS Ray Reconstruction, or with Global Illumination at ReSTIR PT.",
+            .labels = {"Off", "On"},
+            .is_enabled = [b, ray_reconstruction, unified_on] { return TorchQualityActs(b, ray_reconstruction() && !dlaa_bridge::bridge.rr_refused, unified_on()); },
+            .is_visible = more_torches,
+        });
+        page.Add(Note("Keep Last Frame's Scene waits: not enough free video memory.", section, WARNING_TINT, [b, ray_reconstruction, unified_on, more_torches] {
+          return more_torches() && b.rt->keep_last_scene != 0.f && TorchQualityActs(b, ray_reconstruction() && !dlaa_bridge::bridge.rr_refused, unified_on()) && dlaa_bridge::bridge.shared != nullptr
+                 && (std::atomic_ref(dlaa_bridge::bridge.shared->rt_di_ok).load(std::memory_order_relaxed) & dlaa_bridge::RT_DI_OK_SHORT_HISTORY) != 0u;
+        }));
         page.Add(new Setting{
             .key = "RayTracedTorchQuality",
             .binding = &b.rt->torch_quality,
@@ -1646,16 +1751,30 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
             .section = section,
             .tooltip = "How many torches each spot tries, and how many neighbours it shares their light with (NVIDIA RTXDI).\n"
                        "Unbiased and Ultra: NVIDIA's presets of these names, without the flicker filter. Ultra tries more: slower.\n"
-                       "For Global Illumination at ReSTIR PT, or Path-Traced Torch Light with Torch Light at Game's Look and\n"
-                       "Torch and Fire Shadow Lights below All: else NVIDIA's path tracer picks the torches by your Upscaling Mode.",
+                       "Works without DLSS Ray Reconstruction, or with Global Illumination at ReSTIR PT.\n"
+                       "With Ray Reconstruction NVIDIA's path tracer picks the torches by your Upscaling Mode.",
             .labels = {"Standard", "Unbiased", "Ultra"},
-            .is_enabled = [b, ray_reconstruction, unified_on] { return TorchQualityActs(b, ray_reconstruction(), unified_on()); },
+            .is_enabled = [b, ray_reconstruction, unified_on] {
+              return TorchQualityActs(b, ray_reconstruction() && !dlaa_bridge::bridge.rr_refused, unified_on());
+            },
             .is_visible = more_torches,
         });
-        // The helper lights the torches then (rt_scene.hpp SettingsOf: torch_real).
-        const auto real_possible = [b, path_gi, torch_di_on, restir_pt_on] {
-          return torch_di_on() && !(*b.light_ratio != 0.f && path_gi() && !restir_pt_on());
-        };
+        page.Add(new Setting{
+            .key = "RayTracedTorchLists",
+            .binding = &b.rt->torch_lists,
+            .value_type = SettingValueType::INTEGER,
+            .default_value = 0.f,
+            .label = "Torch Lists (Experimental)",
+            .section = section,
+            .tooltip = "How many torches each small part of the screen keeps to choose from. Higher can clean up torch light\n"
+                       "in scenes with very many torches, and needs more video memory.\n"
+                       "Needs Path-Traced Torch Light and DLSS Ray Reconstruction. Not used with Global Illumination at ReSTIR PT.",
+            .labels = {"Low", "High", "Ultra"},
+            .is_enabled = [b, ray_reconstruction, unified_on] {
+              return TorchListsAct(b, ray_reconstruction() && !dlaa_bridge::bridge.rr_refused, unified_on());
+            },
+            .is_visible = more_torches,
+        });
         page.Add(new Setting{
             .key = "RayTracedTorchLight",
             .binding = &b.rt->torch_light,
@@ -1667,9 +1786,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                        "naturally (NVIDIA RTX Remix), with NVIDIA's shine on metal, wet stone and skin. Game's Look: the game's\n"
                        "softer, wider glow and its small bright shine.\n"
                        "Needs Path-Traced Torch Light, or Global Illumination at ReSTIR PT. Without them the game lights its\n"
-                       "torches itself. Not used with Torch and Fire Shadows from Path Tracing on.",
+                       "torches itself.",
             .labels = {"Real", "Game's Look"},
-            .is_enabled = real_possible,
+            .is_enabled = torch_di_on,  // the helper lights the torches then (rt_scene.hpp SettingsOf: torch_real)
             .is_visible = more_torches,
         });
         page.Add(new Setting{
@@ -1682,13 +1801,18 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
             .min = 25.f,
             .max = 400.f,
             .format = "%.0f%%",
-            .is_enabled = real_possible,
+            .is_enabled = torch_di_on,
             .is_visible = [b, more_torches] { return more_torches() && b.rt->torch_light == 0.f; },
         });
       }
     }
-    page.Take({.match = "RayTracedSpriteShadows", .section = section, .shown = more_rays,
-               .label = (b.far_cards_tested && b.sprites_tested) ? "" : "Sprite Soldier Shadows (Experimental)"});
+    if (b.sprites_every_ray) {
+      page.Take({.match = "RayTracedSpriteShadows", .section = section, .shown = more(&more_shadows, ray_traced), .label = "Sprite Soldiers in Ray Tracing",
+                 .tooltip = "Flat far soldiers in shadows, ambient light, bounce light and reflections. Every Ray needs Object Motion.", .enabled = ray_traced});
+    } else {
+      page.Take({.match = "RayTracedSpriteShadows", .section = section, .shown = more_rays,
+                 .label = (b.far_cards_tested && b.sprites_tested) ? "" : "Sprite Soldier Shadows (Experimental)"});
+    }
     page.Take({.match = "RayTracedFarTreeShadows", .section = section, .shown = more_rays,
                .label = b.far_cards_tested ? "" : "Far Tree Shadows (Experimental)"});
     if (b.rays_replace_maps != nullptr) {
@@ -1819,6 +1943,19 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .label = "Smooth Banner Shadows",
           .section = section,
           .tooltip = "Banners and other cloth don't shade themselves: no blocky triangles on them. Shadows of other things stay.",
+          .is_visible = more_rays,
+      });
+    }
+    if (b.rays_smooth_edges != nullptr) {
+      page.Add(new Setting{
+          .key = "RayTracedSmoothEdges",
+          .binding = b.rays_smooth_edges,
+          .value_type = SettingValueType::INTEGER,
+          .default_value = 0.f,
+          .label = "Smooth Shadow Edges",
+          .section = section,
+          .tooltip = "Softens the hard edge between light and shade on round towers and columns.",
+          .labels = {"Off", "On", "NVIDIA"},
           .is_visible = more_rays,
       });
     }
@@ -1962,22 +2099,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
 #if defined(RENODX_TW_TRACED_GI_FORM)
     page.Take({.match = "RayTracedTreeSway", .section = section, .shown = sway_rows, .label = "Swaying Trees at Any Distance"});
 #endif
+#if !defined(RENODX_TW_TRACED_GI_FORM)
     page.Take({.match = "RayTracedGrassShadowRange", .section = section, .shown = more_rays, .label = "Grass Shadow Range"});
-    // R-876 fix 1b: only a denoiser's soft sun shadows (SIGMA's, at NRD and at Built-in, and AMD's) search the grass for the nearest blade (greyed elsewhere:
-    // nothing to fix).
-    page.Add(new Setting{
-        .key = "RayTracedGrassShadowFix",
-        .binding = &b.rt->grass_shadow_fix,
-        .value_type = SettingValueType::BOOLEAN,
-        .default_value = 0.f,
-        .label = "Grass Shadow Fix (Experimental)",
-        .section = section,
-        .tooltip = "Faster grass shadows, their soft edges less exact.\n"
-                   "Needs Softness above 0 and Ray Reconstruction off.",
-        .labels = {"Off", "On"},
-        .is_enabled = [b, denoised] { return b.rt->sun_softness > 0.f && !denoised(); },
-        .is_visible = [more_rays] { return more_rays() && rt_scene::internal::GrassInScene(); },
-    });
+#endif
     page.Take({.match = "RayTracedGrassRange", .section = section, .shown = more_rays});
     page.Take({.match = "RayTracedUnitsRange", .section = section, .shown = more_rays, .label = b.texts->units_range_label,
                .tooltip = b.texts->units_range_tooltip});
@@ -2009,9 +2133,11 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
 #endif
     page.Add(method_slider);
     add_rays_notes(section, [b] { return AoMethodOf(b) >= AO_RAYS; });
+#if !defined(RENODX_TW_TRACED_GI_FORM)
     // Right under Path-Traced Ambient (ATN 2026-11-17): its reflections' occlusion (Attila, Thrones: ssr00 / ssr01 by the
     // rays' specular-occlusion lobe), its own conditions kept.
     page.Take({.match = "PathTracedReflectionOcclusion", .section = section, .shown = ao_is(AO_PATHS), .only_some_games = true});
+#endif
     page.Take({.match = "Darker shading behind trees and objects: raise Thickness. Lighter around spears: lower it.", .section = section, .shown = gtvbao,
                .label = "Darker shading behind trees and objects: raise Thickness (More Options). Lighter around spears: lower it."});
     page.Take({.match = "ao-presets", .section = section, .shown = gtvbao});
@@ -2035,10 +2161,13 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "RayTracedAONvidiaReach", .section = section, .shown = rays, .label = "NVIDIA Reach"});
     page.Take({.match = "RayTracedAORange", .section = section, .shown = rays, .label = "Range"});
     page.Take({.match = "RayTracedAORays", .section = section, .shown = rays, .label = "Rays"});
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    page.Take({.match = "RayTracedAOQuarter", .section = section, .shown = rays, .label = "Rate"});
+#else
     page.Take({.match = "RayTracedAOQuarter", .section = section, .shown = rays, .label = "Rate",
                .more_tooltip = (finer_at_output.empty() ? "" : "\nBelow 100% render scale with Effects at Output Resolution on, Quarter can trace every pixel.")});
+#endif
     page.Take({.match = "RayTracedAOForm", .section = section, .shown = [gtvbao, rays] { return gtvbao() || rays(); }, .label = "Darkens", .only_some_games = true});
-    page.Take({.match = "RayTracedPathSkyApart", .section = section, .shown = unless_restir_pt([b, path_gi] { return AoMethodOf(b) == AO_PATHS && path_gi(); }), .label = "Own Sky Rays"});
 #if !defined(RENODX_TW_TRACED_GI_FORM)
     Row kept_cube = {.match = "RayTracedPathKeptCube", .section = section, .shown = ao_is(AO_PATHS), .label = "Steady Bounce Light (Experimental)",
                      .more_tooltip = part_of_unified};
@@ -2078,8 +2207,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
   // Global Illumination; without it the rays' rows for it kept hidden (their saved values stay).
   if (!b.has_gi) {
     for (const auto* key : {"RayTracedLightBounceRays", "RayTracedLightBounceResolution", "RayTracedLightBounceRange", "PathTracingBounces",
-                            "RayTracedPathSer", "RayTracedSharc", "RayTracedSharcDepth", "RayTracedSharcDetail", "RayTracedSharcUpdates", "RayTracedReuseLean",
-                            "RayTracedReuseNear", "RayTracedReuseBalanced", "RayTracedBounceHistory"}) {
+                            "RayTracedPathSer", "RayTracedSharc", "RayTracedSharcDepth", "RayTracedSharcDetail", "RayTracedSharcUpdates", "RayTracedReuseBalanced"}) {
       page.Keep(key);
     }
   } else {
@@ -2109,7 +2237,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                                                 "ReSTIR GI: path tracing, several bounces, also from off screen, its samples reused over frames\n"
                                                 "and between neighbours. Heavy. Both need an upscaler.")
                               + (b.unified ? "\nReSTIR PT (Experimental): NVIDIA's newest path tracer does bounced light, torches and sky in one (needs\n"
-                                             "up to 3 GB more video memory, and Ray Reconstruction or Ray Tracing Denoiser at NRD, which\n"
+                                             "up to 3 GB more video memory, and Ray Reconstruction or a Ray Tracing Denoiser other than Built-in, which\n"
                                              "needs some more). With Ray Reconstruction reflections and water too."
                                            : "")
                               + b.texts->gi_tooltip_end,
@@ -2133,7 +2261,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           return ((able() && !screen_space_shadows::AmbientNotAsExpected()) || bounce_asks()) && rt_scene::UnifiedStateNow() == state;
         }));
       };
-      page.Add(Note("ReSTIR PT needs DLSS Ray Reconstruction (NVIDIA RTX cards: Anti-Aliasing above) or Ray Tracing Denoiser at NRD. ReSTIR GI runs instead.", section,
+      page.Add(Note("ReSTIR PT needs DLSS Ray Reconstruction (NVIDIA RTX cards: Anti-Aliasing above) or a Ray Tracing Denoiser other than Built-in. ReSTIR GI runs instead.", section,
                     WARNING_TINT, [chosen, denoised] { return chosen() && !denoised(); }));
       page.Add(Note("Waiting: another mod changed the game's ambient light.", section, WARNING_TINT,
                     [able] { return able() && screen_space_shadows::AmbientNotAsExpected(); }));
@@ -2166,7 +2294,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .labels = {"Off", "On"},
           // Not in the mode, which NRD cleans too: it brings the bounced light itself.
           .is_visible = [b, ray_reconstruction, unified_on] {
-            return GiMethodOf(b) >= GI_PATHS && feature_settings::Upscaling(*b.aa) && rt_scene::HelperDenoises(*b.rt, false) && !ray_reconstruction() && !unified_on();
+            return GiMethodOf(b) >= GI_PATHS && feature_settings::Upscaling(*b.aa) && rt_scene::NrdChosen(*b.rt) && !ray_reconstruction() && !unified_on();
           },
       });
       page.Add(new Setting{
@@ -2291,22 +2419,30 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "light_bounce_backface", .section = section, .shown = more_search});
     page.Take({.match = "light_bounce_auto_thickness", .section = section, .shown = more_search});
     page.Take({.match = "light_bounce_directional", .section = section, .shown = more_search, .only_some_games = true});
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    // Only where the game's light buffer has samples (not anti_aliasing::GameMsaa, which knows it under a temporal method alone). Added per
+    // draw, nobody notes them: always.
+    page.Take({.match = "light_bounce_msaa_pixel", .section = section, .shown = [more_on] {
+                 return more_on() && (light_bounce::internal::light_with_samples.load(std::memory_order_relaxed) != nullptr
+                                      || light_bounce::internal::composite_form.load(std::memory_order_relaxed) == light_bounce::internal::FORM_PER_DRAW);
+               }, .only_some_games = true});
+#else
     page.Take({.match = "light_bounce_msaa_pixel", .section = section, .shown = more_on, .only_some_games = true});
+#endif
     page.Take({.match = "GlobalIlluminationGameSky", .section = section, .shown = more_on, .only_some_games = true});
     const auto traced_by_paths = [b] { return GiMethodOf(b) >= GI_FIRST_PATHS; };
     const auto more_paths = more(&more_gi, traced_by_paths);
     const auto more_reuse = more(&more_gi, unless_restir_pt(path_gi));
     // With ReSTIR PT too: its new paths and SHaRC's own rays are sorted; its reuse passes, the water's paths and the reflections are not.
-    page.Take({.match = "RayTracedPathSer", .section = section, .shown = more_paths, .label = "Shader Execution Reordering", .dxr12 = true});
+    page.Take({.match = "RayTracedPathSer", .section = section, .shown = unless_refused(dlaa_bridge::RT_DI_OK_NO_SORTING, more_paths),
+               .label = "Shader Execution Reordering", .dxr12 = true});
     page.Take({.match = "RayTracedSharc", .section = section, .shown = more_paths, .label = "SHaRC Radiance Cache",
                .more_tooltip = (b.unified ? "\nWith ReSTIR PT: for the colours of what is off screen, and for reflections with rays of their own." : ""), .dxr12 = true});
     page.Take({.match = "RayTracedSharcDepth", .section = section, .shown = more_paths, .label = "Radiance Cache Depth", .dxr12 = true});
     page.Take({.match = "RayTracedSharcDetail", .section = section, .shown = more_paths, .label = "Radiance Cache Detail", .dxr12 = true});
     page.Take({.match = "RayTracedSharcUpdates", .section = section, .shown = more_paths, .label = "Radiance Cache Updates", .dxr12 = true});
-    page.Take({.match = "RayTracedReuseLean", .section = section, .shown = more_reuse});
-    page.Take({.match = "RayTracedReuseNear", .section = section, .shown = more_reuse});
     page.Take({.match = "RayTracedReuseBalanced", .section = section, .shown = more_reuse});
-    page.Take({.match = "RayTracedBounceHistory", .section = section, .shown = more_reuse});
+#if !defined(RENODX_TW_TRACED_GI_FORM)
     page.Add(new Setting{
         .key = "RayTracedPathShortRange",
         .binding = &b.rt->path_short_range,
@@ -2319,6 +2455,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .labels = {"Off", "On"},
         .is_visible = more_reuse,
     });
+#endif
     page.Add(EmptyLine(section));
   }
 
@@ -2350,18 +2487,27 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       const auto own_rays = [b, rays] { return rays() && !rt_scene::SettingsOf(*b.rt, *b.aa, 1.f).reflections_unified; };
       page.Take({.match = "RayTracedReflectionSamples", .section = section, .shown = own_rays, .label = "Samples"});
       page.Take({.match = "RayTracedReflectionMaterial", .section = section, .shown = rays, .only_some_games = true});
-      page.Take({.match = "RayTracedReflectionReuse", .section = section, .shown = rays, .label = "Reuse",
-                 .more_tooltip = (b.unified ? "\nWith ReSTIR PT: Own ReSTIR in place of From ReSTIR GI." : "")});
+      page.Take({.match = "RayTracedReflectionLimit", .section = section, .shown = own_rays, .only_some_games = true});
+      page.Take({.match = "RayTracedReflectionReuse", .section = section, .shown = rays, .label = "Reuse"});
       page.Take({.match = "RayTracedWaterReflections", .section = section, .shown = rays, .label = b.texts->water_reflections_label, .tooltip = b.texts->water_reflections_tooltip});
-      page.Take({.match = "RayTracedWaterSteady", .section = section, .shown = own_rays});
+      // Under whole reflections the helper asks it of its Built-in denoiser alone (rt_d3d12.hpp whole_outputs).
+      page.Take({.match = "RayTracedWaterSteady", .section = section, .shown = [own_rays, denoised, denoiser] {
+                   return own_rays() && (!rt_scene::internal::WholeReflections() || (!denoised() && denoiser() == ray_regeneration::DENOISER_BUILT_IN));
+                 }});
+#if !defined(RENODX_TW_TRACED_GI_FORM)
       page.Take({.match = "RayTracedWaterSoft", .section = section, .shown = own_rays});
+#endif
       page.Take({.match = "RayTracedFarWater", .section = section, .shown = rays, .only_some_games = true});
       page.Take({.match = "RayTracedReflectionGraze", .section = section, .shown = rays});
       page.Take({.match = "RayTracedReflectionLight", .section = section, .shown = rays, .only_some_games = true});
-      // In Attila 64 (ReSTIR PT is a method) the haze lies on the Light Bounce's paths too.
-      page.Take({.match = "RayTracedReflectionFog", .section = section, .shown = [b, rays, gi_traced] { return rays() || (b.unified && gi_traced()); }, .only_some_games = true});
+      // In Attila 64 (ReSTIR PT is a method) the haze lies on the Light Bounce's paths too, and on NVIDIA's and AMD's reflections from the screen.
+      page.Take({.match = "RayTracedReflectionFog", .section = section,
+                 .shown = [b, rays, gi_traced] { return rays() || (b.unified && gi_traced()) || (b.has_amd_reflections && ReflectionMethodOf(b) != REFLECTION_GAME); },
+                 .only_some_games = true});
       page.Take({.match = "RayTracedReflectionLobe", .section = section, .shown = rays, .only_some_games = true});
+#if !defined(RENODX_TW_TRACED_GI_FORM)
       page.Take({.match = "RayTracedSpecularOcclusion", .section = section, .shown = always, .label = b.texts->specular_occlusion_label});
+#endif
       page.Take({.match = "RayTracedSkipGameReflections", .section = section, .shown = rays, .only_some_games = true});
       page.Take({.match = "RayTracedSharpReflections", .section = section, .shown = rays, .only_some_games = true});
     }
@@ -2405,12 +2551,11 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .default_value = 1.f,
         .label = "Ray Tracing Denoiser",
         .section = section,
-        .tooltip = (b.has_reflections ? "Cleans the ray-traced shadows, AO, Light Bounce and reflections when DLSS Ray Reconstruction is off.\n"
-                                        "Built-in: the mod's own filters, soft sun shadows by NVIDIA's.\n"
-                                        "NRD: NVIDIA's denoisers for everything, steadier, uses more memory."
-                                      : "Cleans the ray-traced shadows, AO and Light Bounce when DLSS Ray Reconstruction is off.\n"
-                                        "Built-in: the mod's own filters, soft sun shadows by NVIDIA's.\n"
-                                        "NRD: NVIDIA's denoisers for everything, steadier, uses more memory."),
+        .tooltip = std::string(b.has_reflections ? "Cleans the ray-traced shadows, AO, Light Bounce and reflections when DLSS Ray Reconstruction is off.\n"
+                                                 : "Cleans the ray-traced shadows, AO and Light Bounce when DLSS Ray Reconstruction is off.\n")
+                   + (b.torch_di ? "Built-in: the mod's own filters, soft sun shadows and torches by NVIDIA's.\n"
+                                 : "Built-in: the mod's own filters, soft sun shadows by NVIDIA's.\n")
+                   + "NRD: NVIDIA's denoisers for everything, steadier, uses more memory.",
         .labels = {"Built-in", "NRD"},
         .is_visible = [more_rt_rows, denoised] { return more_rt_rows() && !denoised() && !ray_regeneration::Offered(); },
     });
@@ -2423,8 +2568,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .default_value = static_cast<float>(ray_regeneration::DENOISER_RAY_REGENERATION),
         .label = "Ray Tracing Denoiser",
         .section = section,
-        .tooltip = "Cleans the ray-traced light. AMD FSR Ray Regeneration: AMD's denoiser for Radeon RX 9000 and newer.\n"
-                   "New and not tested on a real AMD card yet: pick NRD if anything looks wrong.",
+        .tooltip = std::string("Cleans the ray-traced light. AMD FSR Ray Regeneration: AMD's denoiser for Radeon RX 9000 and newer.\n"
+                               "New and not tested on a real AMD card yet: pick NRD if anything looks wrong.")
+                   + (b.torch_di ? "\nTorches and ReSTIR PT's light are always cleaned by NRD." : ""),
         .labels = {"Built-in", "NRD", "AMD FSR Ray Regeneration"},
         .is_visible = [more_rt_rows, denoised] { return more_rt_rows() && !denoised() && ray_regeneration::Offered(); },
     };
@@ -2476,12 +2622,13 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           return more_rt_rows() && !denoised() && denoiser() != ray_regeneration::DENOISER_BUILT_IN && b.rt->ambient_quarter != 2.f && AoMethodOf(b) == AO_RAYS;
         },
     });
-    page.Take({.match = "RayTracedLeafMicromaps", .section = section, .shown = more_rt_rows, .label = "Opacity Micromaps (Leaves)", .dxr12 = true});
-    page.Take({.match = "RayTracedGpuMicromaps", .section = section, .shown = more_rt_rows, .label = "Opacity Micromaps: GPU Baking",
+    const auto more_micromaps = unless_refused(dlaa_bridge::RT_DI_OK_NO_MICROMAPS, more_rt_rows);
+    page.Take({.match = "RayTracedLeafMicromaps", .section = section, .shown = more_micromaps, .label = "Opacity Micromaps (Leaves)", .dxr12 = true});
+    page.Take({.match = "RayTracedGpuMicromaps", .section = section, .shown = more_micromaps, .label = "Opacity Micromaps: GPU Baking",
                .tooltip = "Opacity Micromaps baked on the graphics card (NVIDIA's way) instead of CPU threads:\n"
                           "frees the CPU, and new grass's and leaves' shadows settle sooner.",
                .dxr12 = true});
-    page.Take({.match = "RayTracedFastLeafShadows", .section = section, .shown = more_rt_rows, .label = "Fast Leaf Shadows",
+    page.Take({.match = "RayTracedFastLeafShadows", .section = section, .shown = more_micromaps, .label = "Fast Leaf Shadows",
                .tooltip = "With Opacity Micromaps (Leaves) on, rays no longer test each leaf's and blade's exact cut-out:\n"
                           "faster shadows under trees and in fields, but coarser and darker.",
                .dxr12 = true});
@@ -2511,6 +2658,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     });
     page.Take({.match = "RayTracedDebugView", .section = section, .shown = more_rt_rows});
     page.Take({.match = "RayTracedSceneTest", .section = section, .shown = more_rt_rows});
+    page.Take({.match = "RayTracedReflectionLimitTest", .section = section, .shown = more_rt_rows, .only_some_games = true});
+    page.Take({.match = "RayTracedReflectionFaint", .section = section, .shown = more_rt_rows, .only_some_games = true});
     page.Take({.match = "Record Ray Tracing Profile (30 s)", .section = section, .shown = more_rt_rows});
     page.Take({.match = "Check AO Guides (One Frame)", .section = section, .shown = more_rt_rows});
     page.Take({.match = "Time Each Pass (One Frame)", .section = section, .shown = more_rt_rows, .only_some_games = true});

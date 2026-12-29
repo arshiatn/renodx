@@ -12,7 +12,7 @@
 // - Sky and bounce: the rays' bounce as the ground gets it (light_bounce_apply.hlsli), and the game's ambient light where they do not bring it.
 // - Torches: the path traced ones in their two parts, as the helper hands them over (dlaa_bridge.h RT_DI_PARTS).
 // - Reflection: the rays', else the game's environment as its reflection pass reads it (shaders/ssr00_0x66006BEA.ps_5_0.hlsl:158-202, :366-379;
-//   ssr_environment.hlsli). Unified path tracing hands its diffuse and its specular light over in the pictures of the bounce and the reflection,
+//   ssr_environment.hlsli), under NVIDIA's or AMD's screen-space reflections the sky filtered by roughness. Unified path tracing hands its diffuse and its specular light over in the pictures of the bounce and the reflection,
 //   the sun and torches it takes along by their own: the same program.
 //   With the game's Screen Space Reflections off that pass is not drawn, and the sun draw lays the environment itself: then in its form.
 // Left out, no light on the ground: the campaign's painted overlay and shroud. Not in it either: what that pass's own march over the screen met
@@ -80,6 +80,7 @@ static const uint GROUND_REFLECTED_LOBE = 16u;   // Squared Lobe: their limit is
 static const uint GROUND_ENVIRONMENT = 32u;      // the reflection pass has drawn: its cube, its map and its numbers are bound
 static const uint GROUND_REFLECTION_OCCLUSION = 64u;  // with an occlusion of its own: the game's leaves its environment alone then
 static const uint GROUND_PLAIN_SKIN = 128u;      // the game's shadows are off: its skins take the plain occlusion on the ambient light
+static const uint GROUND_FILTERED_SKY = 256u;    // that pass's cube is the sky filtered by roughness (rt_reflection.hlsli RtFilteredSky)
 
 static const uint WATER_FLAG = 4u;  // channel 3's (aa_rr_guides_models.cs_5_0.hlsl)
 
@@ -208,7 +209,16 @@ void main(uint3 id : SV_DispatchThreadID)
         [flatten]
         if ((ground_flags & GROUND_ENVIRONMENT) == 0u) mirrored.y = max(mirrored.y, 0.f);
         const float open_sky = ((ground_flags & GROUND_REFLECTION_OCCLUSION) != 0u) ? 1.f - (occlusion_strength * (1.f - reflection_occlusion.Load(pixel))) : (traced_here ? 1.f : occlusion);
-        shine += lerp(Environment(mirrored, eye + place.xyz) * open_sky, traced.rgb, share) * ForwardGameShine(mirror, way);
+        const float3 at = eye + place.xyz;
+        float3 environment;
+        [branch]
+        if ((ground_flags & GROUND_FILTERED_SKY) != 0u) {
+          environment = Environment(mirrored, at, GlossRoughness(surface.channel_1.w));
+        } else {
+          const float3 above = t_environment.SampleLevel(s_linear_clamp, float3(mirrored.x, max(mirrored.y, 0.f), mirrored.z), 0.f).rgb;
+          environment = lerp(above, SunlitMap(t_terrain.SampleLevel(s_linear_clamp, MapPlace(at), 0.f).rgb), saturate(-mirrored.y));
+        }
+        shine += lerp(environment * open_sky, traced.rgb, share) * ForwardGameShine(mirror, way);
       }
     }
   }

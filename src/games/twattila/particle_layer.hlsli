@@ -11,9 +11,9 @@
 // light_bounce.hlsli first (its camera at b11: BounceViewPositionAt).
 #include "./particle_layer.h"
 
-// Render pixels per layer texel along a side: PL.layer_scale (Attila's 2 or 4); unset 2 (Warhammer III's half layer).
-int ParticleLayerScale() {
-  return (PL.layer_scale > 0.f) ? int(PL.layer_scale + 0.5f) : 2;
+// The first render pixel whose centre lies in layer texel `texel`.
+int2 ParticleFirstPixel(int2 texel) {
+  return int2(texel * ParticleLayerRatio() + 0.5f);
 }
 
 // The share of a pixel's distance past which its layer texels count as drawn against something else (the rule of Warhammer
@@ -24,7 +24,7 @@ static const float PARTICLE_EDGE_SHARE = 0.1f;
 // The distance from the camera of what layer texel `texel` was drawn against: the depth there, the farthest of its render
 // pixels, at the first of them.
 float ParticleLayerDistance(Texture2D<float> layer_depth, int2 texel) {
-  return length(BounceViewPositionAt(texel * ParticleLayerScale(), layer_depth.Load(int3(texel, 0))));
+  return length(BounceViewPositionAt(ParticleFirstPixel(texel), layer_depth.Load(int3(texel, 0))));
 }
 
 // How far the 2 x 2 layer texels from `base`, in the order (0, 0), (1, 0), (0, 1), (1, 1), were drawn from a render pixel

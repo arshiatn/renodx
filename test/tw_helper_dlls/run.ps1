@@ -13,6 +13,8 @@
 param([ValidateSet('files', 'start', 'card')][string]$Step = 'files', [string]$Helper = '', [string]$Fault = '', [string]$Control = '',
   [Parameter(Mandatory)][string]$Out, [string]$Program = '', [ValidateSet('', 'ON', 'OFF')][string]$Policy = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_stop_program.ps1')
+$env:RENODX_TW_TEST_NO_NEWER_MODELS = '1'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $main = "$root\src\games\twattila\dlaa_helper\main.cpp"
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -50,7 +52,7 @@ switch ($Step) {
       $env:RENODX_TW_HELPER_FAULT = '1'
       try { $process = Start-Process -FilePath "$folder\renodx-tw-dlaa64.exe" -ArgumentList $PID -WorkingDirectory $folder -PassThru } finally { $env:RENODX_TW_HELPER_FAULT = $null }
       $null = $process.Handle
-      if (-not $process.WaitForExit(120000)) { $process.Kill(); throw 'the helper did not end in 120 s' }
+      if (-not $process.WaitForExit(120000)) { Stop-CardProgram $process; throw 'the helper did not end in 120 s' }
       "$($run[0]): exit 0x{0:X8}" -f $process.ExitCode
       if (-not (Test-Path -LiteralPath "$folder\renodx-tw-dlaa64.dmp")) { "NOT RUN: no dump (a build without RENODX_TW_HELPER_FAULT_TEST?)"; exit 2 }
       python -I "$PSScriptRoot\modules.py" "$folder\renodx-tw-dlaa64.dmp" $folder @loaded | Tee-Object -Variable lines | Out-Host

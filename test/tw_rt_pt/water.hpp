@@ -36,7 +36,6 @@
 #include <utility>
 #include <vector>
 
-#include "../../src/games/twattila/dlaa_helper/rt_lobe_weight.h"
 #include "../../src/games/twattila/dlaa_helper/rt_pt_host.hpp"
 #include "../tw_smoke_scene.hpp"
 #include "./check.hpp"
@@ -62,9 +61,6 @@ class WaterTest {
       gpu_->Fill(environment_.Get(), side, twos.data(), 8);
       gpu_->Fill(three_strengths_.Get(), side, strengths.data(), 8);
     }
-    namespace table = twattila::dlaa_helper::lobe_weight;
-    lobe_weight_ = gpu_->Texture(table::SIZE, table::SIZE, DXGI_FORMAT_R16_UNORM);
-    gpu_->Fill(lobe_weight_.Get(), 0, table::TEXELS.data(), 2);
     if (!gpu_->Execute()) return Check(false, "Water: the cube");
     if (part == "water_smoke") return ThroughTheSmoke();
     if (part == "forms") return BothForms();
@@ -157,7 +153,7 @@ class WaterTest {
     if (!at.mutant.empty()) {
       picture->module_defines.push_back(at.mutant);
     }
-    picture->added = {{"environment", {.resource = (at.grass ? three_strengths_ : environment_).Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT}}, {"reflect_lobe_weight", {.resource = lobe_weight_.Get(), .format = DXGI_FORMAT_R16_UNORM}}};
+    picture->added = {{"environment", {.resource = (at.grass ? three_strengths_ : environment_).Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT}}};
     for (const auto& [name, format] : {std::pair{"pt_psr_motion", DXGI_FORMAT_R32G32B32A32_FLOAT}, std::pair{"pt_psr_normal", DXGI_FORMAT_R32G32B32A32_FLOAT},
                                        std::pair{"pt_psr_albedo", DXGI_FORMAT_R32_UINT}, std::pair{"pt_psr_specular", DXGI_FORMAT_R32_UINT}, std::pair{"pt_psr_depth", DXGI_FORMAT_R32_FLOAT},
                                        std::pair{"specular_occlusion", DXGI_FORMAT_R8_UNORM}, std::pair{"specular_open", DXGI_FORMAT_R16_FLOAT}}) {
@@ -793,7 +789,7 @@ class WaterTest {
   Gpu* gpu_;
   std::string repository_;
   std::string include_;
-  ComPtr<ID3D12Resource> environment_, three_strengths_, lobe_weight_;
+  ComPtr<ID3D12Resource> environment_, three_strengths_;
 };
 
 }  // namespace tw_rt_pt

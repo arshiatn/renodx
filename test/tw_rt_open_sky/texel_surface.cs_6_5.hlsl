@@ -13,7 +13,8 @@ RWTexture2D<float4> texel_origin : register(u1, space9);
 void main(uint3 id : SV_DispatchThreadID) {
   float3 normal;
   float3 origin;
-  const float4 position = TexelSurface(id.xy, normal, origin);
+  DrawnFace face;
+  const float4 position = TexelSurface(id.xy, normal, origin, face);
   texel_normal[id.xy] = float4(normal, position.w);
   texel_origin[id.xy] = float4(origin, 1.f);
 }

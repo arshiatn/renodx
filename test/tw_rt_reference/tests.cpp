@@ -55,6 +55,7 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_end_if_asked.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -267,6 +268,7 @@ int main(int argc, char** argv) {
     list->CopyBufferRegion(readback.Get(), 0, output_buffer.Get(), 0, output_size);
     list->Close();
     ID3D12CommandList* lists[] = {list.Get()};
+    tw_test::EndIfAsked();
     queue->ExecuteCommandLists(1, lists);
     queue->Signal(fence.Get(), ++fence_value);
     fence->SetEventOnCompletion(fence_value, nullptr);
@@ -618,6 +620,7 @@ int main(int argc, char** argv) {
     const auto execute = [&] {
       list->Close();
       ID3D12CommandList* lists[] = {list.Get()};
+      tw_test::EndIfAsked();
       queue->ExecuteCommandLists(1, lists);
       queue->Signal(fence.Get(), ++fence_value);
       fence->SetEventOnCompletion(fence_value, nullptr);
@@ -1084,6 +1087,8 @@ int main(int argc, char** argv) {
       list->SetComputeRootUnorderedAccessView(7, written->GetGPUVirtualAddress());
       list->SetComputeRootShaderResourceView(8, scene.tlas->GetGPUVirtualAddress());
       for (const UINT unread : {9u, 10u}) list->SetComputeRootShaderResourceView(unread, zero_buffer->GetGPUVirtualAddress());
+      for (const UINT unread : {9u, 10u}) list->SetComputeRootShaderResourceView(unread, zero_buffer->GetGPUVirtualAddress());
+      list->SetComputeRootDescriptorTable(11, box_heap->GetGPUDescriptorHandleForHeapStart());
       list->SetComputeRootDescriptorTable(11, scene.table->GetGPUDescriptorHandleForHeapStart());
       list->Dispatch((words[6] + 7) / 8, (words[7] + 7) / 8, 1);
       const D3D12_RESOURCE_BARRIER to_copy = {.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,

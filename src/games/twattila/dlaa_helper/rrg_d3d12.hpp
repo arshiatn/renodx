@@ -36,6 +36,7 @@
 
 #include "../dlaa_bridge.h"
 #include "./fsr_create_lock.hpp"
+#include "./root_signature.hpp"
 #include "./rrg_marker.hpp"
 #include "./rrg_place.hpp"
 #include "./rt_rrg_constants.h"
@@ -737,8 +738,12 @@ inline bool RrgMakeTexture(ID3D12Device* device, const std::array<uint32_t, 2>& 
       .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
   };
   *texture = {.format = format};
-  return SUCCEEDED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
-                                                   IID_PPV_ARGS(texture->resource.GetAddressOf())));
+  if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
+                                             IID_PPV_ARGS(texture->resource.GetAddressOf())))) {
+    return false;
+  }
+  texture->resource->SetName(L"AMD Ray Regeneration texture");
+  return true;
 }
 
 // What a dispatch gets beside its signals, packed (rt_rrg_constants.h u0-u4; H linearDepth .. diffuseAlbedo): one set for every
@@ -879,10 +884,8 @@ class RrgContext {
          .DescriptorTable = {.NumDescriptorRanges = static_cast<UINT>(ranges.size()), .pDescriptorRanges = ranges.data()}},
     }};
     const D3D12_ROOT_SIGNATURE_DESC root_desc = {.NumParameters = static_cast<UINT>(parameters.size()), .pParameters = parameters.data()};
-    ComPtr<ID3DBlob> serialized;
-    if (FAILED(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, serialized.GetAddressOf(), nullptr))
-        || FAILED(device_->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(root_.GetAddressOf())))) {
-      *error = "AMD FSR Ray Regeneration: our root signature failed";
+    if (std::string why; FAILED(MakeRootSignature(device_.Get(), root_desc, root_.GetAddressOf(), &why))) {
+      *error = "AMD FSR Ray Regeneration: our root signature failed (" + why + ")";
       return false;
     }
     for (const auto& [code, pipeline] : {std::pair{&shaders.pack, std::addressof(pack_)}, std::pair{&shaders.finish, std::addressof(finish_)}, std::pair{&shaders.check, std::addressof(check_)}}) {
@@ -891,6 +894,7 @@ class RrgContext {
         *error = "AMD FSR Ray Regeneration: one of our passes failed";
         return false;
       }
+      (*pipeline)->SetName(L"AMD Ray Regeneration program");
     }
     const auto make_buffer = [&](D3D12_HEAP_TYPE type, uint64_t bytes, ComPtr<ID3D12Resource>* buffer) {
       const D3D12_HEAP_PROPERTIES heap = {.Type = type};
@@ -907,7 +911,9 @@ class RrgContext {
       const D3D12_RESOURCE_STATES state = (type == D3D12_HEAP_TYPE_UPLOAD)     ? D3D12_RESOURCE_STATE_GENERIC_READ
                                           : (type == D3D12_HEAP_TYPE_READBACK) ? D3D12_RESOURCE_STATE_COPY_DEST
                                                                                : D3D12_RESOURCE_STATE_COMMON;
-      return SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(buffer->GetAddressOf())));
+      if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(buffer->GetAddressOf())))) return false;
+      (*buffer)->SetName(L"AMD Ray Regeneration buffer");
+      return true;
     };
     const D3D12_DESCRIPTOR_HEAP_DESC shown = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = SLOTS * SLOT_DESCRIPTORS,
                                               .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};

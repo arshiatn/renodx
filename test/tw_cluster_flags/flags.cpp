@@ -1,5 +1,5 @@
 // The bars of flags.py: the helper's lines that set the cluster operations' flags and ask their sizes (rt_d3d12.hpp), over a made driver
-// that notes every question. Exit 0: all hold, 1: not.
+// that notes every question; then the flags of each kind of geometry (Flags below). Exit 0: all hold, 1: not.
 #include <Windows.h>
 
 #include <algorithm>
@@ -50,6 +50,8 @@ struct Helper {
   static constexpr uint32_t CLUSTER_TRIANGLES = dlaa_bridge::RT_CAPTURE_CLUSTER_TRIANGLES;
   static constexpr uint32_t TEMPLATE_BUILDS = 16384;
   static constexpr size_t CLUSTER_BLASES = 3;
+  static constexpr size_t CLUSTER_RUNS = 4;
+  static constexpr size_t CLUSTER_ROOM_BUFFERS = 5;
 
   struct ClusterRoom {
     uint32_t room = 0;
@@ -60,7 +62,12 @@ struct Helper {
     Inputs repair_inputs = {};
     Inputs blas_inputs = {};
     uint64_t instantiated_bytes = 0;
-    std::array<uint64_t, 4 + CLUSTER_BLASES> bytes = {};
+    std::array<uint64_t, CLUSTER_ROOM_BUFFERS> bytes = {};
+  };
+  struct SceneSet {
+    Inputs cluster_blas_inputs = {};
+    uint64_t blases_bytes = 0;
+    uint32_t cluster_room = 0;
   };
 
   struct {
@@ -70,9 +77,9 @@ struct Helper {
   uint32_t cluster_limit_ = 1048576;
   bool tiled_pools_ = true;
   bool cluster_micromaps_ = false;
-  std::array<uint64_t, 4 + CLUSTER_BLASES> cluster_room_bytes_ = {};
+  std::array<uint64_t, CLUSTER_ROOM_BUFFERS> cluster_room_bytes_ = {};
+  std::array<SceneSet, 2> scene_sets_;
   Inputs clas_inputs_ = {};
-  Inputs cluster_blas_inputs_ = {};
   Inputs template_inputs_ = {};
   Inputs instantiate_inputs_ = {};
   Inputs repair_inputs_ = {};
@@ -131,6 +138,34 @@ struct Helper {
   }
 };
 
+// The geometry flags: the helper's lines from the bridge's flags on.
+struct Flags {
+#include "words.inc"
+#include "record_flags.inc"
+#include "cluster_flags.inc"
+
+  struct Captured {
+    D3D12_RAYTRACING_GEOMETRY_FLAGS flags;
+    uint64_t layout;
+  };
+  // A capture, as Record builds it.
+  static Captured Capture(const dlaa_bridge::RtCapture& capture, bool masked) {
+    const struct {
+      bool masked;
+    } placement = {masked};
+    const uint32_t version = dlaa_bridge::VERSION;
+#include "severed.inc"
+#include "captured.inc"
+#include "layout.inc"
+    return {.flags = geometry_flags, .layout = layout_word};
+  }
+  // A compact draw's templates.
+  static D3D12_RAYTRACING_GEOMETRY_FLAGS Draw(uint32_t draw, uint32_t version) {
+#include "draws.inc"
+    return draw_flags(draw);
+  }
+};
+
 int failed = 0;
 
 void Check(bool holds, const char* what) {
@@ -173,7 +208,7 @@ int main() {
     Check(helper.repair_inputs_.type == TRIANGLES && helper.repair_inputs_.flags == (masks | FAST_TRACE) && helper.repair_inputs_.maxArgCount == REPAIRS,
           "and the repaired ones are built with it");
     Check(helper.template_inputs_.flags == (masks | FAST_TRACE) && helper.instantiate_inputs_.flags == (masks | FAST_BUILD)
-              && helper.cluster_blas_inputs_.flags == (masks | FAST_BUILD),
+              && helper.scene_sets_[0].cluster_blas_inputs.flags == (masks | FAST_BUILD),
           "and the builds of the templates, the instances and the structure take it");
     for (const uint32_t built : {SOLDIERS, 0u}) {
       const Helper::Run run = helper.BuiltRun(built, SOLDIERS);
@@ -182,6 +217,45 @@ int main() {
             "their bytes are asked for the same build");
       Check(run.bytes == uint64_t{SOLDIERS} * ((built != 0) ? 6272 : 4352) && run.bytes <= made.bytes[0] - made.instantiated_bytes - (REPAIRS * made.repair_stride), "and lie inside the room asked for them");
     }
+  }
+  {
+    using namespace dlaa_bridge;
+    constexpr auto ONCE = D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION;
+    constexpr auto NONE = D3D12_RAYTRACING_GEOMETRY_FLAG_NONE;
+    constexpr auto SOLID = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
+    struct Row {
+      const char* name;
+      uint32_t flags;
+      bool masked;  // its alpha test has a mask
+      D3D12_RAYTRACING_GEOMETRY_FLAGS capture;
+      D3D12_RAYTRACING_GEOMETRY_FLAGS draw;  // as a compact draw: a man who may be cut is solid there, rt_compact knows his cuts
+    };
+    constexpr std::array ROWS = {
+        Row{"a leaf", RT_FOLIAGE, true, NONE, NONE},
+        Row{"grass", RT_FOLIAGE | RT_GRASS, true, NONE, NONE},
+        Row{"a fence", RT_FOLIAGE | RT_SOLID_CUT_OUT, true, NONE, NONE},
+        Row{"a man who may be cut", RT_DYNAMIC | RT_UNIT | RT_SEVERED, false, NONE, SOLID},
+        Row{"a card only the sun meets", RT_DYNAMIC | RT_FOLIAGE | RT_GRASS | RT_SUN_ONLY, true, NONE, NONE},
+        Row{"smoke", RT_DYNAMIC | RT_FOLIAGE | RT_SMOKE, true, ONCE, ONCE},
+        Row{"cloth", RT_THIN, false, ONCE, ONCE},
+        Row{"cloth with a mask", RT_THIN | RT_FOLIAGE, true, ONCE, ONCE},
+        Row{"a cape that may be cut", RT_DYNAMIC | RT_UNIT | RT_SEVERED | RT_THIN, false, ONCE, ONCE},
+        Row{"a solid", RT_DYNAMIC | RT_UNIT, false, SOLID, SOLID},
+    };
+    std::printf(" geometry flags: each hit once where light is multiplied at it, none for a cut-out, solid for the rest\n");
+    for (const Row& row : ROWS) {
+      const D3D12_RAYTRACING_GEOMETRY_FLAGS flags = Flags::Capture({.vertex_count = 300, .flags = row.flags}, row.masked).flags;
+      Check(flags == row.capture && Flags::Draw(row.flags, VERSION) == row.draw, row.name);
+      Check(Flags::ClusterFlags(flags) == ((flags == ONCE) ? 1u << 30 : ((flags == SOLID) ? 1u << 31 : 0u)), "  and the same in its clusters' words");
+    }
+    Check(Flags::Draw(RT_THIN, 10) == SOLID, "a host from before v11 has no cloth");
+    // What an update in place asks (WIRING, DirectX-Specs Raytracing.md:2300-2301): the same corners and the same flags.
+    const auto layout = [](uint32_t corners, uint32_t flags, bool masked) { return Flags::Capture({.vertex_count = corners, .flags = flags}, masked).layout; };
+    Check(layout(300, RT_FOLIAGE, true) == layout(301, RT_FOLIAGE, true), "two leaves of a size: updated in place");
+    Check(layout(300, RT_FOLIAGE, true) != layout(303, RT_FOLIAGE, true), "of two sizes: built anew");
+    Check(layout(300, RT_FOLIAGE, true) != layout(300, RT_THIN, false), "a leaf, then cloth of its size: built anew");
+    Check(layout(300, RT_FOLIAGE, true) != layout(300, RT_DYNAMIC, false), "a leaf, then a solid of its size: built anew");
+    Check(layout(300, RT_THIN, false) != layout(300, RT_DYNAMIC, false), "cloth, then a solid of its size: built anew");
   }
   std::printf("%d failed\n", failed);
   return (failed == 0) ? 0 : 1;

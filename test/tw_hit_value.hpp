@@ -14,6 +14,8 @@
 #include <cstdint>
 #include <string>
 
+#include "./tw_lobe_shares.hpp"
+
 namespace tw_hit {
 
 constexpr double PI = 3.14159265358979323846;
@@ -74,7 +76,11 @@ struct Hit {
   bool Mirror() const { return with_shine && !plain && roughness < 0.04; }
   static double Luminance(const Vector& colour) { return Dot(colour, {0.2126, 0.7152, 0.0722}); }
 
-  // Schlick, its far end 0 for a surface that does not shine.
+  // How the matte light and the shine share the light (tw_lobe_shares.hpp). The base colour is glTF's own: nothing to put back.
+  tw_lobe::Split Share() const { return {roughness, std::max({f0[0], f0[1], f0[2]}), f0[1]}; }
+  static double Brightness(const Vector& colour) { return std::sqrt((0.299 * colour[0] * colour[0]) + (0.587 * colour[1] * colour[1]) + (0.114 * colour[2] * colour[2])); }
+
+  // Schlick, its far end 0 for a surface that does not shine. A mirror's shine: one bounce.
   Vector Fresnel(double cosine) const {
     const double rim = std::min(50. * f0[1], 1.);
     const double rise = std::pow(1. - cosine, 5.);
@@ -84,23 +90,19 @@ struct Hit {
   double Matte(const Vector& light) const {
     const double cosine = Dot(normal, light);
     if (cosine <= 0.) {
-      if (kind == SHEET) return Luminance(base) * THROUGH * -cosine / PI;
-      if (kind != LEAF) return 0.;
+      if (kind == SOLID) return 0.;
+      const double lobe = (with_shine && !plain) ? Share().Behind(Dot(normal, view)) : 1.;  // what the shine lets through
+      if (kind == SHEET) return Luminance(base) * THROUGH * -cosine / PI * lobe;
       // The forest's leaf: colour x mix(0.25, 1, x^1.5), no cosine, no 1 / pi; over the far side 2 pi (0.25 + 0.3). Never more than the front leaves.
       Vector sent = {};
       for (size_t i = 0; i < 3; ++i) {
         const double whole = base[i] * Vector{0.85, 1.35, 0.45}[i] * leaf_light * (1.5 - 1.2 * opacity * opacity);
         sent[i] = std::min(whole, (1. - base[i]) / (2. * PI * 0.55)) * (0.25 + 0.75 * std::pow(-cosine, 1.5));
       }
-      return Luminance(sent);
+      return Luminance(sent) * lobe;
     }
     if (kind == SOLID && Dot(face, light) <= 0.) return 0.;
-    double lobe = 1.;
-    if (with_shine && !plain) {  // Frostbite's, normalized
-      const double half = Dot(light, Unit(Sum(view, light)));
-      const double grazing = 0.5 * roughness + 2. * roughness * half * half - 1.;
-      lobe = (1. + grazing * std::pow(1. - cosine, 5.)) * (1. + grazing * std::pow(1. - Dot(normal, view), 5.)) * (1. - roughness * (1. - 1. / 1.51));
-    }
+    const double lobe = (with_shine && !plain) ? Share().Front(Dot(normal, view), cosine) : 1.;  // what the shine leaves
     return Luminance(base) * (1. - Through()) * cosine / PI * lobe;
   }
 
@@ -112,10 +114,10 @@ struct Hit {
     const auto local = [&frame](const Vector& a) { return Vector{Dot(a, frame.tangent), Dot(a, frame.bitangent), Dot(a, frame.axis)}; };
     const double alpha = roughness * roughness;
     const double shine = Shine(local(view), local(light), alpha);
-    const Vector facets = Fresnel(Dot(view, Unit(Sum(view, light))));
-    // Turquin's share for the bounces between the facets.
-    const double lost = 0.2 * alpha + (0.12 * alpha + 1.94 * alpha * alpha) * Dot(normal, view);
-    return value + shine * Luminance({facets[0] * (1. + f0[0] * lost), facets[1] * (1. + f0[1] * lost), facets[2] * (1. + f0[2] * lost)});
+    // With the light that bounces between the facets, the metal's part by its own F0.
+    const double metal = tw_lobe::MetalOf(0.96 * Brightness(base), Brightness(f0));
+    const double single = tw_lobe::Lobe::Of(roughness).At(Dot(normal, view)).whole;
+    return value + shine * Luminance(tw_lobe::Fresnel(f0, f0[1], metal, single, Dot(view, Unit(Sum(view, light)))));
   }
 };
 

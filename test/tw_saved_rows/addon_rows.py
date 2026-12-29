@@ -8,6 +8,9 @@
   Peak        its slider goes down to 100 nits: a display's own peak below the minimum is saved, then clamped at the next start
   camera cut  OnPresent hands camera_cut to the histories (with Anti-Aliasing Off, SMAA or CMAA2 nothing else does)
   own reflections  a saved Own ReSTIR is cleared before the settings are read, in Shogun 2 after the [Shogun 2 DLSS] copy
+  occlusion   Path-Traced Reflection Occlusion has no row in the 64-bit game
+  Attila's pages   Steady Shadow Maps and Soldiers Out of View are made for the 64-bit game before the page takes its rows; Vignette is not
+              shown there; each engine switch's tooltip gets the game's own state (attila64_plugin/tweaks.h), 20 On, 5 Off, 3 without one
   CONTROL     each one planted in a copy of the text: must be found
 
   python -I addon_rows.py"""
@@ -36,20 +39,57 @@ def least_faults(source):
 
 
 def water_guide_faults(source):
-    """Attila's Water Ray Reconstruction Guide without Faded: three steps, Water Only still WATER_GUIDE_WATER_ONLY, a saved Faded to NVIDIA before
-    the settings are read."""
+    """Water Ray Reconstruction Guide left the 64-bit Attila: no row, no revision of its own, nothing but NVIDIA's guide is sent."""
     code = re.sub(r"(?m)^\s*//.*$\n", "", source)
-    row = code[code.index('.key = "WaterRayReconstructionGuide"'):]
-    row = row[:row.index("\n    });")]
+    found = [f"{word} is in addon.cpp" for word in ("WaterRayReconstructionGuide", "WaterGuideRevision") if word in code]
+    if re.findall(r"\baa_settings\.water_guide = (.*?);", code, flags=re.S) != ["twattila::anti_aliasing::WATER_GUIDE_NVIDIA"]:
+        found.append("the water's guide is not NVIDIA's alone")
+    return found
+
+
+def reflection_occlusion_faults(source):
+    """Path-Traced Reflection Occlusion left the 64-bit Attila: its one row stands inside #if !defined(RENODX_TW_TRACED_GI_FORM)."""
+    row = source.find('.key = "PathTracedReflectionOcclusion"')
+    # The last preprocessor line in front of the row is that #if: no #else, no #endif between them.
+    fenced = (source.count('.key = "PathTracedReflectionOcclusion"') == 1
+              and source.startswith("\n#if !defined(RENODX_TW_TRACED_GI_FORM)\n", source.rfind("\n#", 0, row)))
+    return [] if fenced else ["Path-Traced Reflection Occlusion is not one row outside the 64-bit game"]
+
+
+def page_rows_faults(source):
+    code = re.sub(r"(?m)^\s*//.*$\n", "", source)
     found = []
-    if '.labels = {"NVIDIA", "Constant", "Water Only"},' not in row or "Faded" in row:
-        found.append("its steps are not NVIDIA, Constant, Water Only")
-    if "value == 2.f ? static_cast<float>(twattila::anti_aliasing::WATER_GUIDE_WATER_ONLY) : value" not in row:
-        found.append("its last step is not WATER_GUIDE_WATER_ONLY")
-    move = code.find('MoveSavedPlaces("WaterRayReconstructionGuide", "WaterGuideRevision", {0.f, 1.f, 0.f, 2.f});')
-    configure = code.index("void ConfigureAddon() {")
-    if not configure < move < code.index("\n}\n", configure) or code.index("\n  ConfigureAddon();") > code.index("settings::Use(DLL_PROCESS_ATTACH"):
-        found.append("a saved Faded is not NVIDIA before the settings are read")
+    apply = code.index("graphics_page::Apply(&settings")
+    for key in ("GraphicsSteadyShadowMaps", "RayTracingSoldiersOutOfView"):
+        row = code.find(f'.key = "{key}"')
+        block = code.rfind("\n  if constexpr (ATTILA64) {\n", 0, row)
+        if not 0 <= block < row < code.index("\n  }\n", block):
+            found.append(f"{key} is not made for the 64-bit game alone")
+        if row > apply:
+            found.append(f"{key} is made behind the page: it stands on Graphics 2, and without the plug-in's part")
+    vignette = code[code.index('.key = "vignette"'):]
+    if ".is_visible = [] { return !ATTILA64; }," not in vignette[:vignette.index("\n    },\n")]:
+        found.append("Vignette is shown in the 64-bit game")
+    return found
+
+
+def switch_faults(source, tweaks):
+    """The engine switches by the state that addon.cpp's loop writes: of the value's default, none where the game sets it itself or has none."""
+    tests = (GAMES / "twattila/engine_tests.hpp").read_text(encoding="utf-8")
+    names = re.findall(r'Switch\(\w+, "\w+",.*?"(\w+)"\),', tests[tests.index("Attila() {"):], flags=re.S)
+    entries = {name: body for name, body in re.findall(r'\{\.name = "(\w+)"(.*?)\}', tweaks, flags=re.S)}
+    states = {"On": 0, "Off": 0, "none": 0}
+    for name in names:
+        body = entries.get(name, "")
+        known = re.search(r"\.object = 0x", body) and ".game_writes = true" not in body
+        states[("On" if ".default_bits = 0x1" in body else "Off") if known else "none"] += 1
+    found = [] if states == {"On": 20, "Off": 5, "none": 3} else [f"the switches' states are {states}"]
+    for part in ("entry.game_writes || entry.object == 0) continue;", 'entry.default_bits != 0 ? " Game: On." : " Game: Off."'):
+        if source.count(part) != 1:
+            found.append(f"addon.cpp does not say {part}")
+    start = source.find("engine_tests = twattila::engine_tests::Attila();\n  if constexpr (ATTILA64) {\n")
+    if not 0 <= start < source.find("entry.default_bits != 0 ?") < source.index("\n  }\n", start) < source.index("engine_tests::Append(&settings"):
+        found.append("the states are not written for the 64-bit game alone and before the rows are made")
     return found
 
 
@@ -122,13 +162,46 @@ def main():
     source = (GAMES / "twattila/addon.cpp").read_text(encoding="utf-8")
     found = water_guide_faults(source)
     failed += len(found)
-    print(f"{'FAIL' if found else 'PASS'} twattila: {'; '.join(found) or 'the water guide has three steps, a saved Faded becomes NVIDIA'}")
-    for old, new in (('"Constant", "Water Only"}', '"Constant", "Faded", "Water Only"}'), ("WATER_GUIDE_WATER_ONLY) : value", "WATER_GUIDE_CONSTANT) : value"),
-                     ("{0.f, 1.f, 0.f, 2.f}", "{0.f, 1.f, 1.f, 2.f}"), ("settings::Use(DLL_PROCESS_ATTACH", "")):
-        planted = source.replace(old, new, 1) if new else "settings::Use(DLL_PROCESS_ATTACH);\n" + source
+    print(f"{'FAIL' if found else 'PASS'} twattila: {'; '.join(found) or 'the water guide has no row: always NVIDIA'}")
+    row = '    MoveSavedPlaces("WaterRayReconstructionGuide", "WaterGuideRevision", {0.f, 1.f, 0.f, 2.f});\n    new Setting{.key = "WaterRayReconstructionGuide"};\n'
+    send = "aa_settings.water_guide = twattila::anti_aliasing::WATER_GUIDE_NVIDIA;"
+    for name, planted in (("the row back", source.replace("void ConfigureAddon() {\n", "void ConfigureAddon() {\n" + row, 1)),
+                          ("the row's place sent", source.replace(send, "aa_settings.water_guide = static_cast<uint32_t>(water_guide_row);", 1))):
         caught = planted != source and len(water_guide_faults(planted)) > len(found)
         failed += not caught
-        print(f"{'PASS' if caught else 'FAIL'} twattila CONTROL {old} -> {new or 'read first'}: {'caught' if caught else 'not caught'}")
+        print(f"{'PASS' if caught else 'FAIL'} twattila CONTROL {name}: {'caught' if caught else 'not caught'}")
+    occlusion = reflection_occlusion_faults(source)
+    failed += len(occlusion)
+    print(f"{'FAIL' if occlusion else 'PASS'} twattila: {'; '.join(occlusion) or 'Path-Traced Reflection Occlusion has no row in the 64-bit game'}")
+    fence = "\n#if !defined(RENODX_TW_TRACED_GI_FORM)\n"
+    start = source.rfind(fence, 0, source.index('.key = "PathTracedReflectionOcclusion"'))
+    caught = len(reflection_occlusion_faults(source[:start] + source[start:].replace(fence, "\n#if 1\n", 1))) > len(occlusion)
+    failed += not caught
+    print(f"{'PASS' if caught else 'FAIL'} twattila CONTROL Path-Traced Reflection Occlusion in every game: {'caught' if caught else 'not caught'}")
+    pages = page_rows_faults(source)
+    failed += len(pages)
+    print(f"{'FAIL' if pages else 'PASS'} twattila: {'; '.join(pages) or 'the shadow rows are made before the page, Vignette is not shown'}")
+    behind = "\n  if constexpr (ATTILA64) {\n    settings.push_back(new Setting{.key = \"%s\"});\n  }\n"
+    after_page = source.index("\n  if constexpr (ATTILA64) {\n", source.index("graphics_page::Apply(&settings"))
+    for name, planted in (("Steady Shadow Maps behind the page", (source[:after_page] + behind % "GraphicsSteadyShadowMaps" + source[after_page:]).replace('.key = "GraphicsSteadyShadowMaps"', '.key = "Gone"', 1)),
+                          ("Soldiers Out of View behind the page", (source[:after_page] + behind % "RayTracingSoldiersOutOfView" + source[after_page:]).replace('.key = "RayTracingSoldiersOutOfView"', '.key = "Gone"', 1)),
+                          ("Vignette shown", source.replace(".is_visible = [] { return !ATTILA64; },", "", 1))):
+        caught = planted != source and len(page_rows_faults(planted)) == len(pages) + 1
+        failed += not caught
+        print(f"{'PASS' if caught else 'FAIL'} twattila CONTROL {name}: {'caught' if caught else 'not caught'}")
+    tweaks = (GAMES / "twattila/attila64_plugin/tweaks.h").read_text(encoding="utf-8")
+    switches = switch_faults(source, tweaks)
+    failed += len(switches)
+    print(f"{'FAIL' if switches else 'PASS'} twattila: {'; '.join(switches) or 'the switches say the state of the game: 20 On, 5 Off, 3 without'}")
+    turned = re.sub(r'(\{\.name = "tree_lodding_method".*?\.default_bits = 0x)1', r"\g<1>0", tweaks, count=1, flags=re.S)
+    caught = turned != tweaks and len(switch_faults(source, turned)) == len(switches) + 1
+    failed += not caught
+    print(f"{'PASS' if caught else 'FAIL'} twattila CONTROL one default turned: {'caught' if caught else 'not caught'}")
+    early = source.replace("  engine_tests = twattila::engine_tests::Attila();\n",
+                           "  engine_tests::Append(&settings, &engine_tests, [] {});\n  engine_tests = twattila::engine_tests::Attila();\n", 1)
+    caught = early != source and len(switch_faults(early, tweaks)) == len(switches) + 1
+    failed += not caught
+    print(f"{'PASS' if caught else 'FAIL'} twattila CONTROL the rows made before the states: {'caught' if caught else 'not caught'}")
     for addon in PEAK_ADDONS:
         source = (GAMES / addon / "addon.cpp").read_text(encoding="utf-8")
         found = peak_faults(source)

@@ -23,6 +23,12 @@
 // - a blade's or leaf's ray below it from the card's other side [NV: dx12_forest_ray_tracing raytrace_beauty_gi.rgen.hlsl:472-473];
 // - the normal turned as above. Run "half", and "half_no_grass": the blades in the picture, but not among what the rays see
 //   (grass past its range rows): traced like a solid's pixel. The solids' bytes are those of the pass without the cards' rule.
+// Clear cards (cut-outs that every ray passes) stand before some patches, more of them than the 64 and 256 a ray once asked:
+// the numbers stay those without them, for the AO's, the sun's and the half-size pass's rays, and in "sun_cards" for the smoke's scene.
+// NVIDIA room: none taken. That question is yes or no (does a ray that met N clear cards still see the solid one), a test of our loop.
+// With the drawn triangles' normals (R-2725, rt_scene.hlsli DrawnFace; runs "drawn", "drawn_open_share" and "half_drawn", the solid at 60
+// degrees at 45): a ray leaves the place itself on its own side, 1 / 65536 of the place's distance off it; a solid's under its triangle
+// counts as blocked, so 45 degrees leave (1 + cos 45) / 2 = 0.854 of the sky, and a plant's goes on from the other side.
 // Prints FAIL <run>/<patch>: a line each. run.ps1 also runs it over changed copies of the shaders (its mutants).
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [a run's name: that one alone, on the small picture]
 // On the graphics card.
@@ -37,6 +43,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <compare>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -45,11 +52,14 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_end_if_asked.hpp"
+#include "../tw_drawn_normal.hpp"
 #include "../tw_resource_pool.hpp"
 #include "../tw_shader_cache.hpp"
 #include "../tw_translate_ahead.hpp"
@@ -69,6 +79,7 @@ constexpr uint32_t NRD_AMBIENT = 8388608u;
 constexpr uint8_t SOLIDS = 0x01;
 constexpr uint8_t LEAVES = 0x04;
 constexpr uint8_t PLACED_GRASS = 0x08;
+constexpr uint8_t CUT_OUTS = 0x40;
 constexpr uint32_t RECONSTRUCTED = 256u;
 constexpr uint32_t PATH_GUIDES = 64u;
 constexpr uint32_t PATH_AO_NRD_PARAMETERS = 128u;
@@ -76,7 +87,8 @@ constexpr uint32_t PATH_AO_SIGNAL = 256u;
 constexpr uint32_t PATH_AO_OPEN_SHARE = 512u;
 constexpr uint32_t SUN_SHADOWS = 1u;
 constexpr uint32_t NRD_SUN = 2097152u;
-constexpr uint32_t GRASS_BLOCKER_FIRST = 134217728u;
+constexpr uint32_t SMOKE_MET = 262144u;
+constexpr uint32_t CLEAR_INSTANCE = 0xA00000u;  // rt_fade_word.hlsli FADE_MARK | FADE_BY_NUMBER, its share 0: every ray passes it
 
 struct Vec3 {
   double x = 0.0;
@@ -94,6 +106,8 @@ struct Plane {
   Vec3 normal;
   double away = 0.0;
   uint8_t mask = SOLIDS;
+  uint32_t clear = 0;  // not 0: this many clear cards in its place, CLEAR_APART one behind the other
+  bool apart = false;  // an instance of its own: its box holds no ray's start, so a ray meets what stands before it first
 };
 
 // A flat patch `depth` metres ahead of the camera, its side toward the camera facing `side`.
@@ -105,6 +119,7 @@ struct Patch {
   Vec3 guide;              // the G-buffer's normal (0: none)
   std::vector<Plane> planes;  // solids around it
   bool sun_alone = false;     // in the sun's runs, not the AO's
+  double sun_at = 0.0;        // where the sun's ray must end (metres before the patch; 0: not asked)
 };
 
 constexpr Vec3 BACK = {0.0, 0.0, -1.0};  // toward the camera
@@ -113,11 +128,12 @@ constexpr Vec3 LEANING = {0.3420201433, 0.0, -0.9396926208};  // 20 degrees off 
 constexpr double PATCH_APART = 100.0;  // metres between the patches' centres
 constexpr double PATCH_HALF = 0.4;     // its geometry's half size; its texels span half of that
 constexpr double PLANE_HALF = 40.0;
+constexpr double CLEAR_APART = 0.0001;
 
 Vec3 Turned(double degrees) { return {0.0, std::sin(degrees * PI / 180.0), -std::cos(degrees * PI / 180.0)}; }
 
-const std::vector<Patch>& Patches() {
-  static const std::vector<Patch> patches = {
+std::vector<Patch>& Patches() {
+  static std::vector<Patch> patches = {
       {.name = "blade_up_normal", .mask = PLACED_GRASS, .side = BACK, .guide = UP},
       {.name = "blade_before_wall", .mask = PLACED_GRASS, .side = BACK, .guide = UP, .planes = {{.normal = {0.0, 0.0, 1.0}, .away = 1.0}}},
       // It leans to the camera: its up normal lies 10 degrees past its side; the ground under it.
@@ -127,14 +143,18 @@ const std::vector<Patch>& Patches() {
       // The wall is what its front would see.
       {.name = "sail_from_behind", .side = BACK, .guide = {0.0, 0.0, 1.0}, .planes = {{.normal = {0.0, 0.0, 1.0}, .away = 2.0}}},
       {.name = "solid_at_90", .side = BACK, .guide = UP},
-      {.name = "solid_at_60", .side = BACK, .guide = Turned(60.0)},
-      {.name = "hit_at_10_metres", .side = BACK, .guide = BACK, .planes = {{.normal = BACK, .away = 1.0}}},
+      // More clear blades before it than the 64 a grass ray once asked, then one that blocks: past the AO's reach, for the sun's ray alone.
+      {.name = "solid_at_60", .side = BACK, .guide = Turned(60.0),
+       .planes = {{.normal = BACK, .away = 0.3, .mask = PLACED_GRASS, .clear = 70}, {.normal = BACK, .away = 0.6, .mask = PLACED_GRASS, .apart = true}}, .sun_at = 0.6},
+      // Its wall a cut-out behind more clear leaves than the 256 every other ray once asked.
+      {.name = "hit_at_10_metres", .side = BACK, .guide = BACK,
+       .planes = {{.normal = BACK, .away = 1.0, .mask = CUT_OUTS}, {.normal = BACK, .away = 0.3, .mask = LEAVES, .clear = 300}}, .sun_at = 1.0},
       // Blades between it and the sun, the nearest facing it, the two farther ones leaning by 20 degrees (0.88 m or more away
       // over the patch's texels): their boxes begin before the nearest blade does, so a search that ends at its first blade
       // can meet them first.
       {.name = "solid_in_grass", .side = BACK, .guide = BACK,
        .planes = {{.normal = LEANING, .away = 1.4, .mask = PLACED_GRASS}, {.normal = LEANING, .away = 0.9, .mask = PLACED_GRASS}, {.normal = BACK, .away = 0.6, .mask = PLACED_GRASS}},
-       .sun_alone = true},
+       .sun_alone = true, .sun_at = 0.6},
       {.name = "hit_at_100_metres", .depth = 100.0, .side = BACK, .guide = BACK, .planes = {{.normal = BACK, .away = 1.0}}},
       {.name = "leaf_at_90", .mask = LEAVES, .side = BACK, .guide = UP},
       // Past this patch's ray start (0.45 m: it stands 450 m to the side), within GRASS_REACH of it; a wall behind the
@@ -179,12 +199,13 @@ Vec3 Centre(size_t index) {
   return {(static_cast<double>(index) - (static_cast<double>(Patches().size()) - 1.0) / 2.0) * PATCH_APART, 0.0, Patches()[index].depth};
 }
 
-// The scene's squares: every patch's own and its planes; a ray without an end can meet another patch's too.
+// The scene's squares: every patch's own and its planes, the clear cards left out; a ray without an end can meet another patch's too.
 struct Square {
   uint8_t mask = SOLIDS;
   Vec3 middle;
   Vec3 normal;
   double half = 0.0;
+  bool apart = false;
   Vec3 u = Across(normal);
   Vec3 v = Cross(normal, u);
 };
@@ -195,7 +216,8 @@ const std::vector<Square>& Squares() {
       const Patch& patch = Patches()[index];
       made.push_back({.mask = patch.mask, .middle = Centre(index), .normal = patch.side, .half = PATCH_HALF});
       for (const Plane& plane : patch.planes) {
-        made.push_back({.mask = plane.mask, .middle = Add(Centre(index), Scale(plane.normal, plane.away)), .normal = plane.normal, .half = PLANE_HALF});
+        if (plane.clear != 0) continue;
+        made.push_back({.mask = plane.mask, .middle = Add(Centre(index), Scale(plane.normal, plane.away)), .normal = plane.normal, .half = PLANE_HALF, .apart = plane.apart});
       }
     }
     return made;
@@ -204,14 +226,14 @@ const std::vector<Square>& Squares() {
 }
 
 // One ray's hit distance by the rules at the top (none: infinity), from `at` off the patch's centre. `through`: this draw
-// goes through a leaf (a leaf's alone).
-double Ray(const Patch& patch, const Vec3& drawn, double camera_distance, const Vec3& at, bool through) {
+// goes through a leaf (a leaf's alone). `at_place`: the draw gave the patch's normal.
+double Ray(const Patch& patch, const Vec3& drawn, double camera_distance, const Vec3& at, bool through, bool at_place) {
   const bool turned = through && patch.mask == LEAVES;
   const Vec3 direction = turned ? Scale(drawn, -1.0) : drawn;
   const bool below = Dot(drawn, patch.side) < 0.0;
   if (below && !turned && patch.mask != PLACED_GRASS) return 0.0;
-  const bool behind = turned || below;
-  const Vec3 start = Add(at, Scale(patch.side, (behind ? -1.0 : 1.0) * SurfaceOffset(camera_distance)));
+  const bool behind = at_place ? (Dot(direction, patch.side) < 0.0) : (turned || below);
+  const Vec3 start = Add(at, Scale(patch.side, (behind ? -1.0 : 1.0) * (at_place ? (camera_distance / 65536.0) : SurfaceOffset(camera_distance))));
   double nearest = std::numeric_limits<double>::infinity();
   const Vec3 origin = Add(Centre(static_cast<size_t>(&patch - Patches().data())), start);
   for (const Square& square : Squares()) {
@@ -263,7 +285,7 @@ std::array<uint8_t, 2> MaskTexel(uint32_t x, uint32_t y, uint32_t slice) {
 // A texel's value under NVIDIA's blue noise: path 2 k + 1 of the diffuse rays, its first bounce, 8 frames a cycle; the
 // steps of MathLib's Weyl2D. `x`, `y`: the noise's cell; `pixel_x`, `pixel_y`: the pixel that traced (a leaf's own number).
 double Texel(const Patch& patch, const Vec3& normal, double reach, double camera_distance, const Vec3& at, uint32_t x, uint32_t y, uint32_t pixel_x, uint32_t pixel_y,
-             uint32_t frame, uint32_t rays) {
+             uint32_t frame, uint32_t rays, bool at_place) {
   const std::array<uint8_t, 2> mask = MaskTexel((x + 1u) % MASK, (y + 1u) % MASK, 4u + (frame % 8u));
   const auto part = [](double value) { return value - std::floor(value); };
   const auto weyl = [&](double start, uint32_t index, uint32_t step) { return part(start + static_cast<double>(index * step) / 16777216.0); };
@@ -272,30 +294,30 @@ double Texel(const Patch& patch, const Vec3& normal, double reach, double camera
     const uint32_t path = 2u * ray + 1u;
     const double across = part((mask[0] + 0.5) / 256.0 + weyl(1.0 / std::sqrt(5.0), path, 12664745u) + weyl(1.0 / std::sqrt(11.0), 1u, 12664745u));
     const double up = part((mask[1] + 0.5) / 256.0 + weyl(1.0 / std::sqrt(7.0), path, 9560333u) + weyl(1.0 / std::sqrt(13.0), 1u, 9560333u));
-    sum += Part(Form::NRD, Ray(patch, Direction(normal, across, up), camera_distance, at, Random(pixel_x, pixel_y, frame, (49u << 12) + ray) < LEAF_THROUGH), reach);
+    sum += Part(Form::NRD, Ray(patch, Direction(normal, across, up), camera_distance, at, Random(pixel_x, pixel_y, frame, (49u << 12) + ray) < LEAF_THROUGH, at_place), reach);
   }
   return sum / rays;
 }
 
 // What a patch's pixels should hold on average, their rays around `normal`; the open share is rt_trace's own form (around
 // the depth's normal, no rule for leaves).
-double Expected(const Patch& patch, const Vec3& normal, Form form, double reach, double camera_distance) {
+double Expected(const Patch& patch, const Vec3& normal, Form form, double reach, double camera_distance, bool at_place) {
   constexpr int GRID = 1024;
   double sum = 0.0;
   for (int i = 0; i < GRID; ++i) {
     for (int j = 0; j < GRID; ++j) {
       const Vec3 direction = Direction(normal, (j + 0.5) / GRID, (i + 0.5) / GRID);
-      const double straight = Part(form, Ray(patch, direction, camera_distance, {}, false), reach);
+      const double straight = Part(form, Ray(patch, direction, camera_distance, {}, false, at_place), reach);
       const bool leaf = patch.mask == LEAVES && form != Form::OPEN_SHARE;
-      sum += leaf ? ((1.0 - LEAF_THROUGH) * straight) + (LEAF_THROUGH * Part(form, Ray(patch, direction, camera_distance, {}, true), reach)) : straight;
+      sum += leaf ? ((1.0 - LEAF_THROUGH) * straight) + (LEAF_THROUGH * Part(form, Ray(patch, direction, camera_distance, {}, true, at_place), reach)) : straight;
     }
   }
   return sum / (double{GRID} * GRID);
 }
 
 // The half-size pass: the share of a patch's rays around `normal` that meet nothing within `range`, from places all over its
-// texels. `grass`: the blades are among what the rays see.
-double ExpectedHalf(const Patch& patch, const Vec3& normal, double range, bool grass) {
+// texels. `grass`: the blades are among what the rays see. `at_place`: the draw gave the patch's normal.
+double ExpectedHalf(const Patch& patch, const Vec3& normal, double range, bool grass, bool at_place) {
   constexpr int GRID = 1024;
   const Vec3 u = Across(patch.side);
   const Vec3 v = Cross(patch.side, u);
@@ -310,8 +332,13 @@ double ExpectedHalf(const Patch& patch, const Vec3& normal, double range, bool g
     const double offset = SurfaceOffset(std::sqrt(Dot(to_camera, to_camera)));
     const Vec3 direction = Direction(normal, (index % GRID + 0.5) / GRID, (index / GRID + 0.5) / GRID);
     const double rising = Dot(direction, patch.side);
+    if (at_place && rising < 0.0 && patch.mask == SOLIDS) continue;  // blocked by its own triangle
     const bool other_side = rising < 0.0 && in_scene && patch.mask != SOLIDS;
-    const Vec3 start = Add(at, other_side ? Scale(patch.side, -offset) : Scale(planar ? normal : Normalize(to_camera), offset));
+    Vec3 start = Add(at, other_side ? Scale(patch.side, -offset) : Scale(planar ? normal : Normalize(to_camera), offset));
+    if (at_place) {
+      const Vec3 place = Add(Centre(static_cast<size_t>(&patch - Patches().data())), at);
+      start = Add(at, Scale(patch.side, ((rising < 0.0) ? -1.0 : 1.0) * std::sqrt(Dot(place, place)) / 65536.0));
+    }
     // The surface itself, then what stands around it.
     bool met = false;
     if (const double distance = -Dot(start, patch.side) / rising; in_scene && distance > 0.0 && distance <= reach(patch.mask)) {
@@ -319,6 +346,7 @@ double ExpectedHalf(const Patch& patch, const Vec3& normal, double range, bool g
       met = std::abs(Dot(place, u)) <= PATCH_HALF && std::abs(Dot(place, v)) <= PATCH_HALF;
     }
     for (const Plane& plane : patch.planes) {
+      if (plane.clear != 0) continue;
       const double distance = (plane.away - Dot(start, plane.normal)) / Dot(direction, plane.normal);
       met = met || ((grass || plane.mask != PLACED_GRASS) && distance > 0.0 && distance <= reach(plane.mask));
     }
@@ -382,6 +410,7 @@ int main(int argc, char** argv) {
   const auto execute = [&]() {
     list->Close();
     ID3D12CommandList* lists[] = {list.Get()};
+    tw_test::EndIfAsked();
     queue->ExecuteCommandLists(1, lists);
     queue->Signal(fence.Get(), ++fence_value);
     fence->SetEventOnCompletion(fence_value, nullptr);
@@ -541,7 +570,7 @@ int main(int argc, char** argv) {
                                                   .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
     return SUCCEEDED(device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&pass->heap)));
   };
-  // The views: `bound` by name (a texture, or for an acceleration structure its TLAS), the rest null of their kind; the
+  // The views: `bound` by name (a texture, or for an acceleration structure its TLAS: `scene` for one not named), the rest null of their kind; the
   // cbuffers as zeros (set with set_constant). A `bound` name the shader does not have ends the test.
   const auto bind_pass = [&](Pass* pass, const std::map<std::string, ID3D12Resource*>& bound) {
     size_t matched = 0;
@@ -581,9 +610,10 @@ int main(int argc, char** argv) {
           const D3D12_CONSTANT_BUFFER_VIEW_DESC view = {.BufferLocation = constants->GetGPUVirtualAddress(), .SizeInBytes = size};
           device->CreateConstantBufferView(&view, handle);
         } else if (bind.Type == D3D_SIT_RTACCELERATIONSTRUCTURE) {
+          ID3D12Resource* const seen = ((resource != nullptr) ? resource : bound.at("scene"));
           const D3D12_SHADER_RESOURCE_VIEW_DESC view = {.ViewDimension = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE,
                                                         .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-                                                        .RaytracingAccelerationStructure = {.Location = bound.at("scene")->GetGPUVirtualAddress()}};
+                                                        .RaytracingAccelerationStructure = {.Location = seen->GetGPUVirtualAddress()}};
           device->CreateShaderResourceView(nullptr, &view, handle);
         } else if (bind.Type == D3D_SIT_UAV_RWTYPED) {
           D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.Format = format, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
@@ -650,7 +680,7 @@ int main(int argc, char** argv) {
   };
 
   // The scene: each patch's own quad (cards not opaque, as the game's alpha-tested ones: no record asks an alpha here) and its
-  // planes, an instance a mask.
+  // planes, an instance a mask; the clear cards and what stands apart in instances of their own.
   const auto structure = [&](D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs) {
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO sizes = {};
     device->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &sizes);
@@ -666,40 +696,65 @@ int main(int argc, char** argv) {
     return built;
   };
   const std::vector<Patch>& patches = Patches();
-  std::map<uint8_t, std::vector<std::array<float, 3>>> triangles;  // by instance mask
-  for (const Square& square : Squares()) {
+  using Corners = std::vector<std::array<float, 3>>;
+  const auto add_square = [](Corners* corners, const Square& square) {
     const Vec3 u = Scale(square.u, square.half);
     const Vec3 v = Scale(square.v, square.half);
     for (const auto& [a, b] : {std::pair{-1.0, -1.0}, {1.0, -1.0}, {1.0, 1.0}, {-1.0, -1.0}, {1.0, 1.0}, {-1.0, 1.0}}) {
       const Vec3 corner = Add(square.middle, Add(Scale(u, a), Scale(v, b)));
-      triangles[square.mask].push_back({static_cast<float>(corner.x), static_cast<float>(corner.y), static_cast<float>(corner.z)});
+      corners->push_back({static_cast<float>(corner.x), static_cast<float>(corner.y), static_cast<float>(corner.z)});
+    }
+  };
+  // A plane's clear cards, before patch `index`.
+  const auto add_clear = [&](Corners* corners, size_t index, const Plane& plane) {
+    for (uint32_t card = 0; card < plane.clear; ++card) {
+      add_square(corners, {.mask = plane.mask, .middle = Add(Centre(index), Scale(plane.normal, plane.away + card * CLEAR_APART)), .normal = plane.normal, .half = PLANE_HALF});
+    }
+  };
+  struct InstanceKey {
+    uint8_t mask = SOLIDS;
+    bool clear = false;
+    bool apart = false;
+    auto operator<=>(const InstanceKey&) const = default;
+  };
+  std::map<InstanceKey, Corners> triangles;
+  for (const Square& square : Squares()) add_square(std::addressof(triangles[{.mask = square.mask, .apart = square.apart}]), square);
+  for (size_t index = 0; index < patches.size(); ++index) {
+    for (const Plane& plane : patches[index].planes) {
+      if (plane.clear != 0) add_clear(std::addressof(triangles[{.mask = plane.mask, .clear = true}]), index, plane);
     }
   }
   std::vector<ComPtr<ID3D12Resource>> kept;
-  std::vector<D3D12_RAYTRACING_INSTANCE_DESC> instances;
-  for (const auto& [mask, corners] : triangles) {
+  const auto make_instance = [&](const Corners& corners, uint8_t mask, bool opaque, bool clear) {
     kept.push_back(upload(corners.data(), corners.size() * 12));
     const D3D12_RAYTRACING_GEOMETRY_DESC geometry = {
         .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
-        .Flags = (mask == SOLIDS) ? D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE : D3D12_RAYTRACING_GEOMETRY_FLAG_NONE,
+        .Flags = opaque ? D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE : D3D12_RAYTRACING_GEOMETRY_FLAG_NONE,
         .Triangles = {.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT,
                       .VertexCount = static_cast<UINT>(corners.size()),
                       .VertexBuffer = {.StartAddress = kept.back()->GetGPUVirtualAddress(), .StrideInBytes = 12}}};
     kept.push_back(structure({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, .NumDescs = 1, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .pGeometryDescs = &geometry}));
-    D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceMask = mask, .AccelerationStructure = kept.back()->GetGPUVirtualAddress()};
+    D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceMask = mask, .InstanceContributionToHitGroupIndex = clear ? CLEAR_INSTANCE : 0u,
+                                               .AccelerationStructure = kept.back()->GetGPUVirtualAddress()};
     instance.Transform[0][0] = instance.Transform[1][1] = instance.Transform[2][2] = 1.f;
-    instances.push_back(instance);
-  }
-  kept.push_back(upload(instances.data(), instances.size() * sizeof(instances.front())));
-  const ComPtr<ID3D12Resource> tlas = structure({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
-                                                 .NumDescs = static_cast<UINT>(instances.size()),
-                                                 .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
-                                                 .InstanceDescs = kept.back()->GetGPUVirtualAddress()});
+    return instance;
+  };
+  const auto make_scene = [&](const std::vector<D3D12_RAYTRACING_INSTANCE_DESC>& held) {
+    kept.push_back(upload(held.data(), held.size() * sizeof(held.front())));
+    return structure({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
+                      .NumDescs = static_cast<UINT>(held.size()),
+                      .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
+                      .InstanceDescs = kept.back()->GetGPUVirtualAddress()});
+  };
+  std::vector<D3D12_RAYTRACING_INSTANCE_DESC> instances;
+  for (const auto& [key, corners] : triangles) instances.push_back(make_instance(corners, key.mask, key.mask == SOLIDS, key.clear));
+  const ComPtr<ID3D12Resource> tlas = make_scene(instances);
 
   // The picture: a column a patch, its texels evenly over the patch's middle half.
   const uint32_t column = WIDTH / static_cast<uint32_t>(patches.size());
   std::vector<std::array<float, 4>> position_texels(size_t{WIDTH} * HEIGHT);
   std::vector<std::array<float, 4>> guide_texels(size_t{WIDTH} * HEIGHT);
+  std::vector<uint32_t> drawn_texels(size_t{WIDTH} * HEIGHT);
   const auto camera_distance = [&](size_t index) { return std::sqrt(Dot(Centre(index), Centre(index))); };
   for (size_t texel = 0; texel < position_texels.size(); ++texel) {
     const uint32_t x = static_cast<uint32_t>(texel % WIDTH);
@@ -710,17 +765,35 @@ int main(int argc, char** argv) {
     const Vec3 at = Add(Centre(index), Add(Scale(Across(patch.side), u), Scale(Cross(patch.side, Across(patch.side)), v)));
     position_texels[texel] = {static_cast<float>(at.x), static_cast<float>(at.y), static_cast<float>(at.z), static_cast<float>(std::sqrt(Dot(at, at)))};
     guide_texels[texel] = {static_cast<float>(patch.guide.x), static_cast<float>(patch.guide.y), static_cast<float>(patch.guide.z), 0.f};
+    drawn_texels[texel] = tw_test::DrawnNormal({patch.side.x, patch.side.y, patch.side.z}, patch.mask != SOLIDS);
   }
   const ComPtr<ID3D12Resource> positions = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
   const ComPtr<ID3D12Resource> guide_normals = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  const ComPtr<ID3D12Resource> drawn_normals = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_UINT);
   const ComPtr<ID3D12Resource> sun = texture(3, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
   const ComPtr<ID3D12Resource> ambient = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM);
   const ComPtr<ID3D12Resource> ambient_signal = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16_FLOAT);
   constexpr std::array<std::array<float, 4>, 3> SUN = {};  // no sun; the camera at the origin
   fill(positions.Get(), position_texels.data(), 16);
   fill(guide_normals.Get(), guide_texels.data(), 16);
+  fill(drawn_normals.Get(), drawn_texels.data(), 4);
   fill(sun.Get(), SUN.data(), 16);
   CHECK(execute());
+  // The runs with the drawn normals see the solid at 60 degrees at 45.
+  const size_t turned = static_cast<size_t>(std::find_if(patches.begin(), patches.end(), [](const Patch& patch) { return patch.name == "solid_at_60"; }) - patches.begin());
+  CHECK(turned < patches.size());
+  const auto turn_solid = [&](bool at_place) {
+    Patch& patch = Patches()[turned];
+    const std::string name = at_place ? "solid_at_45" : "solid_at_60";
+    if (patch.name == name) return true;
+    patch.name = name;
+    patch.guide = Turned(at_place ? 45.0 : 60.0);
+    for (size_t texel = 0; texel < guide_texels.size(); ++texel) {
+      if (texel % WIDTH / column == turned) guide_texels[texel] = {static_cast<float>(patch.guide.x), static_cast<float>(patch.guide.y), static_cast<float>(patch.guide.z), 0.f};
+    }
+    fill(guide_normals.Get(), guide_texels.data(), 16);
+    return execute();
+  };
   // The blue-noise mask, a slice at a time.
   const D3D12_HEAP_PROPERTIES mask_heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
   const D3D12_RESOURCE_DESC mask_desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
@@ -757,8 +830,9 @@ int main(int argc, char** argv) {
     float range = 3.f;  // ambient_range
     bool mask = true;
     bool amd = false;
+    bool at_place = false;  // with the drawn triangles' normals
   };
-  const std::array<Run, 12> runs = {{
+  const std::array<Run, 14> runs = {{
       {.name = "nvidia"},
       {.name = "quarter", .flags = AMBIENT_QUARTER},
       {.name = "campaign", .range = 0.12f},
@@ -771,6 +845,8 @@ int main(int argc, char** argv) {
       {.name = "no_mask", .mask = false},
       {.name = "reconstructed", .flags = RECONSTRUCTED},
       {.name = "amd", .amd = true},
+      {.name = "drawn", .at_place = true},
+      {.name = "drawn_open_share", .path_flags = PATH_AO_OPEN_SHARE, .range = 2.f, .at_place = true},
   }};
   constexpr std::array<float, 16> VIEW_PROJECTION = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, -0.5f, 0.f, 0.f, 1.f, 0.f};  // view z: world z
   constexpr uint16_t BEFORE = 12345;  // what the signal held
@@ -785,9 +861,11 @@ int main(int argc, char** argv) {
     const std::vector<uint16_t> before(size_t{WIDTH} * HEIGHT, BEFORE);
     fill(ambient_signal.Get(), before.data(), 2);
     CHECK(execute());
+    CHECK(turn_solid(run.at_place));
     Pass* const pass = run.amd ? &amd_trace : &trace;
     std::map<std::string, ID3D12Resource*> bound = {{"scene", tlas.Get()}, {"positions", positions.Get()}, {"sun", sun.Get()},
-                                                    {"guide_normals", guide_normals.Get()}, {"ambient", ambient.Get()}, {"ambient_signal", ambient_signal.Get()}};
+                                                    {"guide_normals", guide_normals.Get()}, {"ambient", ambient.Get()}, {"ambient_signal", ambient_signal.Get()},
+                                                    {"geo_normals", run.at_place ? drawn_normals.Get() : nullptr}};
     if (!run.amd) bound["sun_blue_noise"] = run.mask ? mask.Get() : nullptr;  // AMD's build reads none: its rays are white
     bind_pass(pass, bound);
     set_uint(pass, "Settings", "frame", FRAME);
@@ -813,7 +891,7 @@ int main(int argc, char** argv) {
     const auto expect_all = [&](Form form) {
       std::vector<std::future<double>> means;
       for (size_t index = 0; index < patches.size(); ++index) {
-        means.push_back(std::async(std::launch::async, [&, index] { return Expected(patches[index], normal_of(index), form, reach_of(index), camera_distance(index)); }));
+        means.push_back(std::async(std::launch::async, [&, index] { return Expected(patches[index], normal_of(index), form, reach_of(index), camera_distance(index), run.at_place); }));
       }
       std::vector<double> values;
       for (std::future<double>& mean : means) values.push_back(mean.get());
@@ -856,7 +934,7 @@ int main(int argc, char** argv) {
             const size_t traced = quarter ? ((size_t{(y & ~1u) + ((FRAME >> 1) & 1u)} * WIDTH) + (x & ~1u) + (FRAME & 1u)) : texel;
             const Vec3 at = Add(Vec3{position_texels[traced][0], position_texels[traced][1], position_texels[traced][2]}, Scale(Centre(index), -1.0));
             const double own = Texel(patch, normal, reach, camera_distance(index), at, quarter ? (x >> 1) : x, quarter ? (y >> 1) : y,
-                                     static_cast<uint32_t>(traced % WIDTH), static_cast<uint32_t>(traced / WIDTH), FRAME, RAYS);
+                                     static_cast<uint32_t>(traced % WIDTH), static_cast<uint32_t>(traced / WIDTH), FRAME, RAYS, run.at_place);
             off += (std::abs(half_signal - own) > TEXEL_TOLERANCE) ? 1u : 0u;
             own_sum += own;
             ++own_count;
@@ -881,19 +959,21 @@ int main(int argc, char** argv) {
     }
   }
 
-  // The sun under SIGMA: this build's one grass ray against rt_trace's two (R-2378 E7), and the first blade's (Grass Shadow
-  // Fix), which must differ from both or this scene could not tell them apart.
-  if (argc <= 3 || std::string(argv[3]) == "sun") {
+  // The sun under SIGMA: the nearest thing met, and the same bits from the build without NRD_AO_HIT_DISTANCE (rt_pt_primary has no
+  // other one, and can be asked for SIGMA's distance too).
+  if (argc <= 3 || std::string(argv[3]) == "sun" || std::string(argv[3]) == "sun_cards") {
     constexpr std::array<std::array<float, 4>, 3> SUN_BEHIND_CAMERA = {{{0.f, 0.f, -1.f, 1.f}}};
     fill(sun.Get(), SUN_BEHIND_CAMERA.data(), 16);
     CHECK(execute());
     const ComPtr<ID3D12Resource> sun_rays = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32_FLOAT);
-    Pass two_rays;
-    CHECK(make_pass(L"rt_trace.cs_6_5.hlsl", {}, &two_rays));
-    const auto sun_texels = [&](Pass* pass, uint32_t flags) {
-      bind_pass(pass, {{"scene", tlas.Get()}, {"positions", positions.Get()}, {"sun", sun.Get()}, {"sun_rays", sun_rays.Get()}, {"sun_blue_noise", mask.Get()}});
+    // `smoke`: the smoke's scene (nullptr: none in the frame).
+    const auto sun_texels = [&](Pass* pass, ID3D12Resource* smoke) {
+      std::map<std::string, ID3D12Resource*> bound = {{"scene", tlas.Get()}, {"positions", positions.Get()}, {"sun", sun.Get()},
+                                                      {"sun_rays", sun_rays.Get()}, {"sun_blue_noise", mask.Get()}};
+      if (smoke != nullptr) bound["smoke_scene"] = smoke;
+      bind_pass(pass, bound);
       set_uint(pass, "Settings", "frame", FRAME);
-      set_uint(pass, "Settings", "flags", SUN_SHADOWS | NRD_SUN | flags);
+      set_uint(pass, "Settings", "flags", SUN_SHADOWS | NRD_SUN | ((smoke != nullptr) ? SMOKE_MET : 0u));
       set_float(pass, "Settings", "sun_cone", 0.005f);
       set_uint(pass, "Settings", "width", WIDTH);
       set_uint(pass, "Settings", "height", HEIGHT);
@@ -904,39 +984,83 @@ int main(int argc, char** argv) {
       std::memcpy(texels.data(), bytes.data(), bytes.size());
       return texels;
     };
-    const std::vector<std::array<float, 2>> one = sun_texels(&trace, 0u);
-    const std::vector<std::array<float, 2>> two = sun_texels(&two_rays, 0u);
-    const std::vector<std::array<float, 2>> first = sun_texels(&trace, GRASS_BLOCKER_FIRST);
-    for (size_t index = 0; index < patches.size(); ++index) {
+    // The distance a ray has made to what stands `before` patch `index`: it starts off its surface toward the sun by a quarter of a pixel and
+    // twice the depth buffer's error there: 4 steps of its 24 bits at VIEW_PROJECTION's near plane of 0.5 m, 16 of float32's; nearer than
+    // 60 m a second quarter of a pixel along the normal (rt_camera.hlsli PixelRayStart, rt_start_place.hlsli DepthPlaceError).
+    const auto sun_distance = [&](size_t index, double before) {
+      const double away = camera_distance(index);
+      return before - (((away < 60.0) ? 0.5 : 0.25) * patches[index].depth * 2.0 / HEIGHT)
+             - (2.0 * ((away * away * (4.0 / 16777216.0) / 0.5) + (away * (16.0 / 8388608.0))));
+    };
+    Pass plain_build;
+    std::vector<std::array<float, 2>> one;
+    std::vector<std::array<float, 2>> plain;
+    if (argc <= 3 || std::string(argv[3]) == "sun") {
+      CHECK(make_pass(L"rt_trace.cs_6_5.hlsl", {}, &plain_build));
+      one = sun_texels(&trace, nullptr);
+      plain = sun_texels(&plain_build, nullptr);
+    }
+    for (size_t index = 0; !one.empty() && index < patches.size(); ++index) {
       uint64_t count = 0;
       uint64_t lit_unlike = 0;
       uint64_t distance_unlike = 0;
-      uint64_t first_unlike = 0;
       uint64_t off = 0;
       double lit = 0.0;
       double distance = 0.0;
-      // The ray starts off its surface toward the sun by a quarter of a pixel and twice the depth buffer's error there: 4 steps of its
-      // 24 bits at VIEW_PROJECTION's near plane of 0.5 m, 16 of float32's (rt_camera.hlsli PixelRayStart, rt_start_place.hlsli
-      // DepthPlaceError; past 60 m nothing along the normal).
-      const double away = camera_distance(index);
-      const double nearest = 0.6 - (0.25 * patches[index].depth * 2.0 / HEIGHT) - (2.0 * ((away * away * (4.0 / 16777216.0) / 0.5) + (away * (16.0 / 8388608.0))));
+      const double nearest = sun_distance(index, patches[index].sun_at);
       for (uint32_t y = 2; y < HEIGHT - 2; ++y) {
         for (uint32_t x = static_cast<uint32_t>(index) * column + 2; x < (index + 1) * column - 2; ++x) {
           const size_t texel = (size_t{y} * WIDTH) + x;
           ++count;
           lit += one[texel][0];
           distance += one[texel][1];
-          lit_unlike += (one[texel][0] != two[texel][0]) ? 1u : 0u;
-          distance_unlike += (std::abs(one[texel][1] - two[texel][1]) > 1e-4f * std::max(1.f, two[texel][1])) ? 1u : 0u;
-          first_unlike += (std::abs(first[texel][1] - one[texel][1]) > 1e-3f) ? 1u : 0u;
-          if (patches[index].sun_alone) off += (one[texel][0] != 0.f || std::abs(one[texel][1] - nearest) > 0.002) ? 1u : 0u;
+          lit_unlike += (one[texel][0] != plain[texel][0]) ? 1u : 0u;
+          distance_unlike += (std::abs(one[texel][1] - plain[texel][1]) > 1e-4f * std::max(1.f, plain[texel][1])) ? 1u : 0u;
+          if (patches[index].sun_at != 0.0) off += (one[texel][0] != 0.f || std::abs(one[texel][1] - nearest) > 0.002) ? 1u : 0u;
         }
       }
-      const bool ok = lit_unlike == 0 && distance_unlike == 0 && off == 0 && (!patches[index].sun_alone || first_unlike > count / 2);
-      std::printf("%s sun/%s: lit %.4f, blocker %.4f m; against two rays: lit unlike %llu, distance unlike %llu; not the nearest blade %llu; first blade unlike %llu of %llu texels\n",
+      const bool ok = lit_unlike == 0 && distance_unlike == 0 && off == 0;
+      std::printf("%s sun/%s: lit %.4f, blocker %.4f m (asked: %.4f); against the plain build: lit unlike %llu, distance unlike %llu; not the nearest thing %llu of %llu texels\n",
                   ok ? "ok  " : "FAIL", patches[index].name.c_str(), lit / static_cast<double>(count), distance / static_cast<double>(count),
-                  static_cast<unsigned long long>(lit_unlike), static_cast<unsigned long long>(distance_unlike), static_cast<unsigned long long>(off),
-                  static_cast<unsigned long long>(first_unlike), static_cast<unsigned long long>(count));
+                  (patches[index].sun_at != 0.0) ? nearest : 0.0, static_cast<unsigned long long>(lit_unlike), static_cast<unsigned long long>(distance_unlike),
+                  static_cast<unsigned long long>(off), static_cast<unsigned long long>(count));
+      failures += ok ? 0u : 1u;
+    }
+    // The sun-only cards in the smoke's scene (rt_scene.hlsli SmokeTransmittance), before a patch with nothing else before it: 70 clear
+    // ones, with a solid one behind them and without.
+    if (argc <= 3 || std::string(argv[3]) == "sun_cards") {
+      constexpr double SOLID_CARD = 0.6;
+      const size_t index = static_cast<size_t>(std::find_if(patches.begin(), patches.end(), [](const Patch& patch) { return patch.name == "solid_at_90"; }) - patches.begin());
+      Corners clear;
+      add_clear(&clear, index, {.normal = BACK, .away = 0.3, .clear = 70});
+      Corners solid;
+      add_square(&solid, {.middle = Add(Centre(index), Scale(BACK, SOLID_CARD)), .normal = BACK, .half = PLANE_HALF});
+      std::vector<D3D12_RAYTRACING_INSTANCE_DESC> cards = {make_instance(clear, SOLIDS, false, true), make_instance(solid, SOLIDS, false, false)};
+      const ComPtr<ID3D12Resource> with_solid = make_scene(cards);
+      cards.pop_back();
+      const ComPtr<ID3D12Resource> without = make_scene(cards);
+      const std::vector<std::array<float, 2>> dark = sun_texels(&trace, with_solid.Get());
+      const std::vector<std::array<float, 2>> open = sun_texels(&trace, without.Get());
+      const double nearest = sun_distance(index, SOLID_CARD);
+      uint64_t count = 0;
+      uint64_t dark_off = 0;
+      uint64_t open_off = 0;
+      double distance = 0.0;
+      double lit = 0.0;
+      for (uint32_t y = 2; y < HEIGHT - 2; ++y) {
+        for (uint32_t x = static_cast<uint32_t>(index) * column + 2; x < (index + 1) * column - 2; ++x) {
+          const size_t texel = (size_t{y} * WIDTH) + x;
+          ++count;
+          distance += dark[texel][1];
+          lit += open[texel][0];
+          dark_off += (dark[texel][0] != 0.f || std::abs(dark[texel][1] - nearest) > 0.002) ? 1u : 0u;
+          open_off += (open[texel][0] != 1.f || open[texel][1] != 0.f) ? 1u : 0u;
+        }
+      }
+      const bool ok = dark_off == 0 && open_off == 0;
+      std::printf("%s sun_cards/%s: behind a solid card %llu texels off, blocker %.4f m (asked: %.4f); behind clear ones alone %llu off, lit %.4f; of %llu texels\n", ok ? "ok  " : "FAIL",
+                  patches[index].name.c_str(), static_cast<unsigned long long>(dark_off), distance / static_cast<double>(count), nearest, static_cast<unsigned long long>(open_off),
+                  lit / static_cast<double>(count), static_cast<unsigned long long>(count));
       failures += ok ? 0u : 1u;
     }
   }
@@ -946,9 +1070,14 @@ int main(int argc, char** argv) {
   constexpr uint32_t AO_GUIDES = 4u;  // rt_ao_half.hlsli
   Pass half;
   Pass half_one_start;
-  for (const bool grass : {true, false}) {
-    const std::string run = grass ? "half" : "half_no_grass";
+  struct HalfRun {
+    std::string name;
+    bool grass = true;
+    bool at_place = false;
+  };
+  for (const auto& [run, grass, at_place] : {HalfRun{.name = "half"}, HalfRun{.name = "half_no_grass", .grass = false}, HalfRun{.name = "half_drawn", .at_place = true}}) {
     if (argc > 3 && run != argv[3]) continue;
+    CHECK(turn_solid(at_place));
     if (half.pipeline == nullptr) {
       CHECK(make_pass(L"rt_ao_half.hlsl", {}, &half));
       CHECK(make_pass(L"rt_ao_half.hlsl", {L"MUTANT_AO_HALF_ONE_START"}, &half_one_start));
@@ -961,13 +1090,12 @@ int main(int argc, char** argv) {
       fill(positions.Get(), own.data(), 16);
       CHECK(execute());
     }
+    // Without the clear leaves: 64 rays a texel through 300 of them would be one very long piece of work.
     std::vector<D3D12_RAYTRACING_INSTANCE_DESC> seen;
-    std::copy_if(instances.begin(), instances.end(), std::back_inserter(seen), [&](const auto& instance) { return grass || instance.InstanceMask != PLACED_GRASS; });
-    kept.push_back(upload(seen.data(), seen.size() * sizeof(seen.front())));
-    const ComPtr<ID3D12Resource> half_scene = structure({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
-                                                         .NumDescs = static_cast<UINT>(seen.size()),
-                                                         .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
-                                                         .InstanceDescs = kept.back()->GetGPUVirtualAddress()});
+    std::copy_if(instances.begin(), instances.end(), std::back_inserter(seen), [&, with_grass = grass](const auto& instance) {
+      return (with_grass || instance.InstanceMask != PLACED_GRASS) && (instance.InstanceMask != LEAVES || instance.InstanceContributionToHitGroupIndex != CLEAR_INSTANCE);
+    });
+    const ComPtr<ID3D12Resource> half_scene = make_scene(seen);
     const uint32_t half_width = WIDTH / 2;
     const uint32_t half_height = HEIGHT / 2;
     const ComPtr<ID3D12Resource> ao_raw = texture(half_width, half_height, DXGI_FORMAT_R16_UNORM);
@@ -975,10 +1103,10 @@ int main(int argc, char** argv) {
       const Patch& patch = patches[index];
       if (patch.sun_alone) continue;
       const std::array<std::array<float, 4>, 3> camera = {{{}, {static_cast<float>(Centre(index).x), 0.f, 0.f, 1.f}, {}}};
-      const auto texels = [&](Pass* pass) {
+      const auto texels = [&, normals = at_place ? drawn_normals.Get() : nullptr](Pass* pass) {
         fill(sun.Get(), camera.data(), 16);
         execute();
-        bind_pass(pass, {{"scene", half_scene.Get()}, {"positions", positions.Get()}, {"sun", sun.Get()}, {"guide_normals", guide_normals.Get()}, {"ao_raw", ao_raw.Get()}});
+        bind_pass(pass, {{"scene", half_scene.Get()}, {"positions", positions.Get()}, {"sun", sun.Get()}, {"guide_normals", guide_normals.Get()}, {"ao_raw", ao_raw.Get()}, {"geo_normals", normals}});
         set_uint(pass, "Settings", "frame", FRAME);
         set_float(pass, "Settings", "ambient_range", static_cast<float>(HALF_RANGE));
         set_uint(pass, "Settings", "ambient_rays", HALF_RAYS);
@@ -1011,7 +1139,8 @@ int main(int argc, char** argv) {
         }
       }
       const double mean = sum / static_cast<double>(count);
-      double expected = ExpectedHalf(patch, Hemisphere(patch, true, BACK), HALF_RANGE, grass);
+      double expected = ExpectedHalf(patch, Hemisphere(patch, true, BACK), HALF_RANGE, grass, at_place);
+      if (patch.name == "solid_at_45") CHECK(std::abs(expected - ((1.0 + std::cos(PI / 4.0)) / 2.0)) < 0.001);
       if (patch.name == "blade_before_wall" && grass) {
         // In closed form: the far half's rays from `c` ranges before an endless wall, the near half's all open.
         const double c = (patch.planes.front().away - SurfaceOffset(patch.depth)) / HALF_RANGE;

@@ -4,7 +4,7 @@
 // lies partly inside the flag's.
 // Arms: `now` (SIGMA gets the distance of the first thing met, cloth too); `lit`, the planted fault in the wiring (CONTROL_CLOTH_LIT:
 // NRD-Sample's own form, a ray that got through cloth counts as lit); `white`: `now` with rays drawn by chance (CONTROL_SIGMA_WHITE)
-// over 256 frames, for C2 alone.
+// over 256 frames, for C2 alone; `twice`, the planted fault of C2 (CONTROL_CLOTH_TWICE: a sheet's triangle handed to the ray twice).
 // Edges, each a profile across it, the mean over its rows and 64 frames: FLAG the flag's coloured shadow against the open ground,
 // BEHIND the board's shadow inside the flag's, OPEN the board's shadow on open ground.
 // Bars (C2's and C3's first bars from before the first run, 12-23; C1's form, C2b and C4 after it):
@@ -33,9 +33,8 @@
 //    fail it: at least as many as half of the shadow's edge is long lose over 1 %. The lit pixels nearest to it are two from a blocked one,
 //    5 of their 25 are blocked, and SIGMA's 12 more taps fall on the pixel itself at so small a penumbra, with their Gaussians 8.77 in all: 2 %
 //    lost, 249 of 255 [NV: SIGMA_Blur.cs.hlsl:163-206, :252-326]. Where the edge lies on the border of a 16-pixel tile SIGMA skips it: nothing lost.
-//    That holds right of and below the picture's middle alone, where the fault's value is asked (249 +- 1). Elsewhere MirrorUv's 1 - |1 - ..|
-//    rounds the tap's place, `uv != mirrorUv` is true though nothing was mirrored, and most taps weigh 1 [NV: Common.hlsli:314-320,
-//    SIGMA_Blur.cs.hlsl:269]: 1.6 % lost, one step of the 8 bits less, 251 (printed).
+//    It holds on both sides of the picture's middle since NRD 94d2fa2 (our report 119); before, MirrorUv's rounding made most taps weigh 1 on
+//    the other side: 251.
 // S7 a solid and a soldier whose highlight has no end at the horizon (GUIDE_GLINT, R-3049; bars before the first run, 12-25), normals turned from
 //    the sun on ground that faces it: the ray's (1, 0) and the finished visibility 1 at every pixel [NV: RTX Remix a437ee8
 //    sphere_light.slangh:41-47, the light ends by the triangle]; the trace that does not ask for the face must fail it.
@@ -82,8 +81,10 @@
 #include <utility>
 #include <vector>
 
+#include "../dlaa_bridge.h"
 #include "nrd_d3d12.hpp"
 #include "tw_device.hpp"
+#include "tw_end_if_asked.hpp"
 
 using Microsoft::WRL::ComPtr;
 using twattila::dlaa_helper::Nrd12;
@@ -125,6 +126,11 @@ constexpr float NO_SHINE_MARK = 8.f;     // reflections_round_1225's: beside the
 constexpr float GUIDE_GLINT = 16.f;      // material_id.hlsli
 constexpr uint32_t SUN_NOISE_STILL = 2048u;
 constexpr uint32_t RECORD_THIN = 2u;
+namespace dlaa_bridge = twattila::dlaa_bridge;
+// The product's own (rt_d3d12.hpp), cut out by run.ps1.
+struct Product {
+#include "geometry_flags.inc"
+};
 constexpr float FP16_MAX = 65504.f;  // NRD_FP16_MAX
 constexpr uint32_t MASK = 128;       // the blue noise: 4 frames of 128 x 128
 
@@ -195,6 +201,7 @@ int main(int argc, char** argv) {
   const auto execute = [&]() {
     if (FAILED(list->Close())) return false;
     ID3D12CommandList* lists[] = {list.Get()};
+    tw_test::EndIfAsked();
     queue->ExecuteCommandLists(1, lists);
     queue->Signal(fence.Get(), ++fence_value);
     fence->SetEventOnCompletion(fence_value, nullptr);
@@ -305,7 +312,7 @@ int main(int argc, char** argv) {
     const bool flag = index == 1;
     const D3D12_RAYTRACING_GEOMETRY_DESC geometry = {
         .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
-        .Flags = flag ? D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION : D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
+        .Flags = Product::GeometryFlags(flag ? Product::RECORD_THIN : 0u, false),
         .Triangles = {.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT, .VertexCount = flag ? 6u : solids,
                       .VertexBuffer = {.StartAddress = vertex_buffer->GetGPUVirtualAddress() + (flag ? solids * 12 : 0), .StrideInBytes = 12}}};
     // The masks: the helper's rays ask for solids and cloth in one (0x01); the truth's for one of them (1, 2).
@@ -715,13 +722,14 @@ int main(int argc, char** argv) {
       std::printf("\n");
       return static_cast<int>(std::max_element(pixels.begin(), pixels.end() - 1) - pixels.begin());
     };
-    most_left(AROUND, "left of the middle");
+    const int left = most_left(AROUND, "left of the middle");
     const int right = most_left(AROUND_RIGHT, "right of and below the middle");
     const std::array<size_t, 2> dark_right = count(UNLIT_RIGHT, is_dark(now));
     say(all(AROUND, is_lit(now)) && all(UNLIT, is_dark(now)) && all(AROUND_RIGHT, is_lit(now)) && dark_right[0] > 10000 && dark_right[1] == dark_right[0],
         "S6 skin without light gets no ray and takes none from the skin around it");
     say(darker[1] >= edge_length / 2, "S6 PLANTED FAULT the bit on all skin: seen");
     say(std::abs(right - 249) <= 1, "S6 the fault takes what SIGMA's lines say where MirrorUv gives a place back as it was: 249 +- 1 of 255");
+    say(std::abs(left - 249) <= 1, "S6 the same left of and above the middle: NRD's report 119 is cured, 249 +- 1 of 255");
     say(all(GLINT, is_lit(now)) && all(GLINT_ARMOUR, is_lit(now)), "S7 a highlight past the horizon keeps its ray where the face is turned to the sun");
     say(none(GLINT, is_lit(no_face)) && none(GLINT_ARMOUR, is_lit(no_face)), "S7 PLANTED FAULT the trace that does not ask for the face: seen");
     const auto no_ray = [&](const Arm& arm) { return [&](size_t texel) { return ray_of(arm, texel) == NO_RAY; }; };
@@ -1002,7 +1010,7 @@ int main(int argc, char** argv) {
     size_t wrong_sample = 0;  // by NRD-Sample's
     std::array<Measured, 3> measured = {};
   };
-  std::array<Arm, 3> arms = {{{"now", "trace", "front"}, {"lit", "trace_lit", "front"}, {"white", "trace_white", "front", 256}}};
+  std::array<Arm, 4> arms = {{{"now", "trace", "front"}, {"lit", "trace_lit", "front"}, {"white", "trace_white", "front", 256}, {"twice", "trace_cloth_twice", "front"}}};
   using Light = std::function<std::array<float, 3>(size_t)>;
   const auto picture = [&](const std::string& name, const Light& light) {
     if (pictures.empty()) return;
@@ -1122,6 +1130,7 @@ int main(int argc, char** argv) {
   say(arms[1].wrong > 1000, "C1 PLANTED FAULT cloth without a distance: seen");
   say(arms[1].wrong_sample == 0, "C1 the arm lit is NRD-Sample's form");
   say(arms[2].measured[0].raw_largest <= 0.01, "C2 the rays at the flag's coloured edge are the truth's");
+  say(arms[3].measured[0].raw_largest > 0.1, "C2 PLANTED FAULT the cloth's filter taken twice: seen");
   say(now[0].largest <= (now[2].largest * (1.f - FLAG_LIGHT[2]) * 1.25) + 0.01, "C2b the flag's coloured edge");
   say(now[1].largest <= (now[2].largest * FLAG_LIGHT[0] * 1.25) + 0.01, "C3 the board's edge behind the flag");
   say(now[0].error <= (now[2].error * 1.25) + 0.01 && now[0].flicker <= (now[2].flicker * 1.25) + 0.002, "C4 the flag's coloured edge is filtered");

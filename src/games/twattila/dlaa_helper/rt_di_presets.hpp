@@ -181,8 +181,8 @@ constexpr DiPreset WithoutSky(DiPreset preset) {
   return preset;
 }
 
-// `preset` with the sky a light of the memory that RTXDI's surface ray alone brings.
-// [NUMBER OP-291: 0 tries of the sky's map until R-2383 phase 2; the form is RTXDI's own, RAB_MISCallbacks.hlsli:107-108]
+// `preset` with the sky a light of the memory in a frame without its map: no try of it [NV: RTXDI FullSample LightingPasses.cpp:492-494].
+// [OURS OP-291: the surface's ray alone brings it, right by itself; FullSample's is an infinite light then (PrepareLightsPass.cpp:442-456).]
 constexpr DiPreset SurfaceRayAlone(DiPreset preset) {
   preset.sky_tries = 0;
   preset.sky_by_importance = false;

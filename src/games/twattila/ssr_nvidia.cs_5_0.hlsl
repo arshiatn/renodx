@@ -18,6 +18,7 @@
 //   sea's waves send a third of their rays there.
 // - A ray that ends on the sky has met nothing. Hers stops there at full confidence (past its vanishing point the ray's
 //   1 / depth is below the sky's 0) and lights an empty G-buffer; so AMD (ffx_sssr.h FFX_SSSR_ValidateHit).
+// - The game's haze lies on the way from the surface to the hit (ssr_haze.hlsli); hers has no fog.
 // - Half size (g_buffers_scale): the texel's one full-size pixel (reflection_pixel.hlsli, her HalfToFullRes).
 // - u1, under Ray Reconstruction (ssr_rr_hits_nvidia.cs): how far the hit is from the surface [NV: DLSS-RR Integration Guide
 //   310.9.16 3.4.9: from the primary surface], and the confidence. The hit: what the depth holds there; the ray's own depth is up
@@ -51,6 +52,7 @@ RWTexture2D<float2> t_rw_length : register(u1);
 
 #include "./reflection_pixel.hlsli"
 #include "./ssr_environment.hlsli"
+#include "./ssr_haze.hlsli"
 #include "./ssr_nvidia.hlsli"
 
 static const float PI = 3.14159265358979f;
@@ -204,16 +206,20 @@ void main(uint2 texel : SV_DispatchThreadID)
   if (!(confidence > 0.f) || hit_inverse_depth == 0.f) return;
   const float weight = RayWeight(roughness, saturate(dot(normal, to_eye)), saturate(dot(normal, direction_world)));
   const float3 hit = ViewPosition(hit_uv, hit_inverse_depth);
+  const float3 hit_place = camera_position + mul(to_view, hit);
   float3 light = t_light.Load(int3(hit_pixel, 0)).rgb;
   [branch]
   if ((t_stencil.Load(int3(hit_pixel, 0)).y & 15u) == 1u)
   {
     const float4 hit_normal_gloss = t_normal.Load(int3(hit_pixel, 0));
     const float3 hit_normal = normalize(hit_normal_gloss.xyz * 2.f - 1.f);
-    light += Environment(reflect(direction_world, hit_normal), camera_position + mul(to_view, hit))
+    const float4 hit_material = t_material.Load(int3(hit_pixel, 0));
+    // By the hit's own roughness, without the 0.8 the ray's was made with [NV: SSRPasses.hlsl:594-606].
+    light += Environment(reflect(direction_world, hit_normal), hit_place, SsrNvidiaRoughness(hit_normal_gloss.w, hit_material.w))
              * Mirrored(t_colour.Load(int3(hit_pixel, 0)).w, hit_normal_gloss.w, hit_normal, -direction_world)
-             * t_material.Load(int3(hit_pixel, 0)).rgb;
+             * hit_material.rgb;
   }
+  light = ThroughHaze(light, camera_position + mul(to_view, start), hit_place);
   // max: also a not-a-number of the game's to 0, which the chain would spread.
   t_rw_reflection[texel] = float4(max(light, 0.f) * weight, confidence);
   t_rw_length[texel] = float2(length(hit - surface), confidence);

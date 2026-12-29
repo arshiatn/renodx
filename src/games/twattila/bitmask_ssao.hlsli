@@ -316,7 +316,17 @@ float4 BitmaskAmbientOcclusion(float4 v0)
           }
           const float3 delta = sample_position - position;
           const float delta_length = length(delta);
+#if defined(AO_NVIDIA_NORMAL)
+          // A sample that stands no higher than 0.1 over the pixel's own surface adds nothing [NV: vk_animated_clusters hbao_calc.comp.glsl:66,
+          // hbao_pass.hpp:95]: the pixel a sample reads lies up to half a pixel beside the slice's line, and seen at a flat angle the ground's
+          // own pixels stood over its horizon: open ground lost 2 to 8 % under Ray Reconstruction's white noise. The normal is that surface's
+          // own, so nothing of such a sample is left over it; where a normal leans its arc ends there instead (light_bounce_trace.hlsli).
+          // [OURS OP-316: above 0.1 a sample closes its whole arc, NVIDIA's counts 0.1 less: a sector is open or closed. As her horizon form of
+          // 2008: occluders below the bias are ignored.]
+          if (!(delta_length > 1e-4f) || delta_length > radius || dot(normal, delta) < 0.1f * delta_length) continue;
+#else
           if (!(delta_length > 1e-4f) || delta_length > radius) continue;
+#endif
 #if BITMASK_VARIANT >= 2
           // The front's and the back's cosines to the view vector.
           float2 cosines = float2(dot(delta, view) / delta_length, 0.f);

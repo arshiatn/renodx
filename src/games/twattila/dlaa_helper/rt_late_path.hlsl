@@ -15,7 +15,6 @@
 #define PATH_ROULETTE
 #define SMOKE_READ
 #define SMOKE_LIT
-#define SMOKE_LIT_BOUNCE
 #include "./rt_path.hlsli"
 #include "./rt_late_bounce.hlsli"
 
@@ -61,15 +60,25 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
     float first_distance;
     float3 first_normal;
-    float3 light = PathRadiance(origin, direction, first_range, sky_calibration, id.xy, path, true, SHORT_GO_ON(true) first_distance, first_normal);
+    float3 light = PathRadiance(origin, direction, first_range, 0.f, sky_calibration, id.xy, path, true, SHORT_GO_ON(true) first_distance, first_normal);
     // The hit through the whole way's haze, then through the smoke, whose own light has the haze up to each card: as the ground's
     // (rt_path.hlsli PathTraceTexel; there RTX Remix's places for it).
     const bool open_way = first_distance >= 1e29f;
-    if (!open_way) light = ThroughFog(light, origin, origin + direction * first_distance);
     if (!open_way || (path_flags & PATH_AMBIENT) != 0u) {
-      smoke_kept = false;  // no reservoir takes this light
-      light = ThroughSmoke(light, origin, direction, open_way ? 1.0e4f : first_distance);
-      smoke_kept = true;
+      float way = open_way ? 1.0e4f : first_distance;
+      // Grass that kept the sky out ends the way for the smoke too: PathTraceTexel's lines, from this surface's finished start.
+      if (open_way && (smoke_store & SMOKE_STORE_BOXES) != 0u && all(light == 0.f)) {
+        RayDesc grass_ray;
+        grass_ray.Origin = origin;
+        grass_ray.Direction = direction;
+        grass_ray.TMin = 0.f;
+        grass_ray.TMax = min(first_range, GRASS_AMBIENT_RANGE);
+        TRACE_TESTED(grass_query, RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, grass_ray, scene_ray_flags, GRASS_STILL)
+        if (grass_query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) way = grass_query.CommittedRayT();
+      }
+      float3 smoke_light = 0.f;
+      const float smoke = SmokeOnWay(origin, direction, way, smoke_light);
+      light = (open_way ? light : ThroughFog(light, origin, origin + direction * first_distance)) * smoke + smoke_light;
     }
     arriving += light;
 #if defined(NRD_HIT_CLAMP)

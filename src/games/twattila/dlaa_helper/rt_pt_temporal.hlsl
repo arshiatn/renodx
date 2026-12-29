@@ -28,13 +28,16 @@
 #include "Rtxdi/PT/BoilingFilter.hlsli"
 #include "Rtxdi/PT/Decorrelation.hlsli"
 #include "Rtxdi/PT/DuplicationMap.hlsli"
+#include "Rtxdi/PT/HybridShift.hlsli"  // first: its light sample's question keeps its name
 #if defined(PT_LAST_SCENE_BUILD)
 #include "./rt_pt_last_scene.hlsli"
 #undef RTXDI_ComputeHybridShift  // rt_pt_fade_number.hlsli's: PtTemporalShift's own calls have it
 #define RTXDI_ComputeHybridShift   PtTemporalShift
 #define RTXDI_FinalizePTResampling PtTemporalEnd
 #endif
+#define RAB_GetConservativeVisibility(surface, place) PtVertexVisible(surface, place, prevSample.worldNormal)
 #include "Rtxdi/PT/TemporalResampling.hlsli"
+#undef RAB_GetConservativeVisibility
 #if defined(PT_LAST_SCENE_BUILD)
 #undef RTXDI_ComputeHybridShift
 #undef RTXDI_FinalizePTResampling

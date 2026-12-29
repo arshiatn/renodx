@@ -96,7 +96,8 @@ inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipelin
     const auto* desc = static_cast<const reshade::api::shader_desc*>(subobject.data);
     if (desc == nullptr || desc->code == nullptr) continue;
     const std::span<const uint8_t> code(static_cast<const uint8_t*>(desc->code), desc->code_size);
-    const auto* row = surface_export::FindRow(code);
+    const auto games = fog_layers::CodeBefore(code);  // the record knows the game's own bytes
+    const auto* row = surface_export::FindRow(games);
     if (row == nullptr || row->row_class == forward_rows::RowClass::SOLID) continue;
     // The runtime's own device: our shaders raise no event of ReShade's.
     auto* native = reinterpret_cast<ID3D11Device*>(device->get_native());
@@ -110,7 +111,7 @@ inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipelin
       }
       if (build) continue;  // the game may create a shader again
     }
-    const std::vector<uint8_t> borrowing = BorrowingProgram(code, *row);
+    const std::vector<uint8_t> borrowing = fog_layers::Patch(BorrowingProgram(games, *row));  // under the fog as the player has it
     ComPtr<ID3D11PixelShader> made;
     if (borrowing.empty() || FAILED(native->CreatePixelShader(borrowing.data(), borrowing.size(), nullptr, made.GetAddressOf()))) {
       renodx::utils::log::w(std::format("[Total War] Borrowed light: shader {:08X} {}: its draws keep the game's light.", row->hash,

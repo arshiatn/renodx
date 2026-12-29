@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
+// 64-bit Attila: only where NVIDIA's torch light has no room, or can not run (rt_core.hpp TorchStandIn) [OURS OP-040].
 // The local lights' shadows' declarations (rt_lights.cs_6_5.hlsl had them): the mask and the kept bits, the rays'
 // counts, LightRayReaches, the lights near a tile. Includers: rt_lights (the hybrid) and rt_pt_primary (the unified path
 // tracing mode), after rt_scene.hlsli, rt_camera.hlsli and rt_light_tiles.hlsli; rt_lights_pixel.hlsli is main's body that uses them.
@@ -55,9 +56,9 @@ float PickWeight(uint light, float3 origin, float3 normal, bool planar) {
 }
 
 // Whether a ray from `from` reaches local light `light` (it ends at VisibilityReach); `soft`: to a point of
-// its sphere (light_size; LightPoint, as the DI passes), picked by `pixel` and `index` (rt_scene.hlsli DIM_LIGHT_DISK's). Kind A
-// (D-3 O-2, R-710): OCCLUDED_KIND_A.
-bool LightRayReaches(uint light, float3 from, bool soft, uint2 pixel, uint index) {
+// its sphere (light_size; LightPoint, as the DI passes), picked by `pixel` and `index` (rt_scene.hlsli DIM_LIGHT_DISK's).
+// `face`: the pixel's drawn triangle; with one `from` is its place (rt_scene.hlsli RayStart).
+bool LightRayReaches(uint light, float3 from, bool soft, uint2 pixel, uint index, DrawnFace face) {
   float3 light_point = lights[light].xyz;
   if (soft) {
     float chance;
@@ -67,7 +68,12 @@ bool LightRayReaches(uint light, float3 from, bool soft, uint2 pixel, uint index
   }
   const float3 to_light = light_point - from;
   const float light_distance = length(to_light);
-  return !OCCLUDED_KIND_A(from, to_light / light_distance, VisibilityReach(light_distance, SHADE_RAY_OFFSET), NO_GRASS_SMOKE);
+  if (UnderLitFace(face, to_light / light_distance)) return false;
+  const float3 start = LightRayStart(from, face, to_light / light_distance);
+  const float3 to_point = light_point - start;  // aimed again from where the ray leaves
+  const float reach = length(to_point);
+  return !OCCLUDED_KIND_A_FROM(start, to_point / max(reach, 1e-6f), RayBegin(face, SHADE_RAY_OFFSET),
+                               any(face.normal != 0.f) ? PlaceReach(reach, SHADE_RAY_OFFSET) : VisibilityReach(reach, SHADE_RAY_OFFSET), NO_GRASS_SMOKE);
 }
 
 // The lights near a tile (a group): the box round its pixels' places, then each light once against it, so that a pixel measures its

@@ -22,6 +22,7 @@
 // nothing", which is RRG_FAR alone.]
 static const float RRG_FARTHEST_HIT = 65472.f;
 static const uint DIM_RRG_LEAF = 50u << 12;  // rt_scene.hlsli's Random dimensions: a sun ray through leaves or cloth
+static const uint DIM_RRG_ALBEDO = 62u << 12;  // the shine colour's noise
 
 Texture2D<float4> guide_normals : register(t40);
 Texture2D<float> guide_roughness : register(t41);
@@ -184,11 +185,18 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float2 octahedron = (normal.z < 0.f) ? ((1.f - abs(flattened.yx)) * side) : flattened;
   packed_normals[id.xy] = float4(0.5f * octahedron + 0.5f, roughness, material);
   // sqrt: H specularAlbedo and diffuseAlbedo, without FFX_DENOISER_DISPATCH_NON_ENCODED_ALBEDO. The specular one is the whole
-  // lobe's, not F0 (G 5.5). [OURS: without the sample's dither of 1 / 1024.]
-  float3 albedo_root = guides ? sqrt(HeldShare(guide_specular_albedo[pixel].rgb)) : 0.f;
+  // lobe's, not F0 (G 5.5).
+  const float3 specular_share = HeldShare(guide_specular_albedo[pixel].rgb);
 #if defined(RRG_REFLECT)
-  // The steps of its 10 bits, rounded here: the reflections' light is divided by what is stored (rt_rrg_finish.hlsl multiplies by it).
-  albedo_root = round(1023.f * albedo_root) / 1023.f;
+  // Rounded to the steps of its 10 bits, as the store does (D3D11.3 functional spec 3.2.3.6): the reflections' light is divided by
+  // the stored colour, which rt_rrg_finish.hlsl multiplies by [NV: RTXDI FullSample RAB_Material.hlsli:80, ShadeSamples.hlsl:68,
+  // CompositingPass.hlsl:53, :101; RTX Remix demodulate.comp.slang:629-632, 10 bits]. Without the noise of AMD's sample
+  // (S PathTracing.cs.hlsl:430, :445), whose light is never divided.
+  const float3 albedo_root = guides ? round(1023.f * sqrt(specular_share)) / 1023.f : 0.f;
+#else
+  // Against the steps of its 10 bits, as the sample (S PathTracing.cs.hlsl:430): one number a pixel for all three, before the root.
+  const float dither = lerp(-1.f, 1.f, Random(uint4(id.xy, rrg.frame, DIM_RRG_ALBEDO))) / 1024.f;
+  const float3 albedo_root = guides ? sqrt(saturate(abs(specular_share + dither))) : 0.f;
 #endif
   packed_specular_albedo[id.xy] = float4(albedo_root, 0.f);
   packed_diffuse_albedo[id.xy] = float4(guides ? sqrt(HeldShare(guide_diffuse_albedo[pixel].rgb)) : 1.f, 0.f);

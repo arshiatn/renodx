@@ -21,6 +21,7 @@ struct SunPixel {
   float4 position;  // StartPlace's
   float3 normal;  // the depth's, at the pixel's drawn place
   uint sheet;  // the cloth or sail it shows, with Banners Without Self-Shadows (NO_SHEET)
+  uint card;   // the flat soldier it shows (NO_CARD): his own card of the sun's is passed over
   bool near_grass;
 };
 
@@ -29,27 +30,36 @@ SunPixel SunPixelAt(int2 pixel, float4 position, bool near_grass) {
   result.position = StartPlace(position);
   result.normal = SurfaceNormal(pixel, position);
   result.sheet = NO_SHEET;
+  result.card = (geo_normals[pixel] == TEXEL_FLAT_SOLDIER) ? SoldierCardAt(position, position.xyz - sun[uint2(1, 0)].xyz) : NO_CARD;
   result.near_grass = near_grass;
-  if ((flags & SHEETS_UNSELFED) != 0u && (flags & SHEETS_MET) != 0u) result.sheet = ShownSheet(position);
+  if ((flags & SHEETS_UNSELFED) != 0u && (flags & SHEETS_MET) != 0u) {
+    sun_cards_only = true;  // the drawn surface itself is looked for
+    result.sheet = ShownSheet(position);
+    sun_cards_only = false;
+  }
   return result;
 }
 
 // The solid ray: "if unsure, assume the light is visible"; see-through and cut-out things are left out (cloth is built not
 // opaque). [NV: RTXDI RAB_VisibilityTest.hlsli GetConservativeVisibility]
+// `origin`: the kept start of the surface whose drawn triangle is `face` (rt_scene.hlsli RayStart).
 // `last` (LAST_SCENE_PASS alone): the same ray in the last trace's scene [NV: RTXDI FullSample the same file, :71-77].
 // CONTROL_SUN_SOLID_ALL (tests): cloth and leaves block too. Must fail A-8c.
 #if defined(LAST_SCENE_PASS)
-bool SunSeenConservative(float3 origin, float3 direction, bool last = false) {
+bool SunSeenConservative(float3 origin, float3 direction, DrawnFace face, bool last = false) {
 #else
-bool SunSeenConservative(float3 origin, float3 direction) {
+bool SunSeenConservative(float3 origin, float3 direction, DrawnFace face) {
 #endif
 #if defined(CONTROL_SUN_SOLID_ALL)
-  return !Occluded(origin, direction, 1.0e4f, NO_GRASS_SMOKE);
+  sun_cards_only = true;
+  const bool blocked = Occluded(origin, direction, 1.0e4f, NO_GRASS_SMOKE);
+  sun_cards_only = false;
+  return !blocked;
 #else
   RayDesc ray;
-  ray.Origin = origin;
+  ray.Origin = LightRayStart(origin, face, direction);
   ray.Direction = direction;
-  ray.TMin = 0.f;
+  ray.TMin = RayBegin(face, REUSE_RAY_OFFSET);
   ray.TMax = 1.0e4f;
 #if defined(LAST_SCENE_PASS)
   if (last) ray.Origin -= trace_step.xyz;  // that scene stands from its own trace's eye (0: none)
@@ -71,12 +81,14 @@ bool SunSeenConservative(float3 origin, float3 direction) {
 
 // The exact ray of one point of the disk from `start` (PixelSunStart, or the start the memory keeps for the pixel): V (leaves,
 // cloth, grass, smoke) and, with Coloured Shadows, `colour`, the colour the light took on its way (1: none). `smoke`: the
-// smoke's part of V.
-float SunSeen(SunPixel pixel, float3 start, float3 direction, out float3 colour, out float smoke) {
+// smoke's part of V. `t_min`: PixelSunStart's.
+float SunSeen(SunPixel pixel, float3 start, float3 direction, out float3 colour, out float smoke, float t_min = 0.f) {
   colour = 1.f;
   smoke = 1.f;
   sun_tint = 1.f;
-  float seen = SunRay(start, direction, NO_GRASS_SMOKE, ((flags & SHEETS_UNSELFED) != 0u) ? pixel.sheet : NO_SHEET).x;
+  sun_cards_only = true;  // SmokeTransmittance below asks the flat soldiers' own cards, turned to the sun
+  float seen = SunRay(start, direction, NO_GRASS_SMOKE, ((flags & SHEETS_UNSELFED) != 0u) ? pixel.sheet : NO_SHEET, t_min).x;
+  sun_cards_only = false;
   colour = sun_tint;
   if (seen > 0.f && pixel.near_grass) {
     RayDesc ray;
@@ -84,19 +96,14 @@ float SunSeen(SunPixel pixel, float3 start, float3 direction, out float3 colour,
     ray.Direction = direction;
     ray.TMin = min(GRASS_SELF_SURFACE_OFFSETS * SurfaceOffset(StartDistance(pixel.position)), GRASS_SELF_REACH);
     ray.TMax = min(GRASS_SHADOW_HEIGHT / max(direction.y, 1.0001413e-3f), GRASS_SHADOW_REACH);
-    SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) grass;
-    grass.TraceRayInline(scene, scene_ray_flags, GRASS, ray);
-    uint candidates = 0u;
-    while (grass.Proceed()) {
-      if (++candidates > MAX_CANDIDATES) {
-        grass.Abort();
-      } else if (CANDIDATE_PASSES(grass)) {
-        grass.CommitNonOpaqueTriangleHit();
-      }
-    }
+    TRACE_TESTED(grass, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, ray, scene_ray_flags, GRASS)
     if (grass.CommittedStatus() == COMMITTED_TRIANGLE_HIT) seen = 0.f;
   }
-  if (seen > 0.f) smoke = SmokeTransmittance(start, direction, 1.0e4f);
+  if (seen > 0.f) {
+    start_card = pixel.card;
+    smoke = SmokeTransmittance(start, direction, 1.0e4f);
+    start_card = NO_CARD;
+  }
   return seen * smoke;
 }
 

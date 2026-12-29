@@ -8,11 +8,13 @@
 // t x the far side's + (1 - t) x the near side's on cloth, the near side's on the solid half.
 // H-1 the light without the reuse and with it (its two bias corrections; still, turning, from the camera's place, the card sliding with the
 //   game's motion and without): under Attila's sky of two strengths, over a ground that shines with the paths' sky and with the game's own
-//   ambient, under an even sky, and with the start in front moved far off (a shape hidden before the sheet, rt_camera.hlsli StartPast).
-// H-2 the direction NRD gets: never from behind the surface, and as far off its normal on cloth as on the solid half.
+//   ambient, under an even sky, and with the start in front moved far off (a shape hidden before the sheet, rt_camera.hlsli StartPast), there
+//   also with a thin card of smoke 1 m before the cloth, which no ray that leaves on the other side meets.
+// H-2 the direction NRD gets: each ray's own [NV: NRD-Sample a4f1be9 TraceOpaque.cs.hlsl:158-170], from behind cloth too.
 // H-3 the first ray's cone: the density and the share of the side it left on.
 // H-4 ReSTIR GI's moved history (gi_history_moved): it is asked with today's share and today's place behind.
 // H-5 without a sheet in the picture every stored number has the bits of the other tree's.
+// H-6 why cloth goes without NVIDIA's resolve: the light as NRD holds it is right, her resolve of it by those directions, worked out here, is not. The finish itself: test\tw_nrd_front part 11.
 // The planted faults stand beside what they must miss, by three times its limit.
 
 #pragma once
@@ -77,11 +79,12 @@ class SheetHybridTest : private SheetTest {
       SendsTheRightLight({.view = View::ABOVE, .ground = 0.5, .reuse = reuse, .far_front = true});
       SendsTheRightLight({.view = View::ABOVE, .ground = 0.5, .reuse = reuse, .far_front = true, .fault = START_TURNED_ROUND});
     }
+    for (const Fault& fault : {Fault{}, SMOKE_ASKED_IN_FRONT}) SendsTheRightLight({.view = View::ABOVE, .ground = 0.5, .far_front = true, .smoke_before = true, .fault = fault});
     for (const View view : {View::BELOW, View::ABOVE}) {
       for (const bool reuse : {false, true}) {
-        for (const Fault& fault : {Fault{}, NRD_NOT_TURNED}) TellsNrdTheRightSide({.view = view, .even = true, .reuse = reuse, .nrd = true, .fault = fault});
+        for (const Fault& fault : {Fault{}, reuse ? NRD_TURNED_AFTER_THE_REUSE : NRD_TURNED}) HandsNrdTheRaysOwnWay({.view = view, .even = true, .reuse = reuse, .nrd = true, .fault = fault});
+        ShowsClothUnresolved({.view = view, .reuse = reuse, .nrd = true});
       }
-      TellsNrdTheRightSide({.view = view, .even = true, .nrd = true, .fault = NRD_TURNED_AFTER_THE_SUM});
       for (const Fault& fault : {Fault{}, CONE_WITHOUT_THE_SHARE, CONE_OF_THE_WHOLE_LOBE}) HasItsSidesCone({.view = view, .fault = fault});
       for (const Fault& fault : {Fault{}, MOVED_WITH_ITS_OWN_SHARE, MOVED_WITH_ITS_OWN_START}) MovesWithTodaysShare({.view = view, .fault = fault});
     }
@@ -109,6 +112,7 @@ class SheetHybridTest : private SheetTest {
     bool from_eye = false;   // the places stand from the camera
     Slide slide = Slide::NONE;
     bool far_front = false;  // the start in front 2 m off the surface, the ground 1.5 m behind it
+    bool smoke_before = false;  // half of the light goes through a thin card of smoke 1 m before the cloth (with far_front and the reuse)
     bool nrd = false;        // the builds and the word for NRD
     Fault fault = {};
   };
@@ -121,16 +125,18 @@ class SheetHybridTest : private SheetTest {
   inline static const Fault WEIGHT_WITHOUT_SHARE = {"FAULT_HYBRID_SHEET_WEIGHT_WITHOUT_SHARE", {{"rt_path.hlsli", "SideCosine(normal, ray_direction, SeenSheetShare(shown_pixel));", "abs(dot(normal, ray_direction));"}}};
   // The paths' own half of it: every ray in front, none of its light left out.
   inline static const Fault SHARE_LEFT_OUT = {"FAULT_HYBRID_SHEET_NEVER_THROUGH", {{"rt_path.hlsli", "sheet_share > 0.f && Random(uint4(id, frame, DIM_SEEN_SHEET + path)) < sheet_share;", "false;"}}};
-  inline static const Fault PATH_STARTS_IN_FRONT = {"FAULT_HYBRID_SHEET_PATH_STARTS_IN_FRONT", {{"rt_path.hlsli", "through ? StartBehind(position, normal, view_projection[1], view_projection[3]) : origin;", "origin;"}}};
+  inline static const Fault PATH_STARTS_IN_FRONT = {"FAULT_HYBRID_SHEET_PATH_STARTS_IN_FRONT", {{"rt_path.hlsli", "through ? StartBehind(position, face, normal, view_projection[1], view_projection[3]) : origin;", "origin;"}}};
   inline static const Fault RAY_STARTS_IN_FRONT = {"FAULT_HYBRID_SHEET_RAY_STARTS_IN_FRONT", {{"rt_gi_bridge.hlsli", "? surface.behind : surface.position;", "? surface.position : surface.position;"}}};
-  inline static const Fault START_TURNED_ROUND = {"FAULT_HYBRID_SHEET_START_TURNED_ROUND", {{"rt_path.hlsli", "through ? StartBehind(position, normal, view_projection[1], view_projection[3]) : origin;", "through ? 2.f * position.xyz - origin : origin;"}}};
+  inline static const Fault START_TURNED_ROUND = {"FAULT_HYBRID_SHEET_START_TURNED_ROUND", {{"rt_path.hlsli", "through ? StartBehind(position, face, normal, view_projection[1], view_projection[3]) : origin;", "through ? 2.f * position.xyz - origin : origin;"}}};
+  inline static const Fault SMOKE_ASKED_IN_FRONT = {"FAULT_HYBRID_SHEET_SMOKE_ASKED_IN_FRONT", {{"rt_path.hlsli", "smoke_start = StartBehind(positions[shown_pixel], DrawnFaceAt(int2(shown_pixel), positions[shown_pixel]), surface_normal[id].xyz, view_projection[1], view_projection[3]);", ";"}}};
   inline static const Fault LAST_SHARE_OF_TODAY = {"FAULT_HYBRID_SHEET_LAST_SHARE_OF_TODAY", {{"rt_gi_bridge.hlsli", "previous), uint2(texel), start, previous);", "previous), uint2(texel), surface_origins[REUSE_SET][texel], previous);"}}};
   inline static const Fault PATH_SKY_OF_THE_FRONT = {"FAULT_HYBRID_SHEET_PATH_SKY_OF_THE_FRONT", {{"rt_path.hlsli", "    const float3 sky_calibration = SkyCalibration(leaving_normal);", "    const float3 sky_calibration = SkyCalibration(normal);"}}};
   inline static const Fault SKY_OF_THE_FRONT = {"FAULT_HYBRID_SHEET_SKY_OF_THE_FRONT", {{"rt_gi_bridge.hlsli", "surface.normal = -surface.normal;  // the sky on the side it falls on", ";"}}};
   // Before: the bounced light shared beside the game's own ambient too.
   inline static const Fault WITH_THE_GAMES_AMBIENT = {"FAULT_HYBRID_SHEET_WITH_THE_GAMES_AMBIENT", {{"rt_path.hlsli", "const uint asked = PATH_GUIDES | PATH_AMBIENT;", "const uint asked = PATH_GUIDES;"}}};
-  inline static const Fault NRD_NOT_TURNED = {"FAULT_HYBRID_SHEET_NRD_NOT_TURNED", {{"rt_path.hlsli", "return (through > 0.f) ? direction - 2.f * min(dot(normal, direction), 0.f) * normal : direction;", "return direction;"}}};
-  inline static const Fault NRD_TURNED_AFTER_THE_SUM = {"FAULT_HYBRID_SHEET_NRD_TURNED_AFTER_THE_SUM", {{"rt_gi_final.hlsl", "coming = (NrdSide(surface.normal, direction, surface.transmittance) * chosen_light + NrdSide(surface.normal, initial_direction, surface.transmittance) * initial_light) / (chosen_light + initial_light);", "coming = NrdSide(surface.normal, (direction * chosen_light + initial_direction * initial_light) / (chosen_light + initial_light), surface.transmittance);"}}};
+  // Before 12-29: a ray from behind mirrored to the front.
+  inline static const Fault NRD_TURNED = {"FAULT_HYBRID_SHEET_NRD_TURNED", {{"rt_path.hlsli", "direction_sum += direction * first_weight;", "direction_sum += (direction - 2.f * min(dot(normal, direction), 0.f) * normal) * first_weight;"}, {"rt_path.hlsli", "direction_sum = ray_direction * first_weight;", "const float3 fault_normal = PixelNormal(shown_pixel, position);\n  direction_sum = (ray_direction - 2.f * min(dot(fault_normal, ray_direction), 0.f) * fault_normal) * first_weight;"}}};
+  inline static const Fault NRD_TURNED_AFTER_THE_REUSE = {"FAULT_HYBRID_SHEET_NRD_TURNED_AFTER_THE_REUSE", {{"rt_gi_final.hlsl", "coming = direction;", "coming = direction - 2.f * min(dot(surface.normal, direction), 0.f) * surface.normal;"}, {"rt_gi_final.hlsl", "coming = (direction * chosen_light + initial_direction * initial_light) / (chosen_light + initial_light);", "coming = (coming * chosen_light + (initial_direction - 2.f * min(dot(surface.normal, initial_direction), 0.f) * surface.normal) * initial_light) / (chosen_light + initial_light);"}}};
   inline static const Fault CONE_WITHOUT_THE_SHARE = {"FAULT_HYBRID_SHEET_CONE_WITHOUT_THE_SHARE", {{"rt_path.hlsli", "side_share * dot(leaving_normal, direction) / 3.14159265f, 1.f, side_share);", "dot(leaving_normal, direction) / 3.14159265f, 1.f, side_share);"}}};
   inline static const Fault CONE_OF_THE_WHOLE_LOBE = {"FAULT_HYBRID_SHEET_CONE_OF_THE_WHOLE_LOBE", {{"rt_path.hlsli", "side_share * dot(leaving_normal, direction) / 3.14159265f, 1.f, side_share);", "side_share * dot(leaving_normal, direction) / 3.14159265f, 1.f);"}}};
   inline static const Fault MOVED_WITH_ITS_OWN_SHARE = {"FAULT_HYBRID_SHEET_MOVED_WITH_ITS_OWN_SHARE", {{"rt_gi_bridge.hlsli", "      surface.transmittance = gi_today.transmittance;\n", ""}}};
@@ -202,7 +208,10 @@ class SheetHybridTest : private SheetTest {
       picture->changes.push_back({PATHS, known, std::format("    if (vertex == 0u) first_normal = normal;\n    radiance += throughput * {:.2f}f;\n    break;\n", at.ground) + known});
     }
     if (at.far_front) {
-      picture->changes.push_back({PATHS, "view_projection[1], view_projection[3]), start_place);\n  return position;", "view_projection[1], view_projection[3]), start_place);\n  origin += normal * 2.f;\n  return position;"});
+      picture->changes.push_back({PATHS, "BounceOrigin(start_place, normal, planar, view_projection[1], view_projection[3]), start_place);\n", "BounceOrigin(start_place, normal, planar, view_projection[1], view_projection[3]), start_place);\n    origin += normal * 2.f;\n"});
+    }
+    if (at.smoke_before) {
+      picture->changes.push_back({PATHS, "smoke = SmokeOnWay(smoke_start, direction, way, smoke_light);", "smoke = (dot(smoke_start - positions[shown_pixel].xyz, surface_normal[id].xyz) > 1.f && dot(surface_normal[id].xyz, direction) < 0.f) ? 0.5f : 1.f;"});
     }
     return true;
   }
@@ -305,8 +314,8 @@ class SheetHybridTest : private SheetTest {
   }
 
   static std::string TitleOf(const std::string& what, const Light& at) {
-    return std::format("{}{}, {}{}{}{}{}{}{}{}{}", at.fault.name.empty() ? "" : at.fault.name + ": ", what, NameOf(at.view), NameOf(at.slide), OverGround({.ground = at.ground, .paths_sky = at.paths_sky}), at.even ? ", under an even sky" : "", at.from_eye ? ", from the camera's place" : "",
-                       at.far_front ? ", a shape hidden before it" : "", at.turns ? "" : ", still", at.nrd ? ", for NRD" : "", !at.reuse ? ", without the reuse" : (at.ray_traced ? "" : ", Basic"));
+    return std::format("{}{}, {}{}{}{}{}{}{}{}{}{}", at.fault.name.empty() ? "" : at.fault.name + ": ", what, NameOf(at.view), NameOf(at.slide), OverGround({.ground = at.ground, .paths_sky = at.paths_sky}), at.even ? ", under an even sky" : "", at.from_eye ? ", from the camera's place" : "",
+                       at.far_front ? ", a shape hidden before it" : "", at.smoke_before ? ", thin smoke before that" : "", at.turns ? "" : ", still", at.nrd ? ", for NRD" : "", !at.reuse ? ", without the reuse" : (at.ray_traced ? "" : ", Basic"));
   }
 
   // H-1. The bars: 1 % on cloth without the reuse and under the even sky, else 2 %; 0.2 % on the solid half, whose every path brings the same
@@ -318,7 +327,7 @@ class SheetHybridTest : private SheetTest {
     if (!HangLight(&picture, at)) return Check(false, title + ": the scene");
     const Kept kept = Bind(&picture);
     const Setup setup = {.view = at.view, .ground = at.ground, .paths_sky = at.paths_sky};
-    const std::array<double, 2> right = {at.even ? 1. : LightOn(setup, true), at.even ? 1. : LightOn(setup, false)};
+    const std::array<double, 2> right = {at.even ? 1. : LightOn(setup, true).Both(), at.even ? 1. : LightOn(setup, false).Both()};
     const std::array<double, 2> limit = {(at.reuse && !at.even) ? 2. * LIMIT : LIMIT, 0.2 * LIMIT};
     std::vector<size_t> halves;
     std::array<size_t, 3> pixels = {};
@@ -352,38 +361,92 @@ class SheetHybridTest : private SheetTest {
     }
   }
 
-  // H-2: under an even sky, where both halves' light comes from every side alike.
-  void TellsNrdTheRightSide(const Light& at) const {
+  // Pixels' light and the ways it came, each way x its light: what NRD's SH form holds of them (NRD.hlsli:1193-1206).
+  struct Seen {
+    double light = 0.;
+    std::array<double, 3> ways = {};
+  };
+  // A seed's means over the two halves, from what the passes hand to NRD. False: a pass failed.
+  bool SeenBySeed(Picture* picture, const Kept& kept, const Light& at, uint32_t seed, std::array<Seen, 2>* seen) const {
+    if (!Frames(picture, kept, at, seed)) return false;
+    const std::vector<size_t> halves = HalvesOf(picture);
+    const std::array<size_t, 3> pixels = CountOf(halves);
+    const std::vector<Row4> shown = picture->Bounce();
+    const std::vector<Row4> directions = gpu_->ReadTexture<Row4>(kept.resources.at("nrd_direction").Get(), 16);
+    *seen = {};
+    for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+      if (halves[pixel] > 1) continue;
+      const double light = double{shown[pixel][1]} / static_cast<double>(pixels[halves[pixel]]);
+      Seen& half = (*seen)[halves[pixel]];
+      half.light += light;
+      for (size_t axis = 0; axis < 3; ++axis) half.ways[axis] += light * directions[pixel][axis];
+    }
+    return true;
+  }
+
+  // H-2: under an even sky, where a side's light comes alike from every way: the solid half's mean way is 2 / 3 of its normal, and cloth's
+  // (1 - 2 t) times that, its share t from behind with its own ways.
+  void HandsNrdTheRaysOwnWay(const Light& at) const {
     const bool faulty = !at.fault.name.empty();
     const std::string title = TitleOf("H-2 the direction for NRD", at);
     Picture picture(gpu_, repository_, include_);
     if (!HangLight(&picture, at)) return Check(false, title + ": the scene");
     const Kept kept = Bind(&picture);
+    const double front = (at.view == View::ABOVE) ? 1. : -1.;
     std::array<std::vector<double>, 2> along;  // the normal, a seed's mean
-    size_t behind = 0;
-    for (uint32_t seed = 0; seed < 16; ++seed) {
-      if (!Frames(&picture, kept, at, seed)) return Check(false, title + ": the passes");
-      const std::vector<size_t> halves = HalvesOf(&picture);
-      const std::array<size_t, 3> pixels = CountOf(halves);
-      const std::vector<Row4> directions = gpu_->ReadTexture<Row4>(kept.resources.at("nrd_direction").Get(), 16);
-      std::array<double, 3> sums = {};
-      for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
-        const double up = (at.view == View::ABOVE) ? directions[pixel][1] : -directions[pixel][1];
-        sums[halves[pixel]] += up;
-        behind += (halves[pixel] == 0 && up < -1e-4) ? 1 : 0;
-      }
-      for (size_t half = 0; half < 2; ++half) along[half].push_back(sums[half] / static_cast<double>(std::max<size_t>(pixels[half], 1)));
+    for (uint32_t seed = 0; seed < 32; ++seed) {
+      std::array<Seen, 2> seen;
+      if (!SeenBySeed(&picture, kept, at, seed, &seen)) return Check(false, title + ": the passes");
+      for (size_t half = 0; half < 2; ++half) along[half].push_back(front * seen[half].ways[1] / seen[half].light);
     }
     const Mean cloth = MeanOf(along[0]);
     const Mean solid = MeanOf(along[1]);
-    const double off = (cloth.value / solid.value) - 1.;
-    const double error = std::hypot(cloth.error / cloth.value, solid.error / solid.value);
-    const std::string text = std::format("{}: {} of cloth's directions from behind; along the normal {:.4f} on cloth and {:.4f} on the solid half, {:+.2f} % +- {:.2f} (limit {})", title, behind, cloth.value, solid.value, 100. * off, 100. * error, 100. * LIMIT);
+    const double right = (1. - (2. * through_share_)) * solid.value;
+    const double off = (cloth.value - right) / solid.value;
+    const double error = std::hypot(cloth.error, solid.error) / solid.value;
+    const double limit = 2. * LIMIT;
+    const std::string text = std::format("{}: along the normal {:.4f} on cloth for {:.4f}, {:.4f} on the solid half, {:+.2f} % of that +- {:.2f} (limit {})", title, cloth.value, right, solid.value, 100. * off, 100. * error, 100. * limit);
     if (!faulty) {
-      Check(behind == 0 && solid.value > 0.6 && std::abs(off) <= LIMIT && error * 3. <= LIMIT, text);
+      Check(solid.value > 0.6 && std::abs(off) <= limit && error * 3. <= limit, text);
     } else {
-      Check(std::abs(off) > 3. * (LIMIT + std::abs(error)), text);
+      Check(std::abs(off) > 3. * (limit + error), text);
     }
+  }
+
+  // H-6: the cloth's light as the finish shows it (rt_nrd_finish_sh.hlsl): as NRD holds it, within 3 %; the solid half's through NVIDIA's
+  // resolve [NV: NRD.hlsli NRD_SG_ResolveDiffuse]. From below, where most light comes from behind, that resolve left on for cloth must be
+  // three times as far off.
+  void ShowsClothUnresolved(const Light& at) const {
+    const std::string title = TitleOf("H-6 cloth's light as NRD holds it", at);
+    Picture picture(gpu_, repository_, include_);
+    if (!HangLight(&picture, at)) return Check(false, title + ": the scene");
+    const Kept kept = Bind(&picture);
+    const Setup setup = {.view = at.view, .ground = at.ground, .paths_sky = at.paths_sky};
+    constexpr uint32_t SEEDS = 32;
+    std::array<Seen, 2> sum = {};
+    std::vector<double> cloth;
+    for (uint32_t seed = 0; seed < SEEDS; ++seed) {
+      std::array<Seen, 2> seen;
+      if (!SeenBySeed(&picture, kept, at, seed, &seen)) return Check(false, title + ": the passes");
+      cloth.push_back(seen[0].light);
+      for (size_t half = 0; half < 2; ++half) {
+        sum[half].light += seen[half].light / SEEDS;
+        for (size_t axis = 0; axis < 3; ++axis) sum[half].ways[axis] += seen[half].ways[axis] / SEEDS;
+      }
+    }
+    const auto resolved = [&](const Seen& seen) {
+      const double length = std::hypot(seen.ways[0], seen.ways[1], seen.ways[2]);
+      const double d = std::sqrt(5. + (4. * ((at.view == View::ABOVE) ? 1. : -1.) * seen.ways[1] / length));
+      return seen.light * std::max(3. / (1. - std::exp(-6.)) * std::exp(d - 3.) * (1. - std::exp(-2. * d)) / d, 1. / 3.14159265358979);
+    };
+    constexpr double SHOWN_LIMIT = 0.03;
+    const double right = LightOn(setup, true).Both();
+    const double shown = (sum[0].light / right) - 1.;
+    const double fault = (resolved(sum[0]) / right) - 1.;
+    const double error = MeanOf(cloth).error / right;
+    Check(std::abs(shown) <= SHOWN_LIMIT && error * 3. <= SHOWN_LIMIT && (at.view == View::ABOVE || std::abs(fault) > 3. * SHOWN_LIMIT),
+          std::format("{}: {:+.2f} % +- {:.2f} off the right light (limit {}); her resolve left on {:+.1f} %; the solid half through it {:+.1f} %", title, 100. * shown, 100. * error, 100. * SHOWN_LIMIT, 100. * fault,
+                      100. * ((resolved(sum[1]) / LightOn(setup, false).Both()) - 1.)));
   }
 
   // H-3: what the first ray hands to the cone (rt_path.hlsli ScatteredCone), whose own form is NVIDIA's.

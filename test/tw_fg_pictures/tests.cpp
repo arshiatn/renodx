@@ -21,10 +21,17 @@
 // 7 Streamline: a camera place left out gives its warning in the helper's log.
 // 8 every picture asked for comes, but the first generated one after a cut with its reset; the helper runs to the part's end, with no
 //   fault in its log (12-23: it had crashed, its last three pictures were missing, and the test passed).
+// 9 h: the HUD as FSR's own picture (R-2402; tw_fg_hud's frame and its bars T3a to T3d, over the panel): layer - E0 (no panel) at most .5 x
+//   (mask - E0) with brown 30 % (both blends) and black 80 % (in the signal), .75 x with black 50 % (as the game); solid: at most the
+//   mask's + 1 ten-bit step. mask: the frame with its HUD and the HUD-less image beside it, the arm of a set without the HUD's opacity.
+//   The rendered frame, and a menu's (without inputs, with a HUD-less image and without), within 1 ten-bit step in every pixel.
+//   Planted: the motion turned (3 x E0); in the proxy (watch_fsr.cpp, run.ps1 -Fault): the picture left out, taken as not multiplied.
+//   NVIDIA room for h, a and b: none. They ask what our classes hand to the makers' libraries and what comes back, no light (test/AGENTS.md, rule 3).
+// 10 a: an RTX 40 or 50 with GPU scheduling off: Auto's line for FSR names what the player can do for DLSS; b: a GPU without it: no word.
 // Reported: which inputs change nothing (jitter, near / far, camera place, axes, frame time), XeSS's middle between two flat SDR
 // greys, the marker with composition on, the field's cost.
-// tests.exe [<parts of fxd> [screen]] | [child <f | x | d> [screen]]: exit code = the parts that failed as bits (f 1, x 2, d 4), 16 not
-// run.
+// tests.exe [<parts of fxdhab> [screen]] | [child <part> [screen]]: exit code = the parts that failed as bits (f 1, x 2, d 4, h 8, a 32,
+// b 64), 16 not run.
 #include <windows.h>
 #include <d3d11_4.h>
 #include <d3dcompiler.h>
@@ -40,13 +47,16 @@
 #include <map>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 #include "../no_dialogs.hpp"
 #include "src/games/twattila/frame_generation.hpp"
+#include "test/tw_helper_log.hpp"
 
 #include "scene_picture.h"
 #include "scene_guides.h"
 #include "scene_misses.h"
+#include "scene_hud.h"
 #include "fg_haze.h"
 
 extern "C" __declspec(dllexport) constexpr const char* NAME = "RenoDX frame generation pictures test";
@@ -68,6 +78,9 @@ constexpr int FRAMES = 10;
 constexpr float WALL_STEP = -12.f;
 constexpr float FOCAL = 2.f;
 constexpr double WHOLE_WITH_FIELD = 1.25;  // bar 3
+constexpr std::string_view PARTS = "fxdhab";
+constexpr std::array<int, PARTS.size()> PART_BITS = {1, 2, 4, 8, 32, 64};
+constexpr std::array<UINT, 4> PANEL = {1200, 700, 2400, 1300};  // left, top, right, bottom
 
 using Picture = std::vector<uint32_t>;
 
@@ -88,6 +101,19 @@ struct SceneConstants {
 };
 static_assert(sizeof(SceneConstants) == 80);
 
+// ../tw_fg_hud/hud.hlsl's.
+struct PanelConstants {
+  std::array<float, 4> colour = {};
+  std::array<float, 4> area = {PANEL[0], PANEL[1], PANEL[2], PANEL[3]};
+  float level = 0.5f;
+  uint32_t as_game = 0;
+  uint32_t planted = 0;
+  uint32_t text = 0;
+};
+
+enum class Hud : uint32_t { NONE, MASK, LAYER };
+enum class Menu : uint32_t { NONE, WITH_HUDLESS, WITHOUT };
+
 struct Cell {
   const char* name;
   float motion_scale = 1.f;
@@ -104,6 +130,9 @@ struct Cell {
   bool axes = false;
   bool slow = false;
   bool sdr_greys = false;
+  Hud hud = Hud::NONE;  // MASK, LAYER: tw_fg_hud's frame
+  PanelConstants panel = {};
+  Menu menu = Menu::NONE;  // the last frame's
 };
 
 struct Answer {
@@ -134,7 +163,13 @@ int Child(char part, bool screen) {
   }
   const HANDLE copying = OpenEventW(EVENT_MODIFY_STATE | SYNCHRONIZE, FALSE, _wgetenv(L"RENODX_TW_TEST_PRESENTS_EVENT"));
   const std::wstring folder = _wgetenv(L"RENODX_TW_TEST_PRESENTS");
-  const uint32_t backend = (part == 'f' ? bridge_api::FG_BACKEND_FSR : part == 'x' ? bridge_api::FG_BACKEND_XESS : bridge_api::FG_BACKEND_DLSS);
+  const bool automatic = part == 'a' || part == 'b';
+  // sl::Result's eErrorOSDisabledHWS and eErrorNoSupportedAdapterFound; the helper gets it with this process's variables.
+  if (automatic) SetEnvironmentVariableW(L"RENODX_TW_TEST_FG_DLSS_REFUSED", (part == 'a' ? L"4" : L"6"));
+  const uint32_t backend = (automatic                      ? bridge_api::FG_BACKEND_AUTO
+                            : (part == 'f' || part == 'h') ? bridge_api::FG_BACKEND_FSR
+                            : part == 'x'                  ? bridge_api::FG_BACKEND_XESS
+                                                           : bridge_api::FG_BACKEND_DLSS);
   int failures = 0;
   const auto check = [&](bool passed, const std::string& what) {
     std::printf("%s: %c %s\n", (passed ? "PASS" : "FAIL"), part, what.c_str());
@@ -152,7 +187,8 @@ int Child(char part, bool screen) {
     return (failures == 0 ? judged : 1);
   };
 
-  ComPtr<ID3D11ComputeShader> draw_picture, draw_guides, draw_misses;
+  ComPtr<ID3D11ComputeShader> draw_picture, draw_guides, draw_misses, draw_hud;
+  device->CreateComputeShader(SCENE_HUD, sizeof(SCENE_HUD), nullptr, &draw_hud);
   device->CreateComputeShader(SCENE_PICTURE, sizeof(SCENE_PICTURE), nullptr, &draw_picture);
   device->CreateComputeShader(SCENE_GUIDES, sizeof(SCENE_GUIDES), nullptr, &draw_guides);
   device->CreateComputeShader(SCENE_MISSES, sizeof(SCENE_MISSES), nullptr, &draw_misses);
@@ -179,6 +215,7 @@ int Child(char part, bool screen) {
   };
   const ComPtr<ID3D11Buffer> scene_buffer = constant_buffer(sizeof(SceneConstants));
   const ComPtr<ID3D11Buffer> share_buffer = constant_buffer(16);
+  const ComPtr<ID3D11Buffer> panel_buffer = constant_buffer(sizeof(PanelConstants));
   const Texture picture = make(WIDTH, HEIGHT, DXGI_FORMAT_R10G10B10A2_UNORM);
   const Texture hudless = make(WIDTH, HEIGHT, DXGI_FORMAT_R10G10B10A2_UNORM);
   const Texture misses = make(WIDTH / 2, HEIGHT / 2, DXGI_FORMAT_R32G32B32A32_FLOAT);
@@ -236,6 +273,18 @@ int Child(char part, bool screen) {
     context->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
     context->ClearState();
   };
+  // tw_fg_hud's frame into `picture`, its scene alone into `hudless`, the panel's opacity into `opacity` (null: not kept).
+  const auto dispatch_hud = [&](const SceneConstants& constants, const PanelConstants& panel, ID3D11UnorderedAccessView* opacity) {
+    context->UpdateSubresource(scene_buffer.Get(), 0, nullptr, &constants, 0, 0);
+    context->UpdateSubresource(panel_buffer.Get(), 0, nullptr, &panel, 0, 0);
+    const std::array<ID3D11Buffer*, 2> buffers = {scene_buffer.Get(), panel_buffer.Get()};
+    const std::array<ID3D11UnorderedAccessView*, 6> outputs = {picture.uav.Get(), nullptr, nullptr, nullptr, hudless.uav.Get(), opacity};
+    context->CSSetShader(draw_hud.Get(), nullptr, 0);
+    context->CSSetConstantBuffers(0, static_cast<UINT>(buffers.size()), buffers.data());
+    context->CSSetUnorderedAccessViews(0, static_cast<UINT>(outputs.size()), outputs.data(), nullptr);
+    context->Dispatch(WIDTH / 8, HEIGHT / 8, 1);
+    context->ClearState();
+  };
   const auto read = [&](ID3D11Texture2D* source, auto take) {
     D3D11_TEXTURE2D_DESC desc = {};
     source->GetDesc(&desc);
@@ -251,10 +300,14 @@ int Child(char part, bool screen) {
     for (UINT y = 0; y < desc.Height; ++y) take(y, static_cast<const uint8_t*>(mapped.pData) + (size_t{y} * mapped.RowPitch));
     context->Unmap(staging.Get(), 0);
   };
-  const auto exact = [&](const SceneConstants& constants, int half) {
-    dispatch(draw_picture.Get(), constants, {hudless.uav.Get()}, WIDTH, HEIGHT, half);
+  const auto exact = [&](const SceneConstants& constants, int half, const Cell& cell) {
+    if (cell.hud != Hud::NONE) {
+      dispatch_hud(constants, cell.panel, nullptr);
+    } else {
+      dispatch(draw_picture.Get(), constants, {picture.uav.Get()}, WIDTH, HEIGHT, half);
+    }
     Picture result(size_t{WIDTH} * HEIGHT);
-    read(hudless.texture.Get(), [&](UINT y, const uint8_t* row) { std::memcpy(result.data() + (size_t{y} * WIDTH), row, WIDTH * 4); });
+    read(picture.texture.Get(), [&](UINT y, const uint8_t* row) { std::memcpy(result.data() + (size_t{y} * WIDTH), row, WIDTH * 4); });
     return result;
   };
 
@@ -268,7 +321,10 @@ int Child(char part, bool screen) {
   const auto present = [&](const Cell& cell, SceneConstants constants, int half, int frame, bool reset, bool copy) {
     MSG message;
     while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
-    if (!bridge_api::Prepare(device.Get(), WIDTH, HEIGHT, false, false, DXGI_FORMAT_R10G10B10A2_UNORM, false, upscaler, backend, 0u, false, {.fg_haze = true})) return false;
+    if (!bridge_api::Prepare(device.Get(), WIDTH, HEIGHT, false, false, DXGI_FORMAT_R10G10B10A2_UNORM, false, upscaler, backend, 0u, false,
+                             {.fg_haze = true, .fg_hud_alpha = cell.hud == Hud::LAYER})) {
+      return false;
+    }
     const UINT render_width = WIDTH >> half, render_height = HEIGHT >> half;
     constants.render[0] = static_cast<float>(render_width);
     constants.render[1] = static_cast<float>(render_height);
@@ -276,9 +332,13 @@ int Child(char part, bool screen) {
     constants.depth_turned = (cell.depth_turned ? 1.f : 0.f);
     bridge_api::BeforeSharedWrites(context.Get());
     dispatch(draw_guides.Get(), constants, {nullptr, bridge_api::bridge.depth.uav.Get(), bridge_api::bridge.motion.uav.Get()}, render_width, render_height, half);
-    dispatch(draw_picture.Get(), constants, {picture.uav.Get()}, WIDTH, HEIGHT, half);
-    constants.marker[0] = -1000.f;
-    dispatch(draw_picture.Get(), constants, {hudless.uav.Get()}, WIDTH, HEIGHT, half);
+    if (cell.hud != Hud::NONE) {
+      dispatch_hud(constants, cell.panel, (cell.hud == Hud::LAYER ? bridge_api::bridge.fg_hud_alpha.uav.Get() : nullptr));
+    } else {
+      dispatch(draw_picture.Get(), constants, {picture.uav.Get()}, WIDTH, HEIGHT, half);
+      constants.marker[0] = -1000.f;
+      dispatch(draw_picture.Get(), constants, {hudless.uav.Get()}, WIDTH, HEIGHT, half);
+    }
     context->CopyResource(bridge_api::bridge.fg_frame.Get(), picture.texture.Get());
     context->CopyResource(bridge_api::bridge.fg_hudless.Get(), hudless.texture.Get());
     bool haze = false;
@@ -326,6 +386,12 @@ int Child(char part, bool screen) {
                                         .view_to_clip = {FOCAL * RATIO, 0, 0, 0, 0, FOCAL, 0, 0, 0, 0, DEPTH_SCALE, 1, 0, 0, -DEPTH_SCALE, 0},
                                         .camera = {x, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1}, .near_plane = 1.f, .far_plane = 2000.f};
     request.haze = haze;
+    request.hud_alpha = cell.hud == Hud::LAYER;
+    if (copy && cell.menu != Menu::NONE) {
+      request.inputs = false;
+      request.hudless = cell.menu == Menu::WITH_HUDLESS;
+      request.hud_alpha = false;
+    }
     request.view_projection = request.view_to_clip;
     request.view_projection[12] = -x * request.view_to_clip[0];
     request.previous_view_projection = request.view_projection;
@@ -346,30 +412,15 @@ int Child(char part, bool screen) {
     context->Flush();
     return shown;
   };
-  const auto run = [&](const Cell& cell, int half) {
-    SceneConstants constants = {.bent = cell.haze};
-    const auto at = [&](float time) {
-      SceneConstants moment = constants;
-      moment.time = time;
-      if (cell.marker) {
-        moment.marker[0] = 700.f + (time * 40.f);
-        moment.marker[1] = 500.f;
-      }
-      if (cell.sdr_greys) moment.flat_grey = (time > FRAMES - 1.5f ? 0.7f : 0.3f);
-      if (cell.cut && time > FRAMES - 1.5f) {
-        moment.seed = 1.7f;
-        moment.box_start[0] = 2600.f;
-      }
-      return moment;
-    };
-    Answer answer;
+  // FRAMES frames of `cell`; the pictures shown of the last one, at most two (none: a frame was not presented).
+  const auto play = [&](const Cell& cell, int half, const auto& at) {
     for (int frame = 0; frame < FRAMES; ++frame) {
       const bool last = frame == FRAMES - 1;
       if (last) Sleep(150);  // the frames before are all shown
       // The first frame waits for a new chain (SDR and HDR10 have one each).
       const ULONGLONG begun = GetTickCount64();
       while (!present(cell, at(static_cast<float>(frame)), half, frame, frame == 0 || (last && cell.cut_reset), last)) {
-        if (frame != 0 || !helper_runs() || GetTickCount64() - begun > 15000) return answer;
+        if (frame != 0 || !helper_runs() || GetTickCount64() - begun > 15000) return std::vector<Picture>{};
         Sleep(30);
       }
       Sleep(cell.slow ? 120 : 45);
@@ -392,9 +443,29 @@ int Child(char part, bool screen) {
       shown.push_back(std::move(taken_picture));
     }
     ResetEvent(copying);
-    const Picture now = exact(at(FRAMES - 1.f), half);
-    const Picture before = exact(at(FRAMES - 2.f), half);
-    const Picture middle = exact(at(FRAMES - 1.49f - 0.01f), half);
+    return shown;
+  };
+  const auto run = [&](const Cell& cell, int half) {
+    SceneConstants constants = {.bent = cell.haze};
+    const auto at = [&](float time) {
+      SceneConstants moment = constants;
+      moment.time = time;
+      if (cell.marker) {
+        moment.marker[0] = 700.f + (time * 40.f);
+        moment.marker[1] = 500.f;
+      }
+      if (cell.sdr_greys) moment.flat_grey = (time > FRAMES - 1.5f ? 0.7f : 0.3f);
+      if (cell.cut && time > FRAMES - 1.5f) {
+        moment.seed = 1.7f;
+        moment.box_start[0] = 2600.f;
+      }
+      return moment;
+    };
+    Answer answer;
+    std::vector<Picture> shown = play(cell, half, at);
+    const Picture now = exact(at(FRAMES - 1.f), half, cell);
+    const Picture before = exact(at(FRAMES - 2.f), half, cell);
+    const Picture middle = exact(at(FRAMES - 1.49f - 0.01f), half, cell);
     const auto mean = [&](const Picture& a, const Picture& b) {
       double sum = 0.;
       for (size_t index = 0; index < a.size(); index += 7) sum += Difference(a[index], b[index]);
@@ -480,6 +551,91 @@ int Child(char part, bool screen) {
     Sleep(30);
   }
   place_left_out = false;
+  if (automatic) {
+    const std::string status = bridge_api::FrameGenerationStatus();
+    std::printf("  status: %s\n", status.c_str());
+    check(bridge_api::FrameGenerationBackend() == bridge_api::FG_BACKEND_FSR, "Auto runs FSR's");
+    check((status.find("For DLSS" + std::string(part == 'a' ? ": turn on Hardware-accelerated GPU Scheduling" : "")) != std::string::npos) == (part == 'a'),
+          (part == 'a' ? "GPU scheduling off: the line names it" : "a GPU without DLSS Frame Generation: no word of it"));
+    return finish(0);
+  }
+  if (part == 'h') {
+    constexpr std::array<float, 4> BROWN = {0.35f, 0.2f, 0.1f, 0.3f};
+    constexpr std::array<float, 4> SOLID = {0.35f, 0.2f, 0.1f, 1.f};
+    constexpr std::array<float, 4> BLACK_DEEP = {0.f, 0.f, 0.f, 0.8f};
+    constexpr std::array<float, 4> BLACK_HALF = {0.f, 0.f, 0.f, 0.5f};
+    const auto at = [](float time) {
+      // The box stands beside the panel.
+      return SceneConstants{.time = time, .box_step = {0.f, 0.f}, .box_start = {3200.f, 300.f}, .box_half = {200.f, 150.f}};
+    };
+    const auto largest = [](const Picture& a, const Picture& b) {
+      int most = 0;
+      for (size_t index = 0; index < a.size(); ++index) {
+        for (int shift = 0; shift < 30; shift += 10) most = std::max(most, std::abs(static_cast<int>((a[index] >> shift) & 1023u) - static_cast<int>((b[index] >> shift) & 1023u)));
+      }
+      return most;
+    };
+    // The generated frame's mean error over the panel; negative: none came. The rendered one is judged at once.
+    const auto error = [&](const Cell& cell) {
+      const std::vector<Picture> shown = play(cell, 0, at);
+      if (shown.size() < 2) {
+        check(false, std::string(cell.name) + ": " + std::to_string(shown.size()) + " pictures shown (2); " + bridge_api::FrameGenerationStatus());
+        return -1.;
+      }
+      const int frame_off = largest(shown.back(), exact(at(FRAMES - 1.f), 0, cell));
+      check(frame_off <= 1, std::string(cell.name) + (cell.hud == Hud::LAYER ? ", layer" : ", mask") + ": the rendered frame off by " + std::to_string(frame_off) + " steps at most (1)");
+      const Picture middle = exact(at(FRAMES - 1.5f), 0, cell);
+      double sum = 0.;
+      for (UINT y = PANEL[1]; y < PANEL[3]; ++y) {
+        for (UINT x = PANEL[0]; x < PANEL[2]; ++x) sum += Difference(shown.front()[(size_t{y} * WIDTH) + x], middle[(size_t{y} * WIDTH) + x]);
+      }
+      return sum / (static_cast<double>(PANEL[2] - PANEL[0]) * (PANEL[3] - PANEL[1]));
+    };
+    play({.name = "first", .hud = Hud::LAYER}, 0, at);  // the first after a start is not judged
+    const double bare = error({.name = "no panel", .hud = Hud::LAYER});
+    const double turned = error({.name = "motion turned", .motion_scale = -1.f, .hud = Hud::LAYER});
+    check(bare >= 0. && turned >= 3. * bare, "the motion turned: " + std::to_string(turned / bare) + " x (3), no panel " + std::to_string(bare));
+    struct Row {
+      const char* name;
+      std::array<float, 4> colour;
+      uint32_t as_game;
+      double bar;  // 0: solid's
+    };
+    constexpr std::array<Row, 6> ROWS = {{{"T3a brown 30 %, in the signal", BROWN, 0, 0.5},
+                                          {"T3a brown 30 %, as the game", BROWN, 1, 0.5},
+                                          {"T3b black 80 %, in the signal", BLACK_DEEP, 0, 0.5},
+                                          {"T3c black 50 %, as the game", BLACK_HALF, 1, 0.75},
+                                          {"T3d solid, in the signal", SOLID, 0, 0.},
+                                          {"T3d solid, as the game", SOLID, 1, 0.}}};
+    // An arm at a time: the other one is a new set and a new chain.
+    std::array<std::array<double, ROWS.size()>, 2> errors = {};
+    for (const Hud arm : {Hud::LAYER, Hud::MASK}) {
+      if (arm == Hud::MASK) play({.name = "first", .hud = arm}, 0, at);
+      for (size_t index = 0; index < ROWS.size(); ++index) {
+        errors[arm == Hud::LAYER ? 0 : 1][index] = error({.name = ROWS[index].name, .hud = arm, .panel = {.colour = ROWS[index].colour, .as_game = ROWS[index].as_game}});
+      }
+      // Written every 30 presents: by now it is this arm's.
+      const std::string status = bridge_api::FrameGenerationStatus();
+      check((status.find("HUD laid over by its own opacity") != std::string::npos) == (arm == Hud::LAYER), (arm == Hud::LAYER ? "the layer's line: " : "the mask's line: ") + status);
+    }
+    for (size_t index = 0; index < ROWS.size(); ++index) {
+      const double layer = errors[0][index], mask = errors[1][index];
+      const bool came = layer >= 0. && mask >= 0.;
+      const std::string numbers = std::string(ROWS[index].name) + ": mask " + std::to_string(mask) + ", layer " + std::to_string(layer);
+      if (ROWS[index].bar != 0.) {
+        check(came && mask > bare && layer - bare <= ROWS[index].bar * (mask - bare), numbers + ", its part over E0 " + std::to_string((layer - bare) / (mask - bare)) + " (" + std::to_string(ROWS[index].bar) + ")");
+      } else {
+        check(came && layer <= mask + (1. / 1023.), numbers + " (the mask's + 1 step)");
+      }
+    }
+    for (const auto& [menu, what] : {std::pair{Menu::WITH_HUDLESS, "a menu's frame with a HUD-less image"}, std::pair{Menu::WITHOUT, "a menu's frame without one"}}) {
+      const Cell cell = {.name = what, .hud = Hud::LAYER, .panel = {.colour = BROWN, .as_game = 1}, .menu = menu};
+      const std::vector<Picture> shown = play(cell, 0, at);
+      const int off = (shown.empty() ? -1 : largest(shown.back(), exact(at(FRAMES - 1.f), 0, cell)));
+      check(shown.size() == 1 && off <= 1, std::string(what) + ": " + std::to_string(shown.size()) + " pictures shown (1), off by " + std::to_string(off) + " steps at most (1)");
+    }
+    return finish(0);
+  }
   if (part == 'd') {
     const auto row = [&](const Cell& cell) {
       Answer answer = run(cell, 0);
@@ -604,18 +760,23 @@ int main(int argc, char** argv) {
   std::wstring path(MAX_PATH, L'\0');
   path.resize(GetModuleFileNameW(nullptr, path.data(), MAX_PATH));
   const std::wstring folder = path.substr(0, path.find_last_of(L'\\') + 1);
-  const std::string wanted = (argc > 1 ? argv[1] : "fxd");
+  const std::string wanted = (argc > 1 ? argv[1] : std::string(PARTS));
   const bool screen = argc > 2 && std::strcmp(argv[2], "screen") == 0;
   int failed = 0;
   bool judged = true;
-  for (size_t index = 0; index < 3; ++index) {
-    const char part = "fxd"[index];
+  for (size_t index = 0; index < PARTS.size(); ++index) {
+    const char part = PARTS[index];
     if (wanted.find(part) == std::string::npos) continue;
     const std::wstring presents = folder + L"presents_" + static_cast<wchar_t>(part);
     CreateDirectoryW(presents.c_str(), nullptr);
     SetEnvironmentVariableW(L"RENODX_TW_TEST_PRESENTS", presents.c_str());
     SetEnvironmentVariableW(L"RENODX_TW_TEST_PRESENTS_EVENT", L"Local\\renodx_tw_fg_pictures");
     ResetEvent(copying);
+    if (!tw_test::PutHelperLogAway()) {
+      std::printf("FAIL: %c the helper of the run before still holds its log\n", part);
+      failed |= PART_BITS[index];
+      continue;
+    }
     std::wstring command = L"\"" + path + L"\" child " + static_cast<wchar_t>(part) + (screen ? L" screen" : L"");
     STARTUPINFOW startup = {.cb = sizeof(startup), .lpDesktop = (screen ? nullptr : desktop_name), .dwFlags = STARTF_USESTDHANDLES,
                             .hStdInput = GetStdHandle(STD_INPUT_HANDLE), .hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE), .hStdError = GetStdHandle(STD_ERROR_HANDLE)};
@@ -641,6 +802,10 @@ int main(int argc, char** argv) {
     std::ifstream file(log);
     std::stringstream text;
     text << file.rdbuf();
+    if (code != NOT_RUN && !tw_test::IsHelperLogOf(text.str(), child.dwProcessId)) {
+      std::printf("FAIL: %c the log is not this part's own helper's\n", part);
+      code = 1;
+    }
     if (text.str().find("] Fault ") != std::string::npos) {
       std::printf("FAIL: %c the helper crashed (helper_%c.log's last line)\n", part, part);
       code = 1;
@@ -661,7 +826,7 @@ int main(int argc, char** argv) {
     } else if (code == NOT_JUDGED) {
       judged = false;
     } else if (code != 0) {
-      failed |= 1 << index;
+      failed |= PART_BITS[index];
     }
   }
   CloseDesktop(desktop);

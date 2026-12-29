@@ -9,8 +9,10 @@ A leaf without a micromap, or with its solid parts unknown opaque, is a non-opaq
 1. No culled query over all the solids and leaves (instance mask 197, NO_GRASS_SMOKE) in any kernel, but the direct light's
    conservative ray (644: rt_di_*).
 2. Must fail 1: the control build's paths, bounce, reflections and SHaRC (640) and its trace (644).
+3. The flat soldiers' boxes: a loop that asks them does not pass over them, a ray that may meet them asks them, a ray among the
+   soldiers passes over them only where PASS_OVER says why, and each pass that lights by rays knows them.
 
-  python -I test\\tw_rt_visibility_kind\\check.py <build> <control build>   (exit 0: both hold)
+  python -I test\\tw_rt_visibility_kind\\check.py <build> <control build>   (exit 0: all hold)
 """
 import collections
 import pathlib
@@ -23,6 +25,37 @@ CULL_NON_OPAQUE = 128
 NO_GRASS_SMOKE = 197
 CONSERVATIVE = ('rt_di_',)
 FAULTY = ('rt_bounce', 'rt_path', 'rt_reflect', 'rt_reuse', 'rt_sharc_update', 'rt_trace')
+MEETS = re.compile(r'@dx\.op\.rayQuery_TraceRayInline\(i32 179, i32 (%\d+), %dx\.types\.Handle %\d+, i32 ([%\w.]+), i32 (\d+),')
+COMMITS_BOX = re.compile(r'@dx\.op\.rayQuery_CommitProceduralPrimitiveHit\(i32 183, i32 (%\d+),')
+SOLIDS, SKIP_TRIANGLES, SKIP_BOXES = 1, 256, 512
+KNOW_BOXES = ('rt_ao_half', 'rt_bounce', 'rt_di_shade', 'rt_fog', 'rt_gi_', 'rt_lights', 'rt_path', 'rt_pt_', 'rt_pt_primary', 'rt_reflect', 'rt_reuse',
+              'rt_sharc_update', 'rt_smoke_light', 'rt_trace')
+# the sun's rays with its own cards (rt_pt_primary: the trace's own sun part, rt_sun_pixel.hlsli), the smoke light's ray to the ground, and the
+# hit read again by its record
+PASS_OVER = ('rt_di_shade', 'rt_fog', 'rt_hit_', 'rt_late_sun', 'rt_probe', 'rt_pt_primary', 'rt_smoke_light', 'rt_trace')
+
+
+def boxes(listings, fault=''):
+  """The flat soldiers' boxes: what is wrong with a query, and the kernels whose rays meet them."""
+  wrong, knowing = [], set()
+  for stem, listing in listings.items():
+    for body in listing.split('\ndefine ')[1:]:
+      flags, masks = {query: int(value) for query, value in ALLOCATE.findall(body)}, collections.defaultdict(int)
+      for query, given, mask in MEETS.findall(body):
+        if not (given.isdigit() and int(given) & SKIP_BOXES): masks[query] |= int(mask)
+      commits = set(COMMITS_BOX.findall(body))
+      asked = {query for query in commits if masks[query] & SOLIDS}
+      if fault in ('skipped', 'passed'): flags.update({query: flags[query] | SKIP_BOXES for query in asked})
+      if fault in ('unasked', 'passed'): commits, asked = commits - asked, set()
+      if asked: knowing.add(stem)
+      for query, value in flags.items():
+        if query in commits and value & SKIP_BOXES: wrong.append(f'{stem}: a loop passes over the boxes it asks')
+        if query not in commits and not value & (SKIP_BOXES | SKIP_TRIANGLES) and masks[query] & SOLIDS:
+          wrong.append(f'{stem}: a ray meets boxes and does not know them')
+        if (query not in commits and value & (SKIP_BOXES | SKIP_TRIANGLES | CULL_NON_OPAQUE) == SKIP_BOXES and masks[query] & SOLIDS
+            and not stem.startswith(PASS_OVER)):
+          wrong.append(f'{stem}: a ray among the soldiers passes over their boxes')
+  return wrong, knowing
 
 
 def culled(folder):
@@ -47,6 +80,11 @@ print(f'1. {kernels} kernels with ray queries; culled over solids and leaves: {d
 missed = [name for name in FAULTY if not any(stem.startswith(name) for stem in was)]
 print(f'2. control build: {len(was)} kernels cull ({sum(was.values())} queries)')
 failures += [f'the control build does not show {name}*' for name in missed]
+listings = {header.stem: header.read_text(errors='replace').split('#endif', 1)[0] for header in sorted(pathlib.Path(sys.argv[1]).glob('*.h'))}
+wrong, knowing = boxes(listings)
+failures += wrong + [f'no kernel {name}* knows the flat soldiers' for name in KNOW_BOXES if not any(stem.startswith(name) for stem in knowing)]
+failures += [f'planted: boxes {fault}, nothing found' for fault in ('skipped', 'unasked', 'passed') if not boxes(listings, fault)[0]]
+print(f'3. {len(knowing)} kernels know the flat soldiers')
 for line in failures:
   print('FAIL ' + line)
 print('PASS' if not failures else f'{len(failures)} failure(s)')

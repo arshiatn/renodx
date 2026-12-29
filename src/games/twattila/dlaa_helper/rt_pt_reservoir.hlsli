@@ -329,8 +329,9 @@ void PtLightAnew(inout RTXDI_PTReservoir reservoir, RAB_Surface from, float2 lig
     ray.Direction = direction;
     ray.TMin = 0.f;
     ray.TMax = PT_REACH;
+    start_card = from.face.soldier - 1u;
     TRACE_SURFACE(query, ray)
-    const bool hit = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+    const bool hit = query.CommittedStatus() != COMMITTED_NOTHING;
     if (met == surfaces) {
       if (!hit) reservoir.radiance = throughput * PtLeavingSky(from, direction, RAB_SurfaceEvaluateBrdfPdf(from, direction)) * reservoir.odds;
       return;
@@ -339,12 +340,13 @@ void PtLightAnew(inout RTXDI_PTReservoir reservoir, RAB_Surface from, float2 lig
     PT_NOTE(leaving_way, (met == 0u) ? query.CommittedRayT() : pt_note_leaving_way)
     const uint record = query.CommittedInstanceID() + query.CommittedGeometryIndex();
     const SurfacePoint surface_point =
-        HitSurfacePoint(record, query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(), query.CommittedObjectToWorld3x4(), direction);
+        HitSurfacePoint(record, query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(), query.CommittedObjectToWorld3x4(), direction, HIT_CARD(query));
     PT_NOTE(met_cosine, abs(dot(direction, surface_point.face_normal)))
     // The haze on this part dims all behind it, as in the new path (RAB_PathTrace's `suffix_left`). Its own light is each frame's new
     // path's (rt_pt_initial.hlsl), never the reservoir's.
     throughput *= FogBetween(from.position, surface_point.position, false).left;
     from = PtHitSurface(surface_point.position, surface_point.face_normal, surface_point.error_scale, SurfaceTransmittance(SCENE_RECORD(record).z >> 16));
+    from.face.soldier = HIT_CARD(query) + 1u;
     from.albedo = HitAlbedo(from.position, from.normal);
   }
 }

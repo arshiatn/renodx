@@ -7,7 +7,8 @@
 // The ground's light that half see-through things borrow (src/games/twattila/borrowed_ground.hpp, R-3372), on the graphics card, by the module's own
 // calls: a sun draw kept, then the first half see-through draw that asks. The truth beside it is the light the picture holds of that ground, from
 // the programs that lay it there: the game's own two sun shaders on the same G-buffer, patched as the add-on patches them (its sun, its ambient
-// light), the game's own reflection pass (its environment, before that pass's blurs), the Light Bounce's composite, and the sums of the torches' and
+// light), the game's own reflection pass (its environment, before that pass's blurs; under NVIDIA's reflections ours, whose sky is filtered
+// by roughness), the Light Bounce's composite, and the sums of the torches' and
 // the reflection's pictures.
 //
 // Bars, written before the first run:
@@ -34,7 +35,7 @@
 //      or camera. A second ask in a frame gets the first one's answer without another pass; a present lets go of all that is the game's. Before the
 //      game's reflection pass has drawn, the ground mirrors the sun draw's cube, above the horizon alone. Without Ray Reconstruction the search
 //      gets RTX Remix's noise (which one it takes: tw_forward_light D3).
-// Eight frames (CASES) take the bars, one of them without the game's reflection pass: its sun draw lays the environment itself then; one with the two
+// Nine frames (CASES) take the bars, one of them without the game's reflection pass: its sun draw lays the environment itself then; one with the two
 // sun shaders of the game's shadows-off builds, whose skin keeps the plain occlusion. Then each planted fault (FAULTS: one place of the shader's text, or one wrong wire in what the module is handed) on
 // its own frame: its bar must fail there.
 // tests.exe <the game's shader dump> [compile]: 0 = every bar holds and every fault is caught; `compile` only fills the shader cache (no card).
@@ -222,10 +223,11 @@ struct Case {
   bool faces = true;             // the drawn triangles' normals are there
   bool reflection_pass = true;   // false: the game's Screen Space Reflections are off
   bool shadowless = false;       // the game's shadows are off: its other two sun shaders
+  bool filtered_sky = false;     // NVIDIA's screen-space reflections: the pass is ours and mirrors the sky filtered by roughness
 };
 constexpr float OCCLUSION_STRENGTH = 0.7f;
 constexpr std::array<UINT, 2> SMALLER = {192, 108};
-constexpr std::array<Case, 8> CASES = {{
+constexpr std::array<Case, 9> CASES = {{
     {.name = "Ray Reconstruction", .view = SMALLER, .ray_reconstruction = true},
     {.name = "unified path tracing", .torches = false, .reflection_material = true, .own_environment = false, .ray_reconstruction = true},
     {.name = "NRD's pair", .view = SMALLER, .bounce_scale = 2, .bounce_resolved = true, .torches_shine = true, .reflection_whole = false, .own_environment = false, .reflection_lobe = true},
@@ -234,6 +236,7 @@ constexpr std::array<Case, 8> CASES = {{
     {.name = "the game's ambient light", .hdr = false, .bounce = false, .ambient_rule = {}, .reflection = false, .own_environment = false, .pass_occlusion = true},
     {.name = "the game's reflections off", .view = SMALLER, .bounce = false, .ambient_rule = {0.f, 1.f, 0.f, 0.f}, .reflection = false, .own_environment = false, .ray_reconstruction = true, .reflection_pass = false},
     {.name = "the game's shadows off, our ambient occlusion", .bounce = false, .ambient_rule = {0.f, 1.f, 0.f, 0.f}, .torches = false, .reflection = false, .own_environment = false, .shadowless = true},
+    {.name = "NVIDIA's screen-space reflections", .bounce = false, .ambient_rule = {0.f, 1.f, 0.f, 0.f}, .torches = false, .reflection = false, .filtered_sky = true},
 }};
 
 // The G-buffer and the camera, the same in every frame, and the frame's own pictures.
@@ -258,6 +261,7 @@ struct Scene {
   Texture traced_depth;
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> cubes;  // the sun draw's and the reflection pass's
   ComPtr<ID3D11ShaderResourceView> white_cube;
+  ComPtr<ID3D11ShaderResourceView> filtered_sky;  // no filter of `cubes`: another light at each level, with a share of the map
 };
 Scene scene;
 
@@ -275,10 +279,11 @@ double Colour(size_t pixel, size_t part) {
   return IsSkin(pixel) ? colour : colour * colour * (1. - Channel(1, pixel, 3));
 }
 
-// A cube whose light changes slowly over its directions, darker at each smaller level, `tone` its colours.
-ComPtr<ID3D11ShaderResourceView> Cube(const Float3& tone, bool even) {
-  constexpr UINT SIDE = 32;
-  constexpr UINT LEVELS = 6;
+// A cube whose light changes slowly over its directions, darker at each smaller level, `tone` its colours. `filtered`: with the levels of
+// sky_filter.hlsli, and in a the map's share.
+ComPtr<ID3D11ShaderResourceView> Cube(const Float3& tone, bool even, bool filtered = false) {
+  const UINT SIDE = (filtered ? 128 : 32);
+  const UINT LEVELS = (filtered ? 8 : 6);
   std::vector<std::vector<Float4>> levels;
   std::vector<D3D11_SUBRESOURCE_DATA> data;
   for (UINT face = 0; face < 6; ++face) {
@@ -292,7 +297,7 @@ ComPtr<ID3D11ShaderResourceView> Cube(const Float3& tone, bool even) {
         const Float3& way = ways[face];
         const float length = std::sqrt((way[0] * way[0]) + (way[1] * way[1]) + (way[2] * way[2]));
         const auto light = [&](size_t part) { return even ? 1.f : tone[part] * (1.f + (0.5f * way[part] / length)) / (1.f + (0.2f * level)); };
-        texels.push_back({light(0), light(1), light(2), 1.f});
+        texels.push_back({light(0), light(1), light(2), (filtered ? 0.5f - (0.3f * way[1] / length) + (0.02f * level) : 1.f)});
       }
     }
   }
@@ -409,6 +414,7 @@ void MakeScene() {
        "the depth's views");
   scene.cubes = {Cube({0.5f, 0.7f, 1.1f}, false), Cube({1.3f, 0.4f, 0.2f}, false)};
   scene.white_cube = Cube({}, true);
+  scene.filtered_sky = Cube({0.3f, 1.2f, 0.8f}, false, true);
 }
 
 // The camera: right, up and forward, an endless far plane.
@@ -547,6 +553,7 @@ struct SunShader {
   ComPtr<ID3D11PixelShader> pixel;
 };
 SunShader reflection_shader = {.row = {.shader_hash = 0x66006BEA}};  // the game's own reflection pass
+ComPtr<ID3D11PixelShader> our_reflection_shader;                     // the add-on's in its place
 // The ground's and its skin twin; then the two of the shadows-off builds.
 std::array<SunShader, 4> sun_shaders = {{
     {.row = {.shader_hash = 0xC64DB947, .standard = true, .ao_slot = 4}},
@@ -580,6 +587,7 @@ void LoadShaders(const std::filesystem::path& dump) {
     Need(!bytes.empty() && SUCCEEDED(D3DReflect(bytes.data(), bytes.size(), IID_PPV_ARGS(reflection_shader.reflection.GetAddressOf())))
              && SUCCEEDED(device->CreatePixelShader(bytes.data(), bytes.size(), nullptr, reflection_shader.pixel.GetAddressOf())),
          "the reflection pass's shader is in the dump");
+    Need(SUCCEEDED(device->CreatePixelShader(__0x66006BEA.data(), __0x66006BEA.size(), nullptr, our_reflection_shader.GetAddressOf())), "the reflection pass's own shader");
   }
   constexpr std::string_view VERTICES = R"(
 void FullScreen(uint id : SV_VertexID, out float4 position : SV_Position) { position = float4((id == 1u) ? 3.f : -1.f, (id == 2u) ? -3.f : 1.f, 0.f, 1.f); }
@@ -788,10 +796,18 @@ void BindSunDraw(const Case& options, const Frame& frame, const SunShader& shade
   if (shader.row.shader_hash == reflection_shader.row.shader_hash && options.pass_occlusion) {
     context->PSSetShaderResources(46, 1, frame.pass_occlusion.srv.GetAddressOf());
   }
+  const bool ours_reflects = options.filtered_sky && shader.row.shader_hash == reflection_shader.row.shader_hash;
+  if (ours_reflects) {
+    namespace nvidia = twattila::ssr_nvidia::internal;
+    constexpr std::array<uint32_t, 4> FLAGS = {0, 0, 1, 0};  // ssr_nvidia.hpp OnReflectionDraw's
+    context->PSSetConstantBuffers(nvidia::FLAGS_SLOT, 1, Constants(FLAGS.data(), sizeof(FLAGS)).GetAddressOf());
+    context->PSSetShaderResources(nvidia::SKY_SLOT, 1, scene.filtered_sky.GetAddressOf());
+    context->PSSetSamplers(nvidia::CHAIN_SAMPLER_SLOT, 1, Sampler(D3D11_FILTER_MIN_MAG_MIP_LINEAR).GetAddressOf());
+  }
   const std::array<ID3D11ShaderResourceView*, 3> ours = {frame.visibility.srv.Get(), (options.tint ? frame.tint.srv.Get() : nullptr), frame.ambient_rule.srv.Get()};
   context->PSSetShaderResources(twattila::screen_space_shadows::internal::MASK_SLOT, static_cast<UINT>(ours.size()), ours.data());
   context->VSSetShader(full_screen.Get(), nullptr, 0);
-  context->PSSetShader(shader.pixel.Get(), nullptr, 0);
+  context->PSSetShader((ours_reflects ? our_reflection_shader : shader.pixel).Get(), nullptr, 0);
 }
 
 std::vector<Float4> DrawSun(const Case& options, const Frame& frame, const SunShader& shader, const Sunlight& sunlight, ID3D11ShaderResourceView* cube, ID3D11ShaderResourceView* occlusion) {
@@ -1060,7 +1076,11 @@ ground::Loan Borrow(const Case& options, const Frame& frame, const Fault& fault,
   if (options.reflection_pass) {
     BindSunDraw(options, frame, reflection_shader, {}, scene.cubes[options.own_environment ? 1 : 0].Get(), frame.occlusion.srv.Get());
     context->SetPredication(game.predicate.Get(), FALSE);
+    auto& nvidia = twattila::ssr_nvidia::internal::runtime;  // as its OnReflectionDraw leaves it for the draw
+    nvidia.drawing = options.filtered_sky;
+    nvidia.sky_view = scene.filtered_sky;
     ground::OnGroundLight(context.Get());
+    nvidia.drawing = false;
   }
   context->SetPredication(nullptr, FALSE);
   handed = HandedOf(options, frame);
@@ -1316,8 +1336,10 @@ std::vector<Fault> Faults() {
       {.name = "the reflectivity on a light that has it", .frame = 1, .bar = 1, .from = "traced.a > 1.75f", .to = "traced.a > 2.75f"},
       {.name = "the reflection on the skin too", .frame = 0, .bar = 1, .from = "(stencil & 15u) == TW_POINT_LIGHT_SLM", .to = "stencil != 0u"},
       {.name = "the reflection's share not asked", .frame = 2, .bar = 1, .from = "traced_here ? saturate(traced.a) : 0.f;", .to = "traced_here ? 1.f : 0.f;"},
-      {.name = "the environment at a level of the roughness", .frame = 3, .bar = 1, .from = "Environment(mirrored, eye + place.xyz)", .to = "t_environment.SampleLevel(s_linear_clamp, mirrored, mirror.roughness * 8.f).rgb"},
+      {.name = "the environment at a level of the roughness", .frame = 3, .bar = 1, .from = "max(mirrored.y, 0.f), mirrored.z), 0.f)", .to = "max(mirrored.y, 0.f), mirrored.z), mirror.roughness * 8.f)"},
       {.name = "the map asked at the place from the eye", .frame = 3, .bar = 1, .from = "eye + place.xyz", .to = "place.xyz"},
+      {.name = "the filtered sky at the level of no roughness", .frame = 8, .bar = 1, .from = "at, GlossRoughness(surface.channel_1.w))", .to = "at, 0.f)"},
+      {.name = "the filtered sky's share of the map as the cube's", .frame = 8, .bar = 1, .from = "(ground_flags & GROUND_FILTERED_SKY) != 0u", .to = "ground_flags == 0xFFFFu"},
       {.name = "the ambient occlusion on what the rays left open", .frame = 2, .bar = 1, .from = "(traced_here ? 1.f : occlusion)", .to = "occlusion"},
       {.name = "light on the sky", .frame = 0, .bar = 3, .from = "lit ? 1.f : 0.f);", .to = "1.f);"},
       {.name = "light on water", .frame = 0, .bar = 3, .from = " && (uint(surface.channel_3.a * 255.f + 0.5f) & WATER_FLAG) == 0u", .to = ""},
@@ -1342,6 +1364,7 @@ std::vector<Fault> Faults() {
       {.name = "WIRE: the sun draw's cube where the reflection pass has another", .frame = 0, .bar = 1, .wire = [] { twattila::borrowed_ground::internal::reflection_pass.environment[0] = scene.cubes[0]; }},
       {.name = "WIRE: not told that the reflection pass has drawn", .frame = 3, .bar = 1, .wire = [] { twattila::borrowed_ground::internal::reflection_pass.drawn = false; }},
       {.name = "WIRE: the reflection pass's two buffers exchanged", .frame = 3, .bar = 1, .wire = [] { std::swap(twattila::borrowed_ground::internal::reflection_constants[0], twattila::borrowed_ground::internal::reflection_constants[1]); }},
+      {.name = "WIRE: the game's cube where the pass has the filtered sky", .frame = 8, .bar = 1, .wire = [] { twattila::borrowed_ground::internal::reflection_pass.environment[0] = scene.cubes[1]; }},
       {.name = "WIRE: the reflection pass's own occlusion not taken along", .frame = 5, .bar = 1, .wire = [] { twattila::borrowed_ground::internal::reflection_pass.occlusion.Reset(); }},
       {.name = "WIRE: how much of that occlusion counts not handed over", .frame = 5, .bar = 1, .wire = [] { handed.reflection_occlusion = 1.f; }},
       {.name = "WIRE: not told that the rays' limit is the lobe's", .frame = 2, .bar = 1, .wire = [] { handed.reflection_lobe = false; }},

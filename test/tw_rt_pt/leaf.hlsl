@@ -53,7 +53,7 @@ float PathLight(RayDesc ray, RAB_Surface surface, uint2 pixel) {
 #endif
   float first_distance;
   float3 first_normal;
-  const float3 came = PathRadiance(ray.Origin, ray.Direction, ray.TMax, 1.f, pixel, 0u, true, SHORT_GO_ON(false) first_distance, first_normal);
+  const float3 came = PathRadiance(ray.Origin, ray.Direction, ray.TMax, 0.f, 1.f, pixel, 0u, true, SHORT_GO_ON(false) first_distance, first_normal);
   return SumOf(came / HitColour(surface.position, surface.normal) * surface.albedo);
 }
 #endif

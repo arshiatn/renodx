@@ -1,4 +1,5 @@
-// DLSS Sharpness: NVIDIA Image Scaling's NVSharpen on hdr_to_screen's output (nis_sharpen.hpp, nis_sharpen.cs_5_0.hlsl; R-2382,
+// NVIDIA room: none: the pass reads a finished picture, no light; the measure is NVIDIA's own compiled shader.
+// DLSS / XeSS Sharpness: NVIDIA Image Scaling's NVSharpen on hdr_to_screen's output (nis_sharpen.hpp, nis_sharpen.cs_5_0.hlsl; R-2382,
 // C6-55) against NVIDIA's own shipped shaders (sl.nis NIS_shaders.h NIS_Sharpen_V0_H1_cs, HDR linear; _H0_, SDR) on what the
 // display shows of that frame, on the GPU at 3840 x 2160. Bars (12-21 21:0x and 21:4x; the frame's encoding, N7 and N8 12-22 00:1x
 // after the reviews: the sharpening ran before hdr_to_screen; each before its first run):
@@ -14,6 +15,8 @@
 //    the channels it changes. CONTROL: sharpened before hdr_to_screen (the first build's place): over 10 % past that.
 // N8 a lost device: nothing of the pass held; another device's end leaves it.
 // N9 a frame no shader can read (the 32-bit add-on's on an scRGB output): there sharpened as a readable one, byte for byte.
+// N11 (12-29, R-3799) the shaders for other makers' cards (nis_sharpen_256, nis_sharpen_sdr_256) against NVIDIA's pair, HDR and SDR,
+//    sharpness 0.25 and 1: the same bytes; their groups 256 x 1 x 1 threads, the others 128 x 1 x 1 [NV: NIS_Config.h:137-150].
 // CONTROL: NVIDIA's shader for SDR (H0) in place of H1: N1's compare must fail.
 #include <windows.h>
 #include <DirectXPackedVector.h>
@@ -263,10 +266,11 @@ int wmain(int argc, wchar_t** argv) {
   if (argc != 2) return 2;
   constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;
   if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION, &device, nullptr, &context))) return 2;
-  std::array<ComPtr<ID3DBlob>, 2> code;
+  constexpr std::array<const wchar_t*, 4> FILES = {L"nis_sharpen", L"nis_sharpen_sdr", L"nis_sharpen_256", L"nis_sharpen_sdr_256"};
+  std::array<ComPtr<ID3DBlob>, FILES.size()> code;
   for (size_t index = 0; index < code.size(); ++index) {
     ComPtr<ID3DBlob> errors;
-    const std::wstring file = std::wstring(argv[1]) + (index == 0 ? L"\\nis_sharpen.cs_5_0.hlsl" : L"\\nis_sharpen_sdr.cs_5_0.hlsl");
+    const std::wstring file = std::wstring(argv[1]) + L"\\" + FILES[index] + L".cs_5_0.hlsl";
     if (FAILED(D3DCompileFromFile(file.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code[index],
                                   &errors))) {
       std::printf("%s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "no shader");
@@ -275,6 +279,7 @@ int wmain(int argc, wchar_t** argv) {
   }
   const auto bytes = [&code](size_t index) { return std::span(static_cast<const uint8_t*>(code[index]->GetBufferPointer()), code[index]->GetBufferSize()); };
   const nis::Shaders shaders = {.linear = bytes(0), .encoded = bytes(1)};
+  const nis::Shaders other_makers = {.linear = bytes(2), .encoded = bytes(3)};
   // Edges in every direction, gradients and noise over 0 to 12.5 with a few wide colours (one channel below 0); as a frame at
   // gamma 2.2.
   Picture light(size_t{W} * H * 4);
@@ -299,13 +304,13 @@ int wmain(int argc, wchar_t** argv) {
   }
   auto& pass = nis::internal::state.pass;
   const auto sharpened = [&](const Picture& input, float sharpness, const ShaderInjectData& look, bool* ran,
-                             UINT bind_flags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET) {
+                             UINT bind_flags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, const nis::Shaders* pair = nullptr) {
     const auto frame = Upload(DXGI_FORMAT_R16G16B16A16_TYPELESS, input.data(), W * 8, bind_flags);
     constexpr D3D11_RENDER_TARGET_VIEW_DESC VIEW = {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D};
     ComPtr<ID3D11RenderTargetView> target;
     device->CreateRenderTargetView(frame.Get(), &VIEW, &target);
     context->OMSetRenderTargets(1, target.GetAddressOf(), nullptr);  // as at hdr_to_screen's draw
-    *ran = nis::Sharpen(context.Get(), frame.Get(), sharpness, look, shaders);
+    *ran = nis::Sharpen(context.Get(), frame.Get(), sharpness, look, (pair != nullptr ? *pair : shaders));
     ComPtr<ID3D11RenderTargetView> bound;
     ComPtr<ID3D11ComputeShader> compute;
     ComPtr<ID3D11UnorderedAccessView> uav;
@@ -364,6 +369,27 @@ int wmain(int argc, wchar_t** argv) {
       Check(ran && distance.past == 0 && distance.changed > encoded.size() / 20, text);
     }
   }
+  // N11. The pass keeps its shader while the size and the encoding stand: let go before each pair.
+  for (size_t index = 0; index < code.size(); ++index) {
+    ComPtr<ID3D11ShaderReflection> reflection;
+    std::array<UINT, 3> group = {};
+    if (SUCCEEDED(D3DReflect(code[index]->GetBufferPointer(), code[index]->GetBufferSize(), IID_PPV_ARGS(&reflection)))) reflection->GetThreadGroupSize(&group[0], &group[1], &group[2]);
+    const UINT asked = (index < 2 ? 128u : 256u);
+    Check(group == std::array<UINT, 3>{asked, 1, 1}, "N11 group size: " + std::to_string(group[0]) + " x " + std::to_string(group[1]) + " x " + std::to_string(group[2]) + ", asked " + std::to_string(asked));
+  }
+  for (const auto& [name, look] : {std::pair{"HDR", Look(3.f, 1.f, 100.f, 203.f, 1.f)}, std::pair{"SDR", Look(0.f, 2.f, 203.f, 100.f, 1.f)}}) {
+    for (const float sharpness : {0.25f, 1.f}) {
+      bool ran_other = false;
+      nis::Release();
+      const Picture nvidia = sharpened(picture, sharpness, look, &ran);
+      nis::Release();
+      const Picture other = sharpened(picture, sharpness, look, &ran_other, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, &other_makers);
+      size_t differ = 0;
+      for (size_t index = 0; index < other.size(); ++index) differ += (other[index] != nvidia[index]) ? 1 : 0;
+      Check(ran && ran_other && differ == 0 && nvidia != picture, std::string("N11 ") + name + ", sharpness " + std::to_string(sharpness) + ": 256 threads a group, " + std::to_string(differ) + " channels other than with 128");
+    }
+  }
+  nis::Release();
   // N7. A tone mapper's light, 1.0 the paper white.
   Picture toned = light;
   for (size_t index = 0; index < toned.size(); ++index) {

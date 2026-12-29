@@ -296,6 +296,18 @@ static_assert([] {
   return true;
 }());
 
+// Whether a layout's corner words are the mesh's own, whichever of its instances streams them: its rows turned none of them. Not asked of IMPOSTER and
+// BILLBOARD, whose words are the captured card's: nothing of theirs is placed.
+constexpr bool OwnCorners(Layout layout) {
+  return std::ranges::none_of(LAYOUT_INPUTS[static_cast<size_t>(layout)], [](const Input& input) {
+    return input.source == Source::VERTEX
+           && (input.turn == Turn::GRASS
+               || (input.turn == Turn::BY_ROWS && input.encoding != Encoding::FLOAT && input.encoding != Encoding::UNORM8 && input.encoding != Encoding::HALF));
+  });
+}
+static_assert(OwnCorners(Layout::RIGID) && OwnCorners(Layout::BLEND) && OwnCorners(Layout::BRANCH) && OwnCorners(Layout::LEAF) && OwnCorners(Layout::CAMPAIGN_TREE));
+static_assert(!OwnCorners(Layout::GRASS) && !OwnCorners(Layout::CAMPAIGN_VEGETATION));
+
 // The vertex inputs that the layouts' CODES, UNORM8 and HALF words are made of (rt_capture_*_values), with the formats those keep.
 struct PackedInput {
   Layout layout = Layout::NONE;

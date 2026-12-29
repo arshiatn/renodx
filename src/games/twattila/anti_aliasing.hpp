@@ -97,6 +97,10 @@ enum class Method : uint8_t {
 // An upscaler in the helper: the same frame path, textures, jitter, render scale and object motion for all.
 constexpr bool Upscales(Method method) { return method >= Method::DLAA; }
 
+// The upscalers the host's sharpener (InstallSharpener) runs behind [NV: NRD-Sample a4f1be9 NRDSample.cpp:794-800, 3998-4026: NIS on
+// DLSS's, XeSS's or FSR's result]. Not FSR here: it brings AMD's own (RCAS), a second one would sharpen twice.
+constexpr bool HostSharpens(Method method) { return method == Method::DLAA || method == Method::XESS; }
+
 // A method that jitters the main view's camera and keeps its camera and depth each frame: SMAA T2x, TAA, an upscaler.
 constexpr bool Temporal(Method method) {
   return method == Method::SMAA_T2X || method == Method::TAA || Upscales(method);
@@ -145,7 +149,7 @@ struct SceneReaders {
 // surface (surface_export.hpp), set before the device's objects are made; empty: none do.
 static std::span<const uint8_t> surface_guides_shader = {};
 // aa_rr_guides_last.cs_5_0.hlsl, a host's whose fog lies in the picture Ray Reconstruction gets (64-bit Attila): that fog over
-// its two colour guides too. Empty: they stay.
+// its two colour guides too, and Settings::shine_detail. Empty: they stay.
 static std::span<const uint8_t> last_guides_shader = {};
 // Its test switches, read once. RENODX_TW_RR_FOG_GUIDES=1: the fog, until test F has passed, then on for all (0: the guides without it [NV: RTX
 // Remix's and the glTF renderer's]). RENODX_TW_RR_GRAY_GUIDES=1: the forest's bright and gray guide.
@@ -173,6 +177,8 @@ static std::span<const uint8_t> depth_change_shader = {};
 constexpr uint32_t SHINE_MARKS_NONE = 0;
 constexpr uint32_t SHINE_MARKS_NVIDIA = 1;  // no F0
 constexpr uint32_t SHINE_MARKS_GAME = 2;    // the game's own factor is 0
+constexpr uint32_t SHINE_MARKS_FAINT = 3;   // no F0, or a shine of at most 1 %
+constexpr uint32_t SHINE_MARKS_SHARE = 4;   // no F0, or a shine under 0.5 % of all the surface reflects
 // Settings::water_guide's values, aa_rr_guides' g_water_guide (its comment says what each writes).
 constexpr uint32_t WATER_GUIDE_NVIDIA = 0;
 constexpr uint32_t WATER_GUIDE_CONSTANT = 1;
@@ -193,7 +199,7 @@ struct Settings {
   float history_weight = 0.9f;   // TAA: the history's share each frame
   float sharpening = 0.25f;      // TAA, SMAA T2x
   float fsr_sharpness = 0.f;     // FSR's RCAS, 0-1 (0: off)
-  float dlss_sharpness = 0.f;    // DLSS's, by the host's sharpener (InstallSharpener), 0-1 (0: off)
+  float dlss_sharpness = 0.f;    // DLSS's and XeSS's, by the host's sharpener (InstallSharpener), 0-1 (0: off)
   uint32_t dlaa_preset = 0;      // DLAA: NVSDK_NGX_DLSS_Hint_Render_Preset (0: NVIDIA's)
   float render_scale = 1.f;      // DLAA below 1: DLSS (the 3D image drawn at this fraction of the display's size)
   bool effects_at_output = true;  // DLSS: the effects' resolutions follow the render scale (frame_history::effect_share)
@@ -271,13 +277,16 @@ struct Settings {
   bool reflection_squared_lobe = false;
   // Attila 64: the guides' roughness by the highlight of the game's own torch look instead (rt_scene Configure).
   bool game_shine = false;
-  // Ray Reconstruction's specular guide on water: WATER_GUIDE_NVIDIA (the DLSS-RR guide's, Attila 64's default) or
-  // WATER_GUIDE_CONSTANT (the add-ons without its row).
+  // Ray Reconstruction's specular guide on water: WATER_GUIDE_NVIDIA (the DLSS-RR guide's, what Attila 64 sends) or
+  // WATER_GUIDE_CONSTANT (the other add-ons).
   uint32_t water_guide = WATER_GUIDE_CONSTANT;
   // Ray Reconstruction gets the lit scene without what is see-through too, before the tone mapper (ColorBefore) [NV: DLSS-RR
   // Integration Guide 310.9.16 3.4.11, "Color Before Transparency", for its presets Default, E and F]. Needs
   // InstallColorBefore.
   bool color_before_transparency = false;
+  // Ray Reconstruction's shine guide times RTX Remix's roughness factor (aa_rr_guides_last.cs_5_0.hlsl): sharper where the roughness changes, against
+  // NVIDIA's own guide [NV: DLSS-RR Integration Guide 310.9.16 3.4.2]. Needs last_guides_shader.
+  bool shine_detail = false;
   uint32_t frame_generation = 0;           // DLAA / DLSS: frames shown per rendered frame (2-6; 1 Dynamic; 0 off: frame_generation.hpp)
   uint32_t frame_backend = dlaa_bridge::FG_BACKEND_DLSS;  // which makes them
   uint32_t reflex = 0;        // NVIDIA Reflex: 0 off, 1 on, 2 on + boost (with frame generation: on whatever this is)
@@ -1659,18 +1668,17 @@ inline bool PrepareDevice(ID3D11Device* device) {
     objects = {};
     objects.device = device;
   } else {
-    if (!surface_guides_shader.empty() && !compute(surface_guides_shader, &objects.rr_surface_guides)) {
-      // It reads the guides it writes, which a D3D11 card may not offer [Microsoft: D3D11.3 functional specification, typed UAV load].
-      renodx::utils::log::i("[Total War] Anti-aliasing: Ray Reconstruction gets no surface of what fades here (its shader was refused).");
-    }
-    // Not one of the above: it reads what it writes. A card without such loads refuses it, and the guides' format is asked for by itself:
+    // Not of the above: these two read what they write. A card without such loads refuses them, and the guides' format is asked for by itself:
     // it is not in the set that comes with them [Microsoft: "Typed unordered access view (UAV) loads", D3D11: "optionally and individually"].
     D3D11_FEATURE_DATA_FORMAT_SUPPORT2 guide = {.InFormat = DXGI_FORMAT_R11G11B10_FLOAT};
+    const bool loads_guides = SUCCEEDED(device->CheckFeatureSupport(D3D11_FEATURE_FORMAT_SUPPORT2, &guide, sizeof(guide)))
+                              && (guide.OutFormatSupport2 & D3D11_FORMAT_SUPPORT2_UAV_TYPED_LOAD) != 0;
+    if (!surface_guides_shader.empty() && (!loads_guides || !compute(surface_guides_shader, &objects.rr_surface_guides))) {
+      renodx::utils::log::i("[Total War] Anti-aliasing: Ray Reconstruction gets no surface of what fades here (its shader was refused).");
+    }
     if (!last_guides_shader.empty()
-        && (FAILED(device->CheckFeatureSupport(D3D11_FEATURE_FORMAT_SUPPORT2, &guide, sizeof(guide)))
-            || (guide.OutFormatSupport2 & D3D11_FORMAT_SUPPORT2_UAV_TYPED_LOAD) == 0
-            || FAILED(device->CreateComputeShader(last_guides_shader.data(), last_guides_shader.size(), nullptr, objects.rr_last_guides.ReleaseAndGetAddressOf())))) {
-      renodx::utils::log::i("[Total War] Anti-aliasing: this GPU can not read a texture while it writes it: no fog in Ray Reconstruction's guides.");
+        && (!loads_guides || FAILED(device->CreateComputeShader(last_guides_shader.data(), last_guides_shader.size(), nullptr, objects.rr_last_guides.ReleaseAndGetAddressOf())))) {
+      renodx::utils::log::i("[Total War] Anti-aliasing: this GPU can not read a texture while it writes it: no fog and no Shine Detail in Ray Reconstruction's guides.");
     }
   }
   return made;
@@ -2601,10 +2609,13 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
     // looks cloth's colour up in them: rt_core.hpp TraceTakesGuides has them written before it.
     // Where this frame's shared paths brought what the mirrors show, the helper paints that into the guides (rr_psr.hlsl), so it runs this
     // pass itself behind it (rr_guides.hpp): never both.
+    // Before the fog RTX Remix's roughness factor, over the shine guide alone. The rays read that one only in a request whose guides were written
+    // in its own frame (dlaa_bridge.h rt_guides), so before this pass: TraceTakesGuides needs nothing for it.
     dlaa_bridge::RayReconstruction reconstruction = {.preset = runtime.settings.ray_reconstruction_preset};
     const bool gray_guides = LastGuidesAsked().gray;
     const bool fogged = LastGuidesAsked().fogged && runtime.fog_numbers_frame == runtime.frame && dlaa_bridge::bridge.rt_sun.srv;
-    if (reconstruct && objects.rr_last_guides && (fogged || gray_guides)) {
+    const bool shine_detail = runtime.settings.shine_detail && !dlaa_bridge::bridge.rr_refused;
+    if (reconstruct && objects.rr_last_guides && (fogged || gray_guides || shine_detail)) {
       const auto& bridge = dlaa_bridge::bridge;
       const GuidesCamera guides_camera = {
           .inverse_view_projection = runtime.camera.inverse_view_projection,
@@ -2615,13 +2626,14 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
       if (bridge.unified_frame == UINT32_MAX) {
         native->UpdateSubresource(objects.guides_camera.Get(), 0, nullptr, &guides_camera, 0, 0);
         native->CSSetConstantBuffers(0, 1, objects.guides_camera.GetAddressOf());
-        bind(objects.rr_last_guides.Get(), {depth_view, (fogged ? bridge.rt_sun.srv.Get() : nullptr)},
+        bind(objects.rr_last_guides.Get(), {depth_view, (fogged ? bridge.rt_sun.srv.Get() : nullptr), (shine_detail ? bridge.roughness.srv.Get() : nullptr)},
              {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get()});
         native->Dispatch((input_width + 7) / 8, (input_height + 7) / 8, 1);
         bind(nullptr, {}, {});
         native->CSSetConstantBuffers(0, 1, objects.settings.GetAddressOf());
       } else {
-        reconstruction.last_guides = (fogged ? dlaa_bridge::RR_LAST_FOG : 0u) | (gray_guides ? dlaa_bridge::RR_LAST_GRAY : 0u);
+        reconstruction.last_guides = (fogged ? dlaa_bridge::RR_LAST_FOG : 0u) | (gray_guides ? dlaa_bridge::RR_LAST_GRAY : 0u)
+                                     | (shine_detail ? dlaa_bridge::RR_LAST_ROUGHNESS : 0u);
         std::memcpy(reconstruction.last_camera.data(), &guides_camera, sizeof(reconstruction.last_camera));
       }
     }
@@ -3646,12 +3658,12 @@ inline void OnTonemapDrawn(reshade::api::command_list* cmd_list) {
     }
   }
   if (later) {
-    // DLSS's result sharpened once a frame, on the picture as the display shows it (Attila's hdr_to_screen: the display's
-    // encoding, in HDR PsychoV), before the UI and the HUD-less image [NV: NIS_Scaler.h, Pipeline Placement and Color Space
-    // and Ranges: after tone mapping, an SDR picture after its OETF].
+    // DLSS's result or XeSS's sharpened once a frame, on the picture as the display shows it (Attila's hdr_to_screen: the
+    // display's encoding, in HDR PsychoV), before the UI and the HUD-less image [NV: NIS_Scaler.h, Pipeline Placement and
+    // Color Space and Ranges: after tone mapping, an SDR picture after its OETF].
     if (auto* const sharpen = internal::sharpener.load(std::memory_order_relaxed);
         sharpen != nullptr && runtime.sharpened_frame != runtime.frame && runtime.upscaled_frame == runtime.frame
-        && runtime.settings.method == Method::DLAA && runtime.settings.dlss_sharpness > 0.f && runtime.settings.debug_view == 0u) {
+        && HostSharpens(runtime.settings.method) && runtime.settings.dlss_sharpness > 0.f && runtime.settings.debug_view == 0u) {
       runtime.sharpened_frame = runtime.frame;
       sharpen(native, target.Get(), runtime.settings.dlss_sharpness);
     }
@@ -3660,7 +3672,7 @@ inline void OnTonemapDrawn(reshade::api::command_list* cmd_list) {
   frame_trace::Mark("anti-aliasing done");
 }
 
-// The host's sharpening of DLSS's result (Settings::dlss_sharpness, above 0 when it is called): the output of the pass after
+// The host's sharpening of DLSS's and XeSS's result (Settings::dlss_sharpness, above 0 when it is called): the output of the pass after
 // the tone mapper, in place.
 inline void InstallSharpener(void (*sharpen)(ID3D11DeviceContext* native, ID3D11Texture2D* frame, float sharpness)) {
   internal::sharpener.store(sharpen, std::memory_order_relaxed);
@@ -4353,7 +4365,7 @@ inline void TraceGuides(ID3D11DeviceContext* native, ID3D11ShaderResourceView* d
   const bool kept_this_frame = runtime.gbuffer_frame == runtime.frame;
   const bool check = runtime.guides_check_armed && !kept_this_frame;
   if (runtime.guides_check_armed && kept_this_frame) {
-    renodx::utils::log::i("[Total War] G-1: this frame traced at its sun light draws (no AO pass before them): nothing to check.");
+    renodx::utils::log::i("[Total War] G-1: this frame traced at its sun light draws, behind the game's decals, from the surface directions that Ray Reconstruction gets: nothing to check.");
   }
   runtime.guides_check_armed = false;
   dlaa_bridge::BeforeSharedWrites(native);

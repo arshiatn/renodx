@@ -77,6 +77,12 @@
 //    F12 a frame whose shared paths brought what the mirrors show: the helper gets the guides without the fog and lays it itself (dlaa_helper/
 //    rr_guides.hpp, tw_rr_psr): told so, with numbers by which this pass writes the very bytes it writes for the add-on; in no other frame.
 //    F11 DLSS 50 %. fog_time: the pass's GPU time, no bar. Each with its planted faults ("arm", named by the bar that must catch it).
+// S (12-29, R-3741; tests.exe ... fog_shine; bars written before any number) RTX Remix's roughness factor over the shine guide (Settings::
+//    shine_detail), by the bytes the helper has at the evaluation, against her line in double: at most a step off, the matte guide's bytes as without
+//    it, the sky 0. S1 without fog, over ground, ropes and water; S2 under the fog; S3 a frame whose shared paths brought what the mirrors show: the
+//    helper is told, and lays it itself; S4 the row off, Ray Reconstruction refused (NRD cleans then) and Ray Reconstruction off: the bytes as
+//    without the pass; S5 the rays' requests, before the evaluation and in the next frame, meet the guide without it; S6 DLSS 50 %. NVIDIA room:
+//    none. Looked at: RTXPT's rooms, Khronos' and RTXDI's (tools\nvsdk\nv_rooms): they end in a picture, none has a guide to read back or a fog.
 // B31 (12-25, R-2060) a frame whose shared paths brought the shine (a bounce request with RT_REFLECTION_UNIFIED): the lengths they left
 //    stay through RewriteGuides, at every pixel, on the land and on the water (after the sun light draws' guides it writes the water alone:
 //    WATER_ALONE); without that bit nothing of the last frame's paths is left anywhere, every pixel has the guides' own; the upscaler is told
@@ -99,6 +105,7 @@
 // M31 the fill without the paths' condition (B31), M32 the surfaces' pass with 0 (B32).
 // TW_WATER_GUIDES_HELD (run.ps1): the tree has the shared hunks; without them B3 and the frame's bars are SKIPPED.
 // tests.exe <repo root> <base csos' folder> <the game's shaders' .cso folder> [time <rounds> | frame | fog... <weathers.tsv>]   |   tests.exe off
+// tables (in place of time): S7 and B9's table alone, no card.
 // time: no bar, the GPU time of the three passes this adds, with water in view and without (run.ps1 -Time, alone on the GPU). frame: the frame's bars alone (B6, B9-B11, B14, B15, the hooks' B13).
 #define RENODX_TW_TRACED_GI_FORM  // as the 64-bit add-on
 #include <windows.h>
@@ -1338,6 +1345,80 @@ std::vector<water::WaterShader> WaterTable(const std::filesystem::path& game_sha
   return table;
 }
 
+// S7 the add-on's table of the game's sun draws (addon.cpp LIGHT_BOUNCE_DRAWS), its sun_map_slot against the textures the shaders themselves name:
+// every standard draw with a sun map has its slot, the map's constants at b1 and 720 bytes long; the others none, the skins' on purpose (a standard
+// draw comes before them). Planted fault 11: C64DB947's map at another slot. The light on the waters' beds takes its hook at these draws behind the one
+// that binds the shadows' mask, else the mask is not there yet. Planted fault 12: that one registered last.
+void SunMapTable(const std::filesystem::path& game_shaders) {
+  const std::vector<uint8_t> bytes = ReadFile(std::filesystem::path(repo_root) / "src/games/twattila/addon.cpp");
+  const std::string addon(bytes.begin(), bytes.end());
+  const size_t from = addon.find("LIGHT_BOUNCE_DRAWS = {{");
+  const size_t to = addon.find("}};", from);
+  const std::string table = ((from == std::string::npos || to == std::string::npos) ? std::string() : addon.substr(from, to + 2 - from));
+  struct Read {
+    size_t rows = 0;
+    size_t standard_maps = 0;
+    size_t skin_maps = 0;
+    size_t wrong = 0;
+  };
+  const auto read = [&](const std::string& text) {
+    static const std::regex ROW(R"(\{\.shader_hash = 0x([0-9A-F]{8}),([^}]*)\})");
+    static const std::regex SLOT(R"(\.sun_map_slot = (\d+))");
+    Read result;
+    for (std::sregex_iterator found(text.begin(), text.end(), ROW), end; found != end; ++found) {
+      ++result.rows;
+      const auto hash = static_cast<uint32_t>(std::stoul((*found)[1].str(), nullptr, 16));
+      const std::string fields = (*found)[2].str();
+      const bool standard = fields.find(".standard = true") != std::string::npos;
+      std::smatch slot;
+      const UINT told = (std::regex_search(fields, slot, SLOT) ? static_cast<UINT>(std::stoul(slot[1].str())) : UINT_MAX);
+      const std::vector<uint8_t> code = GameCode(game_shaders, hash);
+      ComPtr<ID3D11ShaderReflection> reflection;
+      if (code.empty() || FAILED(D3DReflect(code.data(), code.size(), IID_PPV_ARGS(reflection.GetAddressOf())))) {
+        ++result.wrong;
+        continue;
+      }
+      UINT map = UINT_MAX;
+      UINT constants = UINT_MAX;
+      D3D11_SHADER_DESC desc = {};
+      reflection->GetDesc(&desc);
+      for (UINT index = 0; index < desc.BoundResources; ++index) {
+        D3D11_SHADER_INPUT_BIND_DESC bound = {};
+        reflection->GetResourceBindingDesc(index, &bound);
+        const std::string_view name = bound.Name;
+        if (bound.Type == D3D_SIT_TEXTURE && (name == "g_tShadowBuffer_SM50" || name == "g_tHardShadowBuffer_SM41" || name == "sHardShadowBuffer")) {
+          map = bound.BindPoint;
+        } else if (bound.Type == D3D_SIT_CBUFFER && name == "shadowmap_PS") {
+          constants = bound.BindPoint;
+        }
+      }
+      D3D11_SHADER_BUFFER_DESC shadow = {};
+      if (constants != UINT_MAX) reflection->GetConstantBufferByName("shadowmap_PS")->GetDesc(&shadow);
+      result.standard_maps += (standard && map != UINT_MAX) ? 1 : 0;
+      result.skin_maps += (!standard && map != UINT_MAX) ? 1 : 0;
+      const bool right = told == (standard ? map : UINT_MAX) && (told == UINT_MAX || (constants == 1 && shadow.Size == 720));
+      if (!right) {
+        ++result.wrong;
+        std::printf("  %08X: the table's sun map t%d, the shader's t%d, its constants b%d, %u bytes\n", hash, static_cast<int>(told), static_cast<int>(map), static_cast<int>(constants), shadow.Size);
+      }
+    }
+    return result;
+  };
+  const Read ours = read(table);
+  Bar(ours.rows == 50 && ours.standard_maps == 20 && ours.skin_maps == 20 && ours.wrong == 0, false,
+      std::format("S7 the sun draws' maps: {} rows, {} standard ones with a map, {} skins' left out on purpose, {} off the shaders' own bindings", ours.rows, ours.standard_maps, ours.skin_maps, ours.wrong));
+  const Read fault = read(std::regex_replace(table, std::regex(R"((0xC64DB947,[^}]*\.sun_map_slot = )8)"), "$014"));
+  Bar(fault.wrong == 0, true, std::format("S7 planted fault 11, C64DB947's map at t4: {} off", fault.wrong));
+  constexpr std::string_view MASK = "twattila::screen_space_shadows::Install(LIGHT_BOUNCE_DRAWS);";
+  constexpr std::string_view BED_LIGHT = "twattila::water_light::OnSunDraw, {";
+  const auto behind = [&](const std::string& text) {
+    const size_t bed_light = text.find(BED_LIGHT);
+    return bed_light != std::string::npos && text.rfind(MASK) < bed_light;
+  };
+  Bar(behind(addon), false, "S7 addon.cpp takes the bed light's hook behind the shadow mask's");
+  Bar(behind(addon + std::string(MASK)), true, "S7 planted fault 12, the shadow mask's hook last");
+}
+
 // One of the game's water pixel shaders with a vertex shader that hands it a flat sea at height 0.
 struct GameWater {
   uint32_t hash = 0;
@@ -1543,6 +1624,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
   aa::late_guides_shader = __aa_rr_late_guides;
   aa::surface_guides_shader = __aa_rr_surface_guides;
   aa::last_guides_shader = __aa_rr_guides_last;
+  SunMapTable(game_shaders);
   const std::vector<water::WaterShader> table = WaterTable(game_shaders);
   water::water_shaders = table;
   // Rivers' reflectance (38 / 255) in the planted water: the river form of the bed's share.
@@ -2120,17 +2202,18 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
     };
     // The faults of the order: the pass run now, and none at the evaluation.
     const auto without_pass = [&] { runtime.fog_numbers_frame = UINT64_MAX; };
-    const auto run_now = [&](UINT share = 1, const std::array<float, twattila::dlaa_bridge::RR_LAST_CAMERA>* told = nullptr) {
+    const auto run_now = [&](UINT share = 1, const std::array<float, twattila::dlaa_bridge::RR_LAST_CAMERA>* told = nullptr, uint32_t parts = twattila::dlaa_bridge::RR_LAST_FOG) {
       const auto camera = camera_at(EYE);
       aa::internal::GuidesCamera values = {.inverse_view_projection = camera.inverse_view_projection, .position = camera.position, .inverse_render_size = {static_cast<float>(share) / W, static_cast<float>(share) / H}};
       if (told != nullptr) std::memcpy(&values, told->data(), sizeof(*told));
       const auto buffer = Constants(&values, sizeof(values));
-      const std::array<ID3D11ShaderResourceView*, 2> views = {depth_view.Get(), bridge.rt_sun.srv.Get()};
+      const std::array<ID3D11ShaderResourceView*, 3> views = {depth_view.Get(), ((parts & twattila::dlaa_bridge::RR_LAST_FOG) != 0 ? bridge.rt_sun.srv.Get() : nullptr),
+                                                              ((parts & twattila::dlaa_bridge::RR_LAST_ROUGHNESS) != 0 ? bridge.roughness.srv.Get() : nullptr)};
       const std::array<ID3D11UnorderedAccessView*, 2> storage = {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get()};
       context->OMSetRenderTargets(0, nullptr, nullptr);
       context->CSSetShader(runtime.objects.rr_last_guides.Get(), nullptr, 0);
       context->CSSetConstantBuffers(0, 1, buffer.GetAddressOf());
-      context->CSSetShaderResources(0, 2, views.data());
+      context->CSSetShaderResources(0, 3, views.data());
       context->CSSetUnorderedAccessViews(0, 2, storage.data(), nullptr);
       context->Dispatch((W / share + 7) / 8, (H / share + 7) / 8, 1);
       context->ClearState();
@@ -2267,8 +2350,9 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
     };
     // The judged rows' cells of `stripe` (none: all) against the CPU's copy. The card works in single precision: a cell may have what the
     // depth half a step nearer or farther gives, and the height off by the rounding of the camera's own height (over w, far away).
+    // `rough`: the roughness guide, the whole texture, with Shine Detail under the fog; every cell counts then.
     const auto judge_fog = [&](const Place& place, const GuideWords& before, const GuideWords& after, const Weather& weather, double strength, const Vec& eye = EYE,
-                               std::optional<Stripe> stripe = {}) {
+                               std::optional<Stripe> stripe = {}, const std::vector<uint8_t>* rough = nullptr) {
       const auto camera = camera_at(eye);
       std::vector<Tally> rows(judged_rows);
       Parallel(judged_rows, [&](UINT row) {
@@ -2279,6 +2363,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
           const double u = (x + 0.5) / place.scene.width * 2. - 1.;
           const double v = 1. - (judged_top + row + 0.5) / place.scene.height * 2.;
           fog_test::Expected expected;
+          const std::optional<double> factor = (rough != nullptr ? std::optional(fog_test::ShineFactor((*rough)[size_t{judged_top + row} * W + x] / 255.)) : std::nullopt);
           for (const double step : {-3e-8, 0., 3e-8}) {
             const std::array<double, 4> point = {u, v, std::min(depth + step, 1.), 1.};
             std::array<double, 4> there = {};
@@ -2289,11 +2374,11 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
             const double rounding = there[3] > 1e-6 ? 1.2e-7 * (std::abs(eye[1]) + 1.) / there[3] : 0.;
             for (const double higher : {-rounding, 0., rounding}) {
               expected.Add(before.diffuse[at], before.specular[at],
-                           fog_test::GameFog(weather, strength, std::sqrt(Dot(to, to)), std::hypot(to[0], to[2]), there[1] / there[3] + higher), weather);
+                           fog_test::GameFog(weather, strength, std::sqrt(Dot(to, to)), std::hypot(to[0], to[2]), there[1] / there[3] + higher), weather, factor);
             }
           }
           const uint32_t off = expected.Off(after.diffuse[at], after.specular[at]);
-          rows[row].Add({.cells = 1, .fogged = expected.fogged ? size_t{1} : size_t{0}, .off = off > 1 ? size_t{1} : size_t{0}, .worst = off});
+          rows[row].Add({.cells = 1, .fogged = (expected.fogged || factor) ? size_t{1} : size_t{0}, .off = off > 1 ? size_t{1} : size_t{0}, .worst = off});
         }
       });
       Tally all;
@@ -2312,11 +2397,11 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
     // (`bare`), the word for `parts` of it, and numbers by which the pass gives `own`, what it gives where the add-on runs it.
     constexpr uint32_t PATHS_FRAME = 4711;
     const auto handed_row = [&](const std::string& name, Place& place, const GuideWords& bare, const GuideWords& own, uint32_t parts, bool must_fail, uint32_t runs = 1) {
-      const GuideWords handed = shoot_stripes(place, &near_fog, [&] { bridge.unified_frame = PATHS_FRAME; });
+      const GuideWords handed = shoot_stripes(place, ((parts & twattila::dlaa_bridge::RR_LAST_FOG) != 0 ? &near_fog : nullptr), [&] { bridge.unified_frame = PATHS_FRAME; });
       const uint32_t word = shared.rr_last_guides;
       const bool told = word == parts && evaluated_frame == PATHS_FRAME && handed == bare;
       const auto numbers = std::to_array(shared.rr_last_camera);
-      for (uint32_t run = 0; run < runs; ++run) run_now(W / place.scene.width, &numbers);
+      for (uint32_t run = 0; run < runs; ++run) run_now(W / place.scene.width, &numbers, parts);
       const GuideWords laid = {.diffuse = read_rows(bridge.diffuse_albedo.texture.Get()), .specular = read_rows(bridge.specular_albedo.texture.Get())};
       Bar(told && laid == own && own != bare, must_fail,
           std::format("{}: the word {}, the paths' frame {}, the guides {}; the pass by its numbers gives {}", name, word, evaluated_frame.load(), handed == bare ? "bare" : "NOT bare", laid == own ? "the add-on's bytes" : "other bytes"));
@@ -2343,6 +2428,80 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
       rays.settings.reflections = rays.settings.reflection_fog = false;
       Bar(beside == bare && runtime.fog_numbers_frame == runtime.frame && judge_fog(stripes[0], bare, bare, near_fog, 1.).off > 100000, false,
           "F9 RENODX_TW_RR_FOG_GUIDES=0: the fog's numbers written for the reflections, the guides' bytes as without a fog draw");
+    } else if (fog_mode == "fog_shine") {
+      namespace parts = twattila::dlaa_bridge;
+      const Weather no_fog = {};
+      look_level(stripes[0]);
+      const GuideWords bare = shoot_stripes(stripes[0], nullptr);
+      const GuideWords bare_sun = sun_words;
+      const GuideWords fogged = shoot_stripes(stripes[0], &near_fog);
+      const bool untold = shared.rr_last_guides == 0u;
+      const GuideWords untold_paths = shoot_stripes(stripes[0], nullptr, [&] { bridge.unified_frame = PATHS_FRAME; });
+      Bar(untold && untold_paths == bare && shared.rr_last_guides == 0u, false, "S4 the row off: nothing laid, nothing told");
+      // What the frame's requests meet, right before the evaluation.
+      const auto asked = [&](const std::function<void()>& before = {}) {
+        GuideWords words;
+        shoot_stripes(stripes[0], nullptr, [&] {
+          if (before) before();
+          words = {.diffuse = read_rows(bridge.diffuse_albedo.texture.Get()), .specular = read_rows(bridge.specular_albedo.texture.Get())};
+        });
+        return words;
+      };
+      const GuideWords asked_without = asked();
+      settings.shine_detail = true;
+      const auto shine_rows = [&](const std::string& name, Place& place, const GuideWords& without, const Weather* fog, bool must_fail, const std::function<void()>& last = {},
+                                  std::optional<Stripe> alone = {}) {
+        const GuideWords after = shoot_stripes(place, fog, last);
+        const std::vector<uint8_t> rough = Read<uint8_t>(bridge.roughness.texture.Get());
+        for (const auto& [stripe, over] : {std::pair{OVER_SKY, "the sky"}, std::pair{OVER_GROUND, "ground"}, std::pair{OVER_ROPE, "ropes"}, std::pair{OVER_WATER, "water"}}) {
+          if ((must_fail && stripe == OVER_SKY) || (alone && stripe != *alone)) continue;  // the sky: 0 with any factor
+          const Tally tally = judge_fog(place, without, after, (fog != nullptr ? *fog : no_fog), 1., EYE, stripe, &rough);
+          Bar((must_fail ? tally.Unseen() : tally.Right(5000)) && (must_fail || fog != nullptr || after.diffuse == without.diffuse), must_fail, std::format("{}, {}: {}", name, over, tally.Text()));
+        }
+        Bar(shared.rr_last_guides == 0u, false, std::format("{}: the helper is told nothing, the add-on ran the pass", name));
+        return after;
+      };
+      const GuideWords own = shine_rows("S1 the factor alone", stripes[0], bare, nullptr, false);
+      Bar(own != bare, false, "S1 it changes the shine guide");
+      const GuideWords own_fogged = shine_rows("S2 under the fog", stripes[0], bare, &near_fog, false);
+      Bar(own_fogged != own && own_fogged != fogged, false, "S2 it is neither of the two alone");
+      // S3, and its planted faults: both of them lay it, none does.
+      handed_row("S3 the helper lays the factor", stripes[0], bare, own, parts::RR_LAST_ROUGHNESS, false);
+      handed_row("S3 the helper lays the fog and the factor", stripes[0], bare, own_fogged, parts::RR_LAST_FOG | parts::RR_LAST_ROUGHNESS, false);
+      handed_row("the factor in both places (S3)", stripes[0], bare, own, parts::RR_LAST_ROUGHNESS, true, 2);
+      handed_row("the factor in neither (S3)", stripes[0], bare, own, parts::RR_LAST_ROUGHNESS, true, 0);
+      // S4. Its planted fault, no question for a refused one, is a program of its own (run.ps1): NRD's frames would get it too.
+      const GuideWords refused = shoot_stripes(stripes[0], nullptr, [&] { bridge.rr_refused = true; });
+      bridge.rr_refused = false;
+      Bar(refused == bare && shared.rr_last_guides == 0u, false, "S4 Ray Reconstruction refused, NRD in its place: the bytes as without the pass");
+      // S5, and its planted fault: laid before the rays ask.
+      const auto lay_now = [&] { run_now(1, nullptr, parts::RR_LAST_ROUGHNESS); };
+      const GuideWords asked_with = asked();
+      Bar(asked_with == asked_without && sun_words == bare_sun, false, "S5 the requests before the evaluation, behind a frame with the factor, meet the guides without it");
+      Bar(asked(lay_now) == asked_without, true, "the factor before the Light Bounce's request (S5)");
+      // The late guides are written behind this first one: on the ground alone it stands.
+      shine_rows("the factor laid twice (S1)", stripes[0], bare, nullptr, true, lay_now, OVER_GROUND);
+      // S6
+      look_level(stripes[1]);
+      settings.shine_detail = false;
+      const GuideWords bare_half = shoot_stripes(stripes[1], nullptr);
+      settings.shine_detail = true;
+      shine_rows("S6 DLSS 50 %", stripes[1], bare_half, nullptr, false);
+      look_level(stripes[0]);
+      last_mutant({{"t_roughness[id.xy] + 0.1f", "t_roughness[id.xy] * t_roughness[id.xy] + 0.1f"}});
+      shine_rows("roughness squared (S1)", stripes[0], bare, nullptr, true, {}, OVER_GROUND);  // the water's is 0, squared too
+      last_mutant({{"roughness_size.x != 0u;", "roughness_size.x != 0u && t_sun[uint2(BATTLE_FOG_TEXEL + 2u, 0)].w == BATTLE_FOG_MARK;"}});
+      shine_rows("no factor without fog (S1)", stripes[0], bare, nullptr, true);
+      last_mutant({{"if (factored) shine = saturate(", "if (false) shine = saturate("}});
+      shine_rows("the factor left out under the fog (S2)", stripes[0], bare, &near_fog, true);
+      last_mutant({{"shine *= left;", "shine = saturate(specular_albedo[id.xy].rgb * (0.15f * pow(1.f / (t_roughness[id.xy] + 0.1f), 1.5f)) * left);"}});
+      shine_rows("the end at 1 behind the fog (S2)", stripes[0], bare, &near_fog, true, {}, OVER_WATER);  // the ground's shine never comes to it
+      runtime.objects.rr_last_guides = last_shader;
+      const GuideWords before = shoot_stripes(stripes[0], nullptr);
+      settings.ray_reconstruction = false;
+      bridge.guides = false;
+      bridge.hit_distance_fill = false;
+      Bar(before == own && shoot_stripes(stripes[0], nullptr) == before, false, "S4 Ray Reconstruction off: the guides stay as the frame before left them");
     } else if (fog_mode == "fog_gray") {
       look_level(stripes[0]);
       const auto gray_row = [&](const std::string& name, bool must_fail) {
@@ -2389,7 +2548,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
       };
       const std::vector<Fault> faults = {
           {"the fog's colour alone", {{"saturate(2.f * fog.y * numbers.y)", "0.f"}}},
-          {"T turned round", {{".rgb, left), 1.f);", ".rgb, 1.f - left), 1.f);"}, {".rgb * left, 1.f);", ".rgb * (1.f - left), 1.f);"}}},
+          {"T turned round", {{".rgb, left), 1.f);", ".rgb, 1.f - left), 1.f);"}, {"shine *= left;", "shine *= 1.f - left;"}}},
           {"the height part left out", {{"length(ray.xz), place.y);", "length(ray.xz), 1e9f);"}}},
           {"the opacity in place of the amount", {{"2.f * fog.y * numbers.y", "2.f * fog.x * numbers.y"}}},
           {"Fog Strength left out", {{"+ 1u, 0)], numbers,", "+ 1u, 0)], float4(numbers.xy, 1.f, numbers.w),"}}, 0.5f}};
@@ -2499,7 +2658,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
           Bar(changed == 0 && runtime.fog_numbers_frame == runtime.frame, must_fail, std::format("{}: {} of {} pixels changed", name, changed, after.diffuse.size()));
         };
         thin_row("F4 clear air, T between 0.999 and 0.9999", false);
-        last_mutant({{"if (left >= 0.999f) return;", ""}});
+        last_mutant({{"if (left < 0.999f) {", "{"}});
         thin_row("the test for clear air left out (F4)", true);
         runtime.objects.rr_last_guides = last_shader;
       }
@@ -3611,6 +3770,15 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
 }  // namespace
 
 int main(int argc, char** argv) {
+#ifdef TW_WATER_GUIDES_HELD
+  if (argc > 4 && std::string(argv[4]) == "tables") {
+    repo_root = argv[1];
+    SunMapTable(argv[3]);
+    WaterTable(argv[3]);
+    std::printf("WATER GUIDES, the tables: %s (%d)\n", failures == 0 ? "ALL PASSED" : "FAILED", failures);
+    return failures;
+  }
+#endif
   constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_1;
   if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION,
                                device.GetAddressOf(), nullptr, context.GetAddressOf()))) {

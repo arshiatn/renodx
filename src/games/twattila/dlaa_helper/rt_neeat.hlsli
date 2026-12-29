@@ -14,7 +14,8 @@
 // build for each pair in rt_neeat_host.hpp NEEAT_PICKS, by RTXPT's own names: -D RTXPT_NEE_TOTAL_CANDIDATE_SAMPLE_COUNT=<torches
 // looked at for a ray> -D RTXPT_NEE_FULL_SAMPLE_COUNT=<shadow rays a surface> [NV: Sample.cpp:1320-1326 "It helps performance a
 // lot when these are baked in"]. Without them (the paths, whose builds are many) they are the request's, RTXPT's other form [NV:
-// PathTracerNEE.hlsli:289-293, :322-328 PtConsts.NEECandidateSamples, NEEFullSamples].
+// PathTracerNEE.hlsli:289-293, :322-328 PtConsts.NEECandidateSamples, NEEFullSamples]. The tiles' lists (rt_neeat_host.hpp
+// NEEAT_LIST_SIZES) are the same two ways: -D NEEAT_QUALITY_PRESET=<0 to 2>, NVIDIA's own name, or the request's.
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_NEEAT_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_NEEAT_HLSLI_
 
@@ -25,6 +26,23 @@
 // What LightSampler.hlsli needs from outside: STATIC_ASSERT (NVIDIA's own Config.h), its debug cross, and its Luminance
 // under another name (rt_scene.hlsli has one).
 #include "PathTracer/Config.h"
+#if defined(__NEEAT_CONFIG_HLSL__)  // asked first: that file names NEEAT_QUALITY_PRESET itself (NEEATConfig.h:24-26)
+#error NEEATConfig.h came before rt_neeat.hlsli: the tiles' lists would be Low's whatever the request says
+#endif
+#if !defined(NEEAT_QUALITY_PRESET)
+#include "Libraries/NEE-AT/NEEATConfig.h"
+// [OURS OP-571: the tile's side and its list's places from the request, in NVIDIA's own names, so that LightSampler.hlsli below stands as it
+// is. RTXPT compiles its path tracer again at the player's setting (Sample.cpp:2041, :2787-2789); ours is compiled before, and a build a
+// setting for every one that lights a hit would be 312 more. The numbers are the same (NEEATConfig.h:36-50). The search in a list ends by
+// itself, so Ultra's 10 steps, a constant for its unrolled loop, find in 128 and 256 places what 8 and 9 do.]
+static const uint NEEAT_LISTS = (lights_in_bounce >> LIGHTS_NEEAT_LISTS_SHIFT) & 3u;
+#undef RTXPT_LIGHTING_SAMPLING_BUFFER_TILE_SIZE
+#define RTXPT_LIGHTING_SAMPLING_BUFFER_TILE_SIZE (NEEAT_LISTS == 2u ? 6u : 8u)
+#undef RTXPT_LIGHTING_LOCAL_PROXY_COUNT
+#define RTXPT_LIGHTING_LOCAL_PROXY_COUNT (128u << NEEAT_LISTS)
+#undef RTXPT_LIGHTING_LOCAL_PROXY_BINARY_SEARCH_STEPS
+#define RTXPT_LIGHTING_LOCAL_PROXY_BINARY_SEARCH_STEPS (10)
+#endif
 void DebugCross(float3 position, float size, float4 color) {}
 #define Luminance NeeatNvidiaLuminance
 #include "PathTracer/Lighting/LightSampler.hlsli"

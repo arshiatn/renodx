@@ -25,11 +25,13 @@
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
 #include "./ask_again.hpp"
+#include "./battle_fog.hpp"
 #include "./compute_bindings.hpp"
 #include "./frame_history.hpp"
 #include "./levelled_texture.hpp"
 #include "./pass_dump.hpp"
 #include "./pass_timing.hpp"
+#include "./sky_filter.hpp"
 #include "./ssr_amd.hpp"
 #include "./ssr_hiz.hpp"
 
@@ -37,7 +39,8 @@
 // R-2815). On the game's reflection draw (ssr00 / ssr01), once a frame, from the inputs it reads: the depth pyramid
 // (ssr_depth, ssr_depth_down), the march (ssr_nvidia) and the chain of blurs (ssr_nvidia_blur). The draw itself then writes
 // the environment alone (b10's z) and, at full size, its factor into a third target; the game's two blurs run over that
-// environment, and our build of the second lays the chain over it (OnBlurDraw). Every pixel is traced, not only those the
+// environment, and our build of the second lays the chain over it (OnBlurDraw). On land that environment is the sky filtered by
+// roughness (sky_filter.hpp), and the blurs take their centre alone. Every pixel is traced, not only those the
 // draw shines on: the blur weighs by confidence, and untraced neighbours would thin out a small shiny thing. Under Ray
 // Reconstruction ssr_rr_hits_nvidia makes its specular hit distance from the march's lengths. D3D11, single-sample.
 // The row's other method, AMD's (ssr_amd.hpp), takes the same way: its picture lies in the chain's place, confidence 1 where
@@ -56,12 +59,16 @@ static std::array<std::span<const uint8_t>, BLUR_SHADERS.size()> blur_codes = {}
 namespace internal {
 
 constexpr UINT FLAGS_SLOT = 10;         // rt_reflection.hlsli rt_reflection_flags
-constexpr UINT FIRST_BLUR_SLOT = 47;    // the blurs': the rays' light, the material, the chain, the mark (half size: the stencil), WATER_LOBE_SLOT
+// The blurs': the rays' light, the material, the chain, the mark (half size: the stencil), the water's lobe, the filtered sky, the map.
+constexpr UINT FIRST_BLUR_SLOT = 47;
 constexpr UINT WATER_LOBE_SLOT = 51;    // rt_reflection.hlsli t_water_lobe, the reflection pass's too
-constexpr UINT CHAIN_SAMPLER_SLOT = 8;  // ssr_nvidia.hlsli s_ssr_chain
+constexpr UINT SKY_SLOT = 52;           // ssr_nvidia.hlsli t_filtered_sky, the reflection pass's too
+constexpr UINT CHAIN_SAMPLER_SLOT = 8;  // ssr_nvidia.hlsli s_ssr_chain, the reflection pass's too
+constexpr UINT LIGHTING_SLOT = 11;      // the half-size blur's: the reflection pass's b1 and b2 (ssr_environment.hlsli)
 constexpr float MOST_STEPS = 512.f;     // the march's, at Reflection Quality 1 [NV: RTXPT IntroSample/ReflectionRenderer.cpp RenderSSR]
 constexpr uint32_t IDLE_FRAMES = 600;   // without a chain, then its textures go (made again at the next one)
 constexpr UINT TOP_LEVEL = 11;          // the march's highest level at most [NV: SSRPasses.hlsl:490]
+constexpr UINT MARCH_VIEWS = 10;        // ssr_nvidia.cs's t0 to t9
 
 // ssr_nvidia.cs's ssr_nvidia.
 struct MarchSettings {
@@ -127,13 +134,21 @@ struct Runtime {
   ComPtr<ID3D11ShaderResourceView> stencil_view;
   ComPtr<ID3D11ShaderResourceView> water_lobe_view;  // HoldRays'
   bool water_lobe_bound = false;                     // in the reflection pass, until OnReflectionDrawn
+  // The filtered sky, the pass's map and its lighting and parameters, for the draw and this frame's blurs.
+  ComPtr<ID3D11ShaderResourceView> sky_view;
+  ComPtr<ID3D11ShaderResourceView> map_view;
+  std::array<ComPtr<ID3D11Buffer>, 2> pass_constants;
+  // The game's in the draw between the two.
+  ComPtr<ID3D11ShaderResourceView> game_sky_slot;
+  ComPtr<ID3D11SamplerState> game_sky_sampler;
   ComPtr<ID3D11Buffer> rays_flags;  // the pass's flags with whole ray-traced reflections (HoldRays; null without)
   // The game's bindings a blur draw changed, put back after it.
   struct {
     ComPtr<ID3D11PixelShader> shader;
-    std::array<ComPtr<ID3D11ShaderResourceView>, 5> views;
+    std::array<ComPtr<ID3D11ShaderResourceView>, 7> views;
     ComPtr<ID3D11SamplerState> sampler;
     ComPtr<ID3D11Buffer> flags;
+    std::array<ComPtr<ID3D11Buffer>, 2> pass_constants;
   } game_blur;
   DeviceObjects objects;
 };
@@ -155,6 +170,11 @@ inline void ReleaseFrame() {
   runtime.chain_view.Reset();
   runtime.lengths_view.Reset();
   runtime.water_lobe_view.Reset();
+  runtime.sky_view.Reset();
+  runtime.map_view.Reset();
+  runtime.pass_constants = {};
+  runtime.game_sky_slot.Reset();
+  runtime.game_sky_sampler.Reset();
 }
 
 // The device's shaders, buffers and sampler; false: not all of them.
@@ -201,6 +221,7 @@ inline bool PrepareDevice(ID3D11Device* device) {
 inline void ReleaseTextures() {
   auto& objects = runtime.objects;
   ssr_amd::Release();
+  sky_filter::Release();
   objects.pyramid = {};
   objects.chain = {};
   objects.lengths = {};
@@ -237,9 +258,10 @@ inline bool PrepareMark(std::array<UINT, 2> size) {
 }
 
 // This frame's pyramid, march and chain, from the draw's own: `game_constants` its camera, lighting and parameters (b0-b2),
-// `inputs` its normals, the pyramid's place, its light, material, colours, environment, terrain map and stencil.
+// `inputs` its normals, the pyramid's place, its light, material, colours, the filtered sky, its terrain map and stencil, then the fog
+// (battle_fog.hpp LastFrames).
 inline void Build(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth_view, const std::array<ID3D11Buffer*, 3>& game_constants,
-                  std::array<ID3D11ShaderResourceView*, 8> inputs, const MarchSettings& settings, bool measure) {
+                  std::array<ID3D11ShaderResourceView*, MARCH_VIEWS> inputs, const MarchSettings& settings, bool measure) {
   auto& objects = runtime.objects;
   // Pass dump (test only): the inputs and the outputs before and after.
   const pass_dump::Pass dump(native, "ssr.nvidia");
@@ -252,10 +274,10 @@ inline void Build(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth_v
     pass_dump::Resource(native, "ssr.chain", objects.chain.view.Get());
   }
   native->UpdateSubresource(objects.march_settings.Get(), 0, nullptr, &settings, 0, 0);
-  const ComputeBindings<8, 4, 2> game_bindings(native);
-  constexpr std::array<ID3D11ShaderResourceView*, 8> NO_VIEWS = {};
+  const ComputeBindings<MARCH_VIEWS, 4, 2> game_bindings(native);
+  constexpr std::array<ID3D11ShaderResourceView*, MARCH_VIEWS> NO_VIEWS = {};
   constexpr std::array<ID3D11UnorderedAccessView*, 2> NO_UAVS = {};
-  native->CSSetShaderResources(0, 8, NO_VIEWS.data());
+  native->CSSetShaderResources(0, MARCH_VIEWS, NO_VIEWS.data());
   native->CSSetUnorderedAccessViews(0, 2, NO_UAVS.data(), nullptr);
   const std::array<ID3D11Buffer*, 4> constants = {game_constants[0], objects.march_settings.Get(), game_constants[1], game_constants[2]};
   native->CSSetConstantBuffers(0, 4, constants.data());
@@ -283,9 +305,9 @@ inline void Build(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth_v
                                                                (measure ? objects.lengths.level_uavs[0].Get() : nullptr)};
     inputs[1] = objects.pyramid.view.Get();
     native->CSSetShader(objects.march.Get(), nullptr, 0);
-    native->CSSetShaderResources(0, 8, NO_VIEWS.data());
+    native->CSSetShaderResources(0, MARCH_VIEWS, NO_VIEWS.data());
     native->CSSetUnorderedAccessViews(0, 2, outputs.data(), nullptr);
-    native->CSSetShaderResources(0, 8, inputs.data());
+    native->CSSetShaderResources(0, MARCH_VIEWS, inputs.data());
     native->Dispatch((settings.chain_size[0] + 7) / 8, (settings.chain_size[1] + 7) / 8, 1);
     native->CSSetUnorderedAccessViews(0, 2, NO_UAVS.data(), nullptr);
   }
@@ -314,11 +336,15 @@ constexpr auto OnBlurDraw = []<typename Context>(Context& command) -> renodx::ut
   }
   native->PSGetSamplers(CHAIN_SAMPLER_SLOT, 1, game.sampler.ReleaseAndGetAddressOf());
   native->PSGetConstantBuffers(FLAGS_SLOT, 1, game.flags.ReleaseAndGetAddressOf());
+  for (UINT index = 0; index < game.pass_constants.size(); ++index) {
+    native->PSGetConstantBuffers(LIGHTING_SLOT + index, 1, game.pass_constants[index].ReleaseAndGetAddressOf());
+    native->PSSetConstantBuffers(LIGHTING_SLOT + index, 1, runtime.pass_constants[index].GetAddressOf());
+  }
   const auto shader = std::ranges::find(BLUR_SHADERS, command.matched_shader_hash) - BLUR_SHADERS.begin();
-  const std::array<ID3D11ShaderResourceView*, 5> views = {runtime.rays_view.Get(), runtime.material_view.Get(),
+  const std::array<ID3D11ShaderResourceView*, 7> views = {runtime.rays_view.Get(), runtime.material_view.Get(),
                                                           runtime.chain_view.Get(),
                                                           (runtime.half_size ? runtime.stencil_view : objects.mark_view).Get(),
-                                                          runtime.water_lobe_view.Get()};
+                                                          runtime.water_lobe_view.Get(), runtime.sky_view.Get(), runtime.map_view.Get()};
   native->PSSetShader(objects.game_blurs[shader].Get(), nullptr, 0);
   native->PSSetShaderResources(FIRST_BLUR_SLOT, static_cast<UINT>(views.size()), views.data());
   native->PSSetSamplers(CHAIN_SAMPLER_SLOT, 1, objects.trilinear_clamp.GetAddressOf());
@@ -336,6 +362,9 @@ constexpr auto OnBlurDraw = []<typename Context>(Context& command) -> renodx::ut
       }
       drawn_native->PSSetSamplers(CHAIN_SAMPLER_SLOT, 1, kept.sampler.GetAddressOf());
       drawn_native->PSSetConstantBuffers(FLAGS_SLOT, 1, kept.flags.GetAddressOf());
+      for (UINT index = 0; index < kept.pass_constants.size(); ++index) {
+        drawn_native->PSSetConstantBuffers(LIGHTING_SLOT + index, 1, kept.pass_constants[index].GetAddressOf());
+      }
     }
     kept = {};
   }};
@@ -419,19 +448,24 @@ inline bool OnReflectionDraw(reshade::api::command_list* cmd_list, bool measure,
     native->GetDevice(device.GetAddressOf());
     runtime.half_size = target_desc.Width < depth_desc.Width;
     const bool amd = runtime.method == Method::AMD;
+    const auto fog = battle_fog::LastFrames();
     const float buffers_scale = runtime.half_size ? 0.5f : 1.f;
     bool made = internal::PrepareDevice(device.Get())
                 && (runtime.half_size || internal::PrepareMark({target_desc.Width, target_desc.Height}));
+    runtime.sky_view = made ? sky_filter::Ready(native, device.Get(), views[4].Get(), objects.trilinear_clamp.Get()) : nullptr;
+    made = runtime.sky_view != nullptr;
     if (amd) {
       const auto built = made ? ssr_amd::Build(native, device.Get(),
                                                {.normals = views[0].Get(),
                                                 .material = views[2].Get(),
                                                 .depth = views[3].Get(),
-                                                .cube = views[4].Get(),
+                                                .cube = runtime.sky_view.Get(),
                                                 .map = views[5].Get(),
                                                 .light = views[6].Get(),
                                                 .depth_stencil = views[8].Get(),
-                                                .constants = {constants[0].Get(), constants[1].Get(), constants[2].Get()}},
+                                                .constants = {constants[0].Get(), constants[1].Get(), constants[2].Get()},
+                                                .fog_numbers = fog.numbers.Get(),
+                                                .fog_sky = fog.sky.Get()},
                                                {.view_size = view_size,
                                                 .size = chain_size,
                                                 .buffers_scale = buffers_scale,
@@ -460,6 +494,8 @@ inline bool OnReflectionDraw(reshade::api::command_list* cmd_list, bool measure,
     }
     if (!made) {
       internal::ReleaseTextures();
+      runtime.sky_view.Reset();
+      runtime.built = false;  // an earlier view's of this frame: its textures are gone
       if (runtime.again.Failed(runtime.frame)) {
         renodx::utils::log::w("[Total War] Reflections: ", (amd ? "AMD's" : "NVIDIA's"), " could not be made (", view_size[0], " x ",
                               view_size[1], "): the game's march until they can.");
@@ -470,8 +506,8 @@ inline bool OnReflectionDraw(reshade::api::command_list* cmd_list, bool measure,
     runtime.view_size = view_size;
     if (!amd) {
       internal::Build(native, views[3].Get(), {constants[0].Get(), constants[1].Get(), constants[2].Get()},
-                      {views[0].Get(), nullptr, views[6].Get(), views[2].Get(), views[1].Get(), views[4].Get(), views[5].Get(),
-                       views[8].Get()},
+                      {views[0].Get(), nullptr, views[6].Get(), views[2].Get(), views[1].Get(), runtime.sky_view.Get(), views[5].Get(),
+                       views[8].Get(), fog.numbers.Get(), fog.sky.Get()},
                       {.view_size = view_size,
                        .chain_size = chain_size,
                        .buffers_scale = buffers_scale,
@@ -492,12 +528,18 @@ inline bool OnReflectionDraw(reshade::api::command_list* cmd_list, bool measure,
     }
     runtime.material_view = views[2];
     runtime.stencil_view = views[8];
+    runtime.map_view = views[5];
+    runtime.pass_constants = {constants[1], constants[2]};
     native->PSGetShaderResources(internal::FIRST_BLUR_SLOT, 1, runtime.rays_view.ReleaseAndGetAddressOf());
     runtime.built = true;
     runtime.built_depth = views[3];
     runtime.built_target = game_targets[0];
   }
   native->PSSetConstantBuffers(internal::FLAGS_SLOT, 1, objects.flags.GetAddressOf());
+  native->PSGetShaderResources(internal::SKY_SLOT, 1, runtime.game_sky_slot.ReleaseAndGetAddressOf());
+  native->PSGetSamplers(internal::CHAIN_SAMPLER_SLOT, 1, runtime.game_sky_sampler.ReleaseAndGetAddressOf());
+  native->PSSetShaderResources(internal::SKY_SLOT, 1, runtime.sky_view.GetAddressOf());
+  native->PSSetSamplers(internal::CHAIN_SAMPLER_SLOT, 1, objects.trilinear_clamp.GetAddressOf());
   if (!runtime.half_size) {
     const std::array<ID3D11RenderTargetView*, 3> bound = {game_targets[0].Get(), game_targets[1].Get(), objects.mark_rtv.Get()};
     native->OMSetRenderTargets(static_cast<UINT>(bound.size()), bound.data(), depth_stencil.Get());
@@ -512,6 +554,12 @@ inline bool OnReflectionDraw(reshade::api::command_list* cmd_list, bool measure,
 inline bool HitsAsked() {
   const std::shared_lock lock(internal::runtime.mutex);
   return internal::runtime.drawing && internal::runtime.measures;
+}
+
+// Between the two: the filtered sky bound for this draw; null: none.
+inline ID3D11ShaderResourceView* SkyOfDraw() {
+  const std::shared_lock lock(internal::runtime.mutex);
+  return internal::runtime.drawing ? internal::runtime.sky_view.Get() : nullptr;
 }
 
 // After it (its flags are the rays' unbind's): the rivers' waves off, the game's targets back and, with `hit_distance_target` (R16F, the inputs' size,
@@ -529,6 +577,10 @@ inline bool OnReflectionDrawn(reshade::api::command_list* cmd_list, ID3D11Unorde
   }
   if (!runtime.drawing) return false;
   runtime.drawing = false;
+  native->PSSetShaderResources(internal::SKY_SLOT, 1, runtime.game_sky_slot.GetAddressOf());
+  native->PSSetSamplers(internal::CHAIN_SAMPLER_SLOT, 1, runtime.game_sky_sampler.GetAddressOf());
+  runtime.game_sky_slot.Reset();
+  runtime.game_sky_sampler.Reset();
   if (!runtime.half_size) {
     std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets = {};
     std::ranges::transform(runtime.game_targets, targets.begin(), [](const auto& target) { return target.Get(); });
@@ -575,6 +627,7 @@ inline void Update(Method method, float quality, const ssr_amd::Settings& amd = 
     runtime.lengths_again = {};
     runtime.objects = {};
     ssr_amd::Release();
+    sky_filter::Release();
   }
   runtime.amd = amd;
   runtime.steps = static_cast<uint32_t>(std::max((method == Method::AMD ? ssr_amd::MOST_STEPS : internal::MOST_STEPS) * quality, 1.f));
@@ -598,6 +651,7 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   if (runtime.objects.device.Get() != native) return;
   runtime.objects = {};
   ssr_amd::Release();
+  sky_filter::Release();
   internal::ReleaseFrame();
   runtime.game_blur = {};
 }
@@ -605,6 +659,7 @@ inline void OnDestroyDevice(reshade::api::device* device) {
 // The blurs' hooks. `blur_codes` first: one of them missing and the row stays the game's march (PrepareDevice).
 inline void Install() {
   reshade::register_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
+  sky_filter::Install();
   for (const uint32_t hash : BLUR_SHADERS) {
     renodx::utils::command_action::Register(
         internal::OnBlurDraw, {.shader_hash = hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
@@ -613,6 +668,7 @@ inline void Install() {
 
 inline void Uninstall() {
   renodx::utils::command_action::Unregister(internal::OnBlurDraw);
+  sky_filter::Uninstall();
   reshade::unregister_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
 }
 

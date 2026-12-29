@@ -1,4 +1,6 @@
 # Dot-sourced by the tests' run.ps1: their programs on the graphics card, under a shared ticket of tools/tw's GPU lock.
+. (Join-Path $PSScriptRoot 'tw_stop_program.ps1')
+$env:RENODX_TW_TEST_NO_NEWER_MODELS = '1'  # a helper that they start asks NVIDIA for nothing: two runs, the same models
 
 # The ticket (give it back with Exit-GpuLock), or nothing: -NoLock, the caller holds it, or a PC without the lock.
 function Enter-CardTicket([string]$Note, [double]$VramGb, [double]$RamGb, [switch]$NoLock) {
@@ -32,7 +34,7 @@ function Invoke-OnCard {
     $process = Start-Process @start
     $null = $process.Handle  # kept, or ExitCode is empty
     $ended = $process.WaitForExit([int]($Minutes * 60000))
-    if (-not $ended) { $process.Kill(); $process.WaitForExit() }
+    if (-not $ended) { Stop-CardProgram $process }
     Get-Content -LiteralPath $out, "$out.err"
     if (-not $ended) { throw "$name $Arguments stopped after $Minutes min" }
     "$name $Arguments`: exit $($process.ExitCode), $([math]::Round($clock.Elapsed.TotalSeconds, 1)) s"

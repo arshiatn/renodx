@@ -38,6 +38,11 @@ struct NeeatFirstSurface {
     // As RTXDI's target there (rt_rtxdi_bridge.hlsli RAB_GetLightSampleTargetPdfForSurface).
     if (dot(surface.plane, light_point - surface.position) <= 0.f) return 0.f;
 #endif
+    if (surface.face.plant && UnderTriangle(surface.face, light_point - surface.position)) {  // the matt light alone, as rt_di_shade's
+      float3 matte, shine;
+      DiLight(surface.texel, surface.position, torch, light_point, matte, shine);
+      return matte * TwPointLightMatteColour(DiLightSurface(surface.texel, surface.position));
+    }
     return DiLight(surface.texel, surface.position, torch, light_point);
   }
 };
@@ -66,7 +71,15 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float4 position = float4(first.surface.position, first.surface.depth);
     const float3 normal = SurfaceNormal(int2(id.xy), position);
     const float4 start_place = StartPlace(position);
-    first.surface.origin = StartPast(RayOrigin(start_place, normal, Planar(int2(id.xy), position, normal)), start_place);
+    first.surface.face = DrawnFaceAt(int2(id.xy), start_place);  // di_origin is not this pass's
+    KnowSoldier(first.surface.face);
+    TurnToFace(first.surface);
+    if (any(first.surface.face.normal != 0.f)) {
+      first.surface.origin = PastHidden(start_place);
+      first.surface.face.lift = LiftOf(id.xy, false, first.surface.face, first.surface.origin - start_place.xyz);
+    } else {
+      first.surface.origin = StartPast(RayOrigin(start_place, normal, Planar(int2(id.xy), position, normal)), start_place);
+    }
     const uint picks = DIM_DI_INITIAL;
 #endif
     RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, frame, picks));
@@ -84,7 +97,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       picked.light = pick.light;
       picked.position = pick.light_point;
       const float3 start = DiStart(first.surface, picked);
-      if (!DiVisible(start, pick.light_point)) continue;
+      if (!DiVisible(start, pick.light_point, DiFace(first.surface, picked))) continue;
 #if defined(DI_PARTS)
       // The pick's light once more, by part; what reaches the pixel and the weight are the sum's.
       const DiLocalLight torch = DiLightOf(pick.light, false);
@@ -94,6 +107,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       const float weight = reaching * NeeatWeight(light_sampler, pick, path, rng);
       float3 matte, shine;
       DiLight(first.surface.texel, first.surface.position, torch, pick.light_point, matte, shine);
+      if (first.surface.face.plant && UnderTriangle(first.surface.face, pick.light_point - first.surface.position)) shine = 0.f;  // as LightAt's
       matte_light += matte * weight;
       shine_light += shine * weight;
 #else

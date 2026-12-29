@@ -37,6 +37,7 @@ inline Result KeepCommonSettings(Instance& instance, const CommonSettings& commo
 #undef SetCommonSettings
 #include "scene.hpp"
 #include "tw_device.hpp"
+#include "tw_end_if_asked.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -74,6 +75,7 @@ extern "C" __declspec(dllexport) bool HelperPlay(const char* folder, const scene
   const auto submit = [&] {
     if (FAILED(list->Close())) return false;
     ID3D12CommandList* const lists[] = {list.Get()};
+    tw_test::EndIfAsked();
     queue->ExecuteCommandLists(1, lists);
     ++fence_value;
     return SUCCEEDED(queue->Signal(fence.Get(), fence_value)) && SUCCEEDED(fence->SetEventOnCompletion(fence_value, nullptr))

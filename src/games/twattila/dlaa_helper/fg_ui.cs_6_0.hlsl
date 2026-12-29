@@ -7,11 +7,17 @@
 // UI's colour in Streamline's blend formula (Final = UI + (1 - alpha) x HUD-less) is never negative; with the draws' own it goes
 // below 0 by 2.2 ten-bit steps at most (calculated), with fg_hud_alpha_shown's far below 0 behind dark panels: DLSS-G keeps such a
 // colour (measured, tw_fg_hud). With `debug`, the frame with that layer tinted magenta too (the debug view the helper presents).
+// FG_UI_COLOUR (fg_proxy_d3d12.hpp): the UI with its colour, multiplied by that alpha, for AMD's composition [AMD: FidelityFX SDK 2.4.0
+// frame-interpolation-api.md "UI Composition", FrameInterpolationSwapchainUiComposition.hlsl FFX_UI_PREMUL: (1 - alpha) x frame + UI].
 Texture2D<float4> frame : register(t0);
 Texture2D<float4> hudless : register(t1);
 Texture2D<float> hud_alpha : register(t2);  // dlaa_bridge.h fg_hud_alpha
+#if defined(FG_UI_COLOUR)
+RWTexture2D<float4> ui : register(u0);
+#else
 RWTexture2D<unorm float> ui : register(u0);
 RWTexture2D<unorm float4> debug_view : register(u1);
+#endif
 
 cbuffer Constants : register(b0) {
   uint2 size;
@@ -28,6 +34,9 @@ float3 LightOf(float3 color) {
   return pow(max(root - 0.8359375f, 0.f) / (18.8515625f - 18.6875f * root), 1.f / 0.1593017578125f);
 }
 
+#if defined(FG_UI_COLOUR)
+[RootSignature("DescriptorTable(SRV(t0, numDescriptors = 3), UAV(u0)), RootConstants(num32BitConstants = 6, b0)")]
+#endif
 [numthreads(8, 8, 1)]
 void main(uint2 pixel : SV_DispatchThreadID) {
   if (any(pixel >= size)) return;
@@ -42,6 +51,12 @@ void main(uint2 pixel : SV_DispatchThreadID) {
     const float3 factor = saturate((1.f - share) / 0.1f);
     alpha = max(factor.x, max(factor.y, factor.z));
   }
+#if defined(FG_UI_COLOUR)
+  // With the alpha as the half float holds it, so that the frame itself comes back over its HUD-less image.
+  const float stored = f16tof32(f32tof16(alpha));
+  ui[pixel] = float4(presented - ((1.f - stored) * scene), stored);
+#else
   ui[pixel] = alpha;
   if (debug != 0) debug_view[pixel] = float4(lerp(presented, float3(0.6f, 0.f, 0.6f), 0.6f * alpha), 1.f);
+#endif
 }

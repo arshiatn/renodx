@@ -22,9 +22,10 @@ namespace twattila::dlaa_helper {
 inline constexpr uint64_t RAY_RECORD = D3D12_RAYTRACING_SHADER_TABLE_BYTE_ALIGNMENT;  // a ray generation shader's in its table
 
 // The state object of `code`'s ray generation shader `name` under `root_signature`, its identifier written to `record` of a shader table. There is no
-// TraceRay in it: nothing is carried [dev: RTXPT's path payload]. `micromaps`: the device has DXR 1.2. Null: it could not be made. `result`
-// (optional): CreateStateObject's HRESULT.
-inline Microsoft::WRL::ComPtr<ID3D12StateObject> MakeRayGeneration(ID3D12Device5* device, ID3D12RootSignature* root_signature, bool micromaps,
+// TraceRay in it: nothing is carried [dev: RTXPT's path payload], no depth, and no flag for micromaps, which TraceRay alone asks and a card
+// without them refuses [DirectX-Specs Raytracing.md:1396-1398, :2574-2596; hlsl-specs 0024 "Device Capability"]. Null: it could not be made.
+// `result` (optional): CreateStateObject's HRESULT.
+inline Microsoft::WRL::ComPtr<ID3D12StateObject> MakeRayGeneration(ID3D12Device5* device, ID3D12RootSignature* root_signature,
                                                                    std::span<const unsigned char> code, const wchar_t* name, uint8_t* record,
                                                                    HRESULT* result = nullptr) {
   D3D12_EXPORT_DESC ray_generation = {.Name = name};
@@ -33,8 +34,13 @@ inline Microsoft::WRL::ComPtr<ID3D12StateObject> MakeRayGeneration(ID3D12Device5
                                            .pExports = &ray_generation};
   const D3D12_RAYTRACING_SHADER_CONFIG shader_config = {.MaxPayloadSizeInBytes = 4, .MaxAttributeSizeInBytes = 8};
   const D3D12_RAYTRACING_PIPELINE_CONFIG1 pipeline_config = {
-      .MaxTraceRecursionDepth = 1,
-      .Flags = (micromaps ? D3D12_RAYTRACING_PIPELINE_FLAG_ALLOW_OPACITY_MICROMAPS : D3D12_RAYTRACING_PIPELINE_FLAG_NONE)};
+      .MaxTraceRecursionDepth = 0,
+#if defined(CONTROL_PIPELINE_MICROMAPS)  // tests only: the flag a card without micromaps refuses
+      .Flags = D3D12_RAYTRACING_PIPELINE_FLAG_ALLOW_OPACITY_MICROMAPS,
+#else
+      .Flags = D3D12_RAYTRACING_PIPELINE_FLAG_NONE,
+#endif
+  };
   const D3D12_GLOBAL_ROOT_SIGNATURE global = {.pGlobalRootSignature = root_signature};
   const std::array<D3D12_STATE_SUBOBJECT, 4> subobjects = {{
       {.Type = D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY, .pDesc = &library},

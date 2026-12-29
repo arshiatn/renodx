@@ -38,6 +38,8 @@ constexpr float TORCH_LIGHT_DEFAULT = 0.f;
 constexpr float TORCH_LIGHT_DEFAULT = 1.f;
 #endif
 constexpr float TORCH_BRIGHTNESS_DEFAULT = 100.f;
+// Sprite Soldiers in Ray Tracing (graphics_page.hpp): 0 Off, 1 Sun Only, 2 Every Ray.
+constexpr float SPRITES_EVERY_RAY = 2.f;
 
 #if defined(RENODX_TW_TRACED_GI_FORM)
 // Swaying Trees at Any Distance (64-bit Attila), the row's default and every preset's: the maintainer's choice, this one line, after its
@@ -62,8 +64,8 @@ constexpr float LEAF_LIGHT_PRESET = 1.f;
 #endif
 
 // ATN's 2026-11-12 settings (their screenshot of Attila's page): the RT/PT preset, and Warhammer III's defaults of what
-// the methods leave (its addon.cpp). A game without one of these rows skips it (UpdateSettings). Torch and Fire Shadow
-// Lights at 128 since the every-preset audit (2026-11-14, ATN's quality rows: +0.10 to +0.19 ms of the helper's GPU in
+// the methods leave (its addon.cpp). A game without one of these rows skips it (UpdateSettings). In the other games Torch and Fire
+// Shadow Lights at 128 since the every-preset audit (2026-11-14, ATN's quality rows: +0.10 to +0.19 ms of the helper's GPU in
 // Constantinople's bench, each screen tile still tracing its 32).
 inline const Values RAYS_PRESET = {
     {"RayTracedSunShadows", 1.f},
@@ -75,8 +77,13 @@ inline const Values RAYS_PRESET = {
     {"RayTracedLightSoftness", LIGHT_SOFTNESS_DEFAULT},
     {"RayTracedTorchLight", TORCH_LIGHT_DEFAULT},
     {"RayTracedTorchBrightness", TORCH_BRIGHTNESS_DEFAULT},
+    {"RayTracedKeepLastScene", 1.f},
+#if defined(RT_LIGHT_LIST)
+    {"RayTracedTorchDi", 1.f},  // every torch, NVIDIA's way: no count, no range [NV: RTXDI FullSample fdbd9b3 SceneRenderer.cpp:1472-1480]
+#else
     {"RayTracedLightImportance", 1.f},
     {"RayTracedLightCount", 2.f},
+#endif
     {"RayTracedSpriteShadows", 1.f},
     {"RayTracedFarTreeShadows", 1.f},
     {"RayTracedBannerLight", 1.f},
@@ -92,10 +99,10 @@ inline const Values RAYS_PRESET = {
     {"RayTracedTreeSway", TREES_SWAY_DEFAULT},
 #endif
     {"RayTracedOffScreenSway", 1.f},
+#if !defined(RENODX_TW_TRACED_GI_FORM)
     {"RayTracedGrassShadowRange", 0.f},
-#if !defined(RENODX_TW_TRACED_GI_FORM)  // NVIDIA's path tracer has no sky rays of their own: the paths always bring the sky
+    // Not in Attila 64: the paths always bring the sky.
     {"RayTracedPathAmbient", 1.f},
-    {"RayTracedPathSkyApart", 1.f},
 #endif
     // Ray Traced: RTX Remix's High and Ultra check every share with a ray, its Medium and Low do not [NV: dxvk-remix
     // rtx_options.cpp:502, :521, :440]; this preset is the high one (ATN 12-22, R-2377). The row's own default too.
@@ -117,11 +124,13 @@ inline const Values RAYS_PRESET = {
     {"PathTracingBounces", 1.f},
     {"RayTracedReflections", 1.f},
     {"RayTracedReflectionSamples", 1.f},
-    {"RayTracedReflectionReuse", 0.f},  // not Own ReSTIR (2): its weight is wrong
+    {"RayTracedReflectionLimit", 0.f},  // every surface its own ray, NVIDIA's
+    {"RayTracedReflectionReuse", 0.f},  // Off
     {"RayTracedWaterReflections", 1.f},
     {"RayTracedWaterSteady", 1.f},
+#if !defined(RENODX_TW_TRACED_GI_FORM)
     {"RayTracedWaterSoft", 1.f},
-#if !defined(RENODX_TW_TRACED_GI_FORM)  // the whole reflections' rays bring what it stands for
+    // No row in Attila 64 (rt_scene.hpp SettingsOf).
     {"RayTracedSpecularOcclusion", 1.f},
 #endif
     {"WaterClarity", 1.f},
@@ -166,7 +175,7 @@ inline constexpr std::array LEVEL_ROWS_1 = std::to_array<LevelRow>({
     // Unbiased is held against it by picture (R-3267).
     {"RayTracedTorchQuality", {0.f, 0.f, 0.f, 2.f}},
     {"RayTracedNrdExact", {0.f, 0.f, 0.f, 0.f}},  // who runs NRD in Ray Reconstruction's place has a weak card (ATN 12-28)
-    // [OURS: about 1 ms near water that slower cards save (ATN 2026-12-26)] As the reflections: Low takes them, back only where it took them.
+    // [OURS OP-434: about 1 ms near water that slower cards save (ATN 2026-12-26)] As the reflections: Low takes them, back only where it took them.
     {CAUSTICS_ROW, {0.f, 1.f, 1.f, 1.f}},
 });
 

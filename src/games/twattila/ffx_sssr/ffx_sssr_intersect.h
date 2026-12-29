@@ -22,7 +22,8 @@
 
 // Modified for RenoDX (Total War: Attila, 2026): FFX_SSSR_STORE_HIT(coords, length, confidence), what Intersect knows of its
 // hit beside the light (Ray Reconstruction's distance); nothing unless defined first. FFX_SSSR_THICKNESS(ray), the thickness for a ray
-// of that way (world space); DepthBufferThickness() unless defined first.
+// of that way (world space); DepthBufferThickness() unless defined first. A ray out of steps, and one whose distance to the surface
+// is no number, is no hit: so in our cured copy of the older march too (ffx_sssr.h), in none of AMD's own.
 #ifndef FFX_SSSR_STORE_HIT
 #define FFX_SSSR_STORE_HIT(coords, length, confidence)
 #endif
@@ -222,7 +223,9 @@ FfxFloat32x3 FFX_SSSR_HierarchicalRaymarch(FfxFloat32x3 origin, FfxFloat32x3 dir
         ++i;
     }
 
-    valid_hit = (i <= max_traversal_intersections);
+    // RenoDX [OURS OP-100: AMD's (i <= max_traversal_intersections) is always true, so a ray out of steps gave the point where it stood
+    // for a hit; NVIDIA's march takes it for a miss (ssr_nvidia.cs_5_0.hlsl)].
+    valid_hit = (current_mip < most_detailed_mip);
 
     return position;
 }
@@ -259,6 +262,12 @@ FfxFloat32 FFX_SSSR_ValidateHit(FfxFloat32x3 hit, FfxFloat32x2 uv, FfxFloat32x3 
     FfxFloat32x3 view_space_surface = FFX_SSSR_ScreenSpaceToViewSpace(FfxFloat32x3(hit.xy, surface_z));
     FfxFloat32x3 view_space_hit = FFX_SSSR_ScreenSpaceToViewSpace(hit);
     FfxFloat32 distance = length(view_space_surface - view_space_hit);
+
+    // RenoDX [OURS OP-100: a distance that is no number is no hit; AMD's smoothstep leaves it to the compiler]. Every number keeps AMD's
+    // confidence: 0 from the thickness on.
+    if (!(distance < depth_buffer_thickness)) {
+        return 0;
+    }
 
     // Fade out hits near the screen borders
     FfxFloat32x2 fov = 0.05 * FfxFloat32x2(screen_size.y / screen_size.x, 1);

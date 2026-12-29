@@ -102,6 +102,7 @@ struct MaterialRequest {
   std::span<const RtSurface> moving_surfaces;  // RT_SURFACES + 1 on
   std::span<const uint32_t> capture_surfaces;  // as TraceRequest::captures
   std::span<const uint32_t> capture_values;
+  std::span<const RtAddedCorners> added_corners;
   GroundRequest ground;
 };
 
@@ -145,7 +146,7 @@ struct TraceRequest {
   uint32_t scene_flags = 0;  // Shared::rt_scene_flags: RT_SCENE_*
   bool lobe_guide = false;   // RT_SCENE_RAY_REGENERATION's trace and Light Bounce: the guides' roughness is RT_REFLECTION_LOBE_GUIDE's
   uint32_t di_flags = 0;     // Shared::rt_di_flags: RT_DI_LIGHTS when this frame asks Path-Traced Torch Light
-  std::span<const RtLight> all_lights;  // v46, Torch and Fire Lights "All": RT_LISTED_LIGHTS at most; empty: only `lights`
+  std::span<const RtLight> all_lights;  // v46, the whole list: RT_LISTED_LIGHTS at most; empty: only `lights`
   bool lights_for_smoke = false;        // v75: all_lights are for the smoke's store and the fog march alone (RT_LIST_SMOKE)
   float middle_grey = 0.f;              // Shared::rt_middle_grey
   uint32_t volume_quality = RT_VOLUME_AUTO;  // Shared::rt_volume_quality, with RT_DI_LIGHT_VOLUME_SMOKE or RT_DI_LIGHT_VOLUME
@@ -153,6 +154,7 @@ struct TraceRequest {
   float smoke_torch_light = 0.f;             // Shared::rt_volume_fill
   float smoke_brightness = 1.f;              // Shared::rt_smoke_brightness
   MaterialRequest materials;            // v77
+  uint32_t smooth_edges = 0;            // Shared::rt_smooth_edges
 };
 
 // A ray-traced Light Bounce request (light_bounce.hpp through rt_scene.hpp): the render size, the bounce's size and its
@@ -193,6 +195,8 @@ struct DiRequest {
   uint32_t width = 0;
   uint32_t height = 0;
   uint32_t di_flags = 0;
+  uint32_t environment_size = 0;  // Shared::rt_environment_size / _count, with RT_DI_SUN and NVIDIA's Sky Light (0: none sent)
+  uint32_t environment_count = 0;
 };
 
 // A late request (v72, late_light.hpp): the frame's trace, its render size, rt_positions.cs_5_0.hlsl's inverse_view_projection of
@@ -287,7 +291,7 @@ struct PrepareOptions {
   bool exposure_texture = false;  // `bridge.dlss_exposure_texture` (Shared::dlss_exposure_texture)
   bool fg_motion = false;         // `bridge.fg_motion` (Shared::fg_motion), with frame generation
   bool fg_haze = false;           // `bridge.fg_haze` (Shared::fg_haze), with DLSS's, FSR's or Auto's frame generation
-  bool fg_hud_alpha = false;      // `bridge.fg_hud_alpha` (Shared::fg_hud_alpha), with DLSS's or Auto's
+  bool fg_hud_alpha = false;      // `bridge.fg_hud_alpha` (Shared::fg_hud_alpha), not with XeSS's
   bool glow_guide = false;        // `bridge.rr_diffuse_albedo` (Shared::rr_diffuse_albedo), with the guides
   bool environment = false;       // `bridge.rt_environment` (Shared::rt_environment), with ray tracing; the reflections' `rt_specular` then R16_FLOAT
   bool fog_sky = false;           // `bridge.rt_environment` with slices 6 to 11: the cube the game's fog reads
@@ -412,13 +416,17 @@ struct DlssChoice {
 };
 
 // DLSS refused (the helper's dlss_refused): FSR in its place. Asked for again only once the player's choice or the output size is
-// another one [NV: RTX Remix a437ee8 rtx_dlss.cpp:200-215 changes the player's upscaler itself, so it too waits for the player].
+// another one [NV: RTX Remix a437ee8 rtx_dlss.cpp:200-215 changes the player's upscaler itself, so it too waits for the player], or
+// the rays that Ray Reconstruction needs are on since (Evaluate).
 struct DlssRefusal {
   std::shared_mutex mutex;  // the settings' thread reads and writes it too
   uint32_t refused = 0;     // DLSS_REFUSED_*
   bool ask_again = false;   // told with the next request
+  bool spared = false;      // the last one of DLSS alone was a frame without Ray Reconstruction's guides (Evaluate)
   DlssChoice choice;        // the last one told while DLSS was not refused
   std::array<UINT, 2> output = {};
+  bool guides = false;      // the set had Ray Reconstruction's guides then
+  bool rays = false;        // and ray tracing: beside FSR the guides are made for some rays alone (rt_scene.hpp Configure)
   std::string text;         // the player's: why
 
   void AskAgain() {
@@ -474,7 +482,7 @@ struct Bridge {
   // The cluster sets' data (v16): the second mapping, RT_CLUSTER_DATA_BYTES.
   HANDLE cluster_mapping = nullptr;
   uint8_t* cluster_data = nullptr;
-  // Torch and Fire Lights "All" (v46): the third mapping, RT_LISTED_LIGHTS lights (RT_LIGHT_LIST's builds alone).
+  // The whole list of torches (v46): the third mapping, RT_LISTED_LIGHTS lights (RT_LIGHT_LIST's builds alone).
   HANDLE light_mapping = nullptr;
   RtLight* light_data = nullptr;
   HANDLE material_mapping = nullptr;
@@ -776,6 +784,12 @@ inline bool Fail(const std::string& status) {
   return false;
 }
 
+// Shared::rt_losses between two helpers of a game session, in the process's environment: an add-on loaded anew with the game's next
+// device has it too (device_loss.hpp DEVICE_LOST_MARK). By the process's number: a game that starts itself again begins from none.
+inline std::wstring RayLossesName() {
+  return L"RENODX_TW_RAY_LOSSES_" + std::to_wstring(GetCurrentProcessId());
+}
+
 // A Signal or Wait of the game's on the set's fence was queued; false: off. Past a failed wait the game's next signal
 // could land before the helper's, and past a failed signal the helper would wait for a value that never comes: either way
 // the helper's late signal moves the fence below the game's values, which the recovery can't free.
@@ -849,6 +863,9 @@ inline void StopSession() {
     UnmapViewOfFile(std::exchange(bridge.material_data, nullptr));
   }
   if (bridge.shared != nullptr) {
+    if (const uint32_t losses = bridge.shared->rt_losses; losses != 0) {
+      SetEnvironmentVariableW(RayLossesName().c_str(), std::to_wstring(losses).c_str());
+    }
     UnmapViewOfFile(std::exchange(bridge.shared, nullptr));
   }
   bridge.values_frame.reset();
@@ -898,6 +915,10 @@ inline bool Start(ID3D11Device* device) {
   *bridge.shared = Shared{};
   bridge.shared->metres_per_unit = bridge.metres_per_unit;
   bridge.shared->rt_device = bridge.rt_device_next;
+  if (std::array<wchar_t, 12> losses = {};
+      GetEnvironmentVariableW(RayLossesName().c_str(), losses.data(), static_cast<DWORD>(losses.size())) != 0) {
+    bridge.shared->rt_losses = std::wcstoul(losses.data(), nullptr, 10);
+  }
   // The cluster sets' (compact draws without it: none).
   bridge.cluster_mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, RT_CLUSTER_DATA_BYTES, (name + L"_clusters").c_str());
   if (bridge.cluster_mapping != nullptr && GetLastError() == ERROR_ALREADY_EXISTS) {
@@ -1501,7 +1522,12 @@ inline bool PollOpening(bool set_follows = false) {
   QueryUnbiasedInterruptTime(&now);
   const uint64_t open_ms = (now - opening.since) / 10000;
   if (answered == internal::Answered::BUSY) {
-    if (open_ms < OPEN_BUDGET_MS) {
+    // Sent into the helper's warm-ahead (Request): that has no limit (WarmAhead), the opening's time starts behind it.
+    const bool held = std::atomic_ref(bridge.shared->ready).load(std::memory_order_acquire) == READY_WARMING;
+    if (held) {
+      opening.since = now;
+    }
+    if (held || open_ms < OPEN_BUDGET_MS) {
       // The watcher's stuck check reads the fence as the helper last read it, which it does not while it opens.
       if (bridge.fence) {
         bridge.shared->fence_completed = bridge.fence->GetCompletedValue();
@@ -1749,7 +1775,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   hit_distance_fill = hit_distance_fill && guides;
   options.fg_motion = options.fg_motion && fg_format != DXGI_FORMAT_UNKNOWN;
   options.fg_haze = options.fg_haze && fg_format != DXGI_FORMAT_UNKNOWN && fg_backend != FG_BACKEND_XESS;
-  options.fg_hud_alpha = options.fg_hud_alpha && fg_format != DXGI_FORMAT_UNKNOWN && fg_backend != FG_BACKEND_XESS && fg_backend != FG_BACKEND_FSR;
+  options.fg_hud_alpha = options.fg_hud_alpha && fg_format != DXGI_FORMAT_UNKNOWN && fg_backend != FG_BACKEND_XESS;
   options.glow_guide = options.glow_guide && guides;
   options.environment = options.environment && ray_tracing;
   options.fog_sky = options.fog_sky && options.environment;
@@ -2698,10 +2724,14 @@ bool Request(ID3D11DeviceContext* context, RequestKind kind, Fill&& fill) {
     frame_trace::Mark(std::format("bridge request: {} (value {}, {}), its Signal flushed", KIND_NAMES[kind], bridge.value,
                                   (steady ? "steady: answer read at the next request" : "answer waited for")));
   }
-  if (steady) bridge.watchdog.waited.store(bridge.value + 1);
   SetEvent(bridge.request);
   bridge.published_read = true;
-  if (steady) {
+  // `ready` again, behind the event: the helper says READY_WARMING first and looks for a request then (main.cpp hold_requests), so
+  // either it finds this one and answers it first, or its warm-ahead is seen here, however long the lines above took. The game's GPU
+  // is told to wait for nothing then: an opening, unless the answer comes at once.
+  const bool held = first_answer_ms == 0 && !bridge.open_latch && std::atomic_ref(shared.ready).load() == READY_WARMING;
+  if (steady && !held) {
+    bridge.watchdog.waited.store(bridge.value + 1);
     if (HelperLost()) return false;
     bridge.pending = true;
     bridge.pending_kind = kind;
@@ -2713,7 +2743,8 @@ bool Request(ID3D11DeviceContext* context, RequestKind kind, Fill&& fill) {
   // the budget).
   ULONGLONG asked = 0;
   QueryUnbiasedInterruptTime(&asked);
-  const Answered answered = Answer(may_open ? OPEN_FIRST_MS : 20000, may_open);
+  // Held: [OURS OP-669: 100 ms, as the helper looks for a request before its warm-ahead.]
+  const Answered answered = Answer(held ? 100 : (may_open ? OPEN_FIRST_MS : 20000), held || may_open);
   if (kind == PRESENT_FRAME) bridge.present_answer_ticks += bridge.answer_ticks - answer_ticks_before;
   if (answered == Answered::BUSY) {
     bridge.opening = {.active = true, .kind = kind, .since = asked};
@@ -2792,6 +2823,7 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
       shared->rt_reflection_flags |= RT_REFLECTION_LOBE_GUIDE;  // the reflections' request says it alone, and may never come
     }
     shared->rt_di_flags = request.di_flags;
+    shared->rt_smooth_edges = request.smooth_edges;
     shared->rt_frame = request.frame;
     shared->rt_volume_quality = request.volume_quality;
     shared->rt_volume_fill = std::bit_cast<uint32_t>(request.smoke_torch_light);
@@ -2865,6 +2897,8 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     if (materials.vertex_values != 0) {
       bridge.values_frame = request.frame;
     }
+    shared->rt_added_count = has_materials ? static_cast<uint32_t>(std::min<size_t>(materials.added_corners.size(), RT_CAPTURES)) : 0u;
+    std::copy_n(materials.added_corners.begin(), shared->rt_added_count, shared->rt_added_corners);
     std::fill_n(shared->rt_capture_surfaces, shared->rt_capture_count, 0u);
     std::fill_n(shared->rt_capture_values, shared->rt_capture_count, RT_NO_CORNERS);
     if (has_materials) {
@@ -3170,6 +3204,8 @@ inline bool TraceDi(ID3D11DeviceContext* context, const DiRequest& request) {
     shared->rt_width = request.width;
     shared->rt_height = request.height;
     shared->rt_di_flags = request.di_flags;
+    shared->rt_environment_size = request.environment_size;
+    shared->rt_environment_count = request.environment_count;
   });
 }
 
@@ -3273,7 +3309,13 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
   auto& refusal = bridge.dlss_refusal;
   {
     const std::unique_lock lock(refusal.mutex);
-    if (refusal.refused == DLSS_REFUSED_FEATURE && refusal.output != std::array{bridge.width, bridge.height}) {
+    if (ray_reconstruction != nullptr) {
+      refusal.spared = false;
+    }
+    // Another output size; or the rays are on since, and with them Ray Reconstruction, which was not asked without them.
+    if ((refusal.refused == DLSS_REFUSED_FEATURE && refusal.output != std::array{bridge.width, bridge.height})
+        || (refusal.refused != 0 && refusal.choice.ray_reconstruction != 0
+            && ((!refusal.guides && bridge.guides) || (!refusal.rays && bridge.ray_tracing)))) {
       refusal.AskAgain();
     }
   }
@@ -3289,7 +3331,9 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
     context->ClearUnorderedAccessViewFloat(bridge.rr_hit_distance.uav.Get(), SKY.data());
     bridge.hit_distance_filled = true;
   }
+  bool asked = false;
   const bool evaluated = internal::Request(context, EVALUATE, [&](Shared* shared) {
+    asked = true;
     shared->fg_request = 0;
     shared->rt_request = 0;
     shared->rt_frame = bridge.unified_frame;
@@ -3309,6 +3353,8 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
       std::copy_n(ray_reconstruction->view_to_clip.begin(), 16, shared->view_to_clip);
       shared->rr_last_guides = ray_reconstruction->last_guides;
       std::ranges::copy(ray_reconstruction->last_camera, shared->rr_last_camera);
+      // The helper writes it where DLSS is asked alone, or behind a refused Ray Reconstruction: an earlier frame's late word is not this one's.
+      shared->dlss_refused = 0;
     }
     if (view_to_clip != nullptr) std::copy_n(view_to_clip->begin(), 16, shared->view_to_clip);
     shared->rr_hit_distance_written =
@@ -3337,15 +3383,33 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
   bridge.reconstructing = evaluated && ray_reconstruction != nullptr && bridge.guides && !refused;
   bridge.reconstruction_answered = evaluated;
   // DLSS does not run (helpers that write it; older ones leave 0).
-  if (bridge.shared != nullptr && bridge.shared->dlss_refused != 0) {
+  if (asked && bridge.shared != nullptr && bridge.shared->dlss_refused != 0) {
     const std::unique_lock lock(refusal.mutex);
     if (refusal.refused == 0 && !refusal.ask_again) {
-      refusal.refused = bridge.shared->dlss_refused;
-      refusal.output = {bridge.width, bridge.height};
-      refusal.text = (refusal.refused == DLSS_REFUSED_FEATURE
-                          ? std::format("DLSS does not run ({}): FSR is tried in its place. Another upscaling mode, preset or resolution tries DLSS again.", bridge.status)
-                          : std::format("DLSS could not start ({}) and stays off until the game restarts: FSR is tried in its place.", bridge.status));
-      renodx::utils::log::w("[Total War] ", refusal.text);
+      // Ray Reconstruction is chosen, and this frame had none of its guides: a new set's first one (anti_aliasing.hpp Apply), a menu. It has a
+      // DLL and a support query of its own [NV: DLSS-RR Integration Guide 310.9.16 2.1], so a DLSS alone that can not start says nothing about
+      // it, however many such frames come [NV: RTX Remix a437ee8 rtx_context.cpp:596 "Pending capabilities are not unsupported capabilities"]:
+      // the helper asks NVIDIA for nothing there. A feature refused is asked for anew each time: a second such frame in a row counts.
+      if (ray_reconstruction == nullptr && bridge.guides && refusal.choice.ray_reconstruction != 0
+          && (bridge.shared->dlss_refused == DLSS_REFUSED_START || !refusal.spared)) {
+        refusal.spared = true;
+        refusal.AskAgain();
+      } else {
+        refusal.refused = bridge.shared->dlss_refused;
+        refusal.output = {bridge.width, bridge.height};
+        refusal.guides = bridge.guides;
+        refusal.rays = bridge.ray_tracing;
+        refusal.spared = false;  // asked for again later: the count starts anew
+        if (refusal.refused == DLSS_REFUSED_FEATURE) {
+          refusal.text = std::format("DLSS does not run ({}): FSR is tried in its place. Another upscaling mode, preset or resolution tries DLSS again.", bridge.status);
+        } else if (refusal.choice.ray_reconstruction != 0 && !bridge.guides) {
+          // Its guides come with the rays, and with them it is asked for (above).
+          refusal.text = std::format("DLSS could not start ({}): FSR is tried in its place until ray tracing is on, then Ray Reconstruction is tried.", bridge.status);
+        } else {
+          refusal.text = std::format("DLSS could not start ({}) and stays off until the game restarts: FSR is tried in its place.", bridge.status);
+        }
+        renodx::utils::log::w("[Total War] ", refusal.text);
+      }
     }
   }
   internal::LatchRaysRefused();
@@ -3401,11 +3465,13 @@ inline std::optional<std::array<RenderSizes, RENDER_SIZES_MODES>> NgxRenderSizes
   return sizes;
 }
 
-// Whether the settings run FSR in DLSS's place; each call tells the player's choice, whatever upscaler it is.
+// Whether the settings run FSR in DLSS's place; each call tells the player's choice, whatever upscaler it is. A DLSS that could not start is
+// asked for once more when Ray Reconstruction is chosen behind a choice without it: that one has a DLL of its own.
 inline bool DlssRefused(const DlssChoice& choice) {
   auto& refusal = bridge.dlss_refusal;
   const std::unique_lock lock(refusal.mutex);
-  if (refusal.refused == DLSS_REFUSED_FEATURE && choice != refusal.choice) {
+  if ((refusal.refused == DLSS_REFUSED_FEATURE && choice != refusal.choice)
+      || (refusal.refused == DLSS_REFUSED_START && choice.ray_reconstruction != 0 && refusal.choice.ray_reconstruction == 0)) {
     refusal.AskAgain();
   }
   if (refusal.refused == 0) {
@@ -3429,6 +3495,12 @@ inline std::string DlssRefusalText() {
 // This graphics card or its driver can not trace rays: the settings run the effects without them.
 inline bool RaysRefused() {
   return bridge.rays_refused.load(std::memory_order_relaxed);
+}
+
+// The helper says that this card and driver can't (`refusal`: an RT_DI_OK_NO_... bit; an older helper says nothing).
+inline bool CardRefuses(uint32_t refusal) {
+  auto* const shared = bridge.shared;
+  return shared != nullptr && (std::atomic_ref(shared->rt_di_ok).load(std::memory_order_relaxed) & refusal) != 0u;
 }
 
 // A present through frame generation (the frame and HUD-less frame written on `context` before this): the helper copies

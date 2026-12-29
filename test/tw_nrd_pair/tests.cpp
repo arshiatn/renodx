@@ -49,6 +49,7 @@
 
 #include "nrd_d3d12.hpp"
 #include "tw_device.hpp"
+#include "tw_end_if_asked.hpp"
 
 using Microsoft::WRL::ComPtr;
 using namespace twattila::dlaa_helper;
@@ -143,6 +144,7 @@ int main(int argc, char** argv) {
       return false;
     }
     ID3D12CommandList* lists[] = {list.Get()};
+    tw_test::EndIfAsked();
     queue->ExecuteCommandLists(1, lists);
     queue->Signal(fence.Get(), ++fence_value);
     fence->SetEventOnCompletion(fence_value, nullptr);

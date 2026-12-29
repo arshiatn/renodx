@@ -23,11 +23,11 @@
 #include "./shared.h"
 #include "./frame_gamma.hlsli"
 
-// NVIDIA Image Scaling's sharpening after DLSS (nis_sharpen.cs_5_0.hlsl). It runs in the add-on, not in the helper: DLSS's
+// NVIDIA Image Scaling's sharpening after DLSS or XeSS (nis_sharpen.cs_5_0.hlsl). It runs in the add-on, not in the helper: their
 // output there is the scene before the tone mapper, and NVIDIA asks for NIS after it [NV: NIS_Scaler.h].
 namespace twattila::nis_sharpen {
 
-// nis_sharpen.cs_5_0.hlsl and nis_sharpen_sdr.cs_5_0.hlsl.
+// nis_sharpen.cs_5_0.hlsl and nis_sharpen_sdr.cs_5_0.hlsl, or their _256 twins.
 struct Shaders {
   std::span<const uint8_t> linear;
   std::span<const uint8_t> encoded;

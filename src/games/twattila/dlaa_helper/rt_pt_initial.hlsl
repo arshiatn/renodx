@@ -13,7 +13,8 @@
 // PT_NRD (build.ps1): its twin for NRD, which also leaves the distance the light came from (nrd_hit_distance; rt_nrd_front.hlsl reads
 // no texel without a surface). Where no first ray met anything: NVIDIA's 0, "no distance", which REBLUR fills from the neighbours
 // (PSRUtils.hlsli:296, UserInterface.cpp:464), while the game's ambient brings the sky (her split, :359-360); the farthest where the
-// first ray brings it (PT_SKY_FIRST), as NRD-Sample's misses. There a first ray that grass stopped tells that grass's distance.
+// first ray brings it (PT_SKY_FIRST), as NRD-Sample's misses. There a first ray that grass stopped tells that grass's distance. A first direction
+// under the drawn triangle has no ray: 0 in both.
 // With PT_LOBES the reflections' texture starts here at no light, its share 1, or 2 with the Fresnel in it (the composite's marks), and
 // the hit distance at the path's own first segment: the reflections' pass leaves these pixels alone then.
 // The smoke on the new path's first way adds its own light beside the reservoir, as the haze does; what it takes from the light the pixel
@@ -24,7 +25,7 @@
 #if defined(RT_HIT_MATERIALS) && !defined(PT_MATTE)
 #define PT_PICTURE_KEPT  // its first paths leave what the pixel's mirrors show (pt_psr_picture)
 #endif
-// The smoke with its own light (rt_smoke_rays.hlsli SmokeAlong). Never SMOKE_LIT_BOUNCE: this light is not kept, so each card gets its own fog.
+// The smoke with its own light (rt_smoke_rays.hlsli SmokeAlong): this light is not kept.
 #define SMOKE_READ
 #define SMOKE_LIT
 #define SMOKE_FLAMES

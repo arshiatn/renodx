@@ -1076,7 +1076,7 @@ inline float ResolutionScale(float resolution) {
 }
 
 #if defined(RENODX_TW_TRACED_GI_FORM)
-// Whether this frame's AO pass has ours in its target (GT-VBAO's, or the rays' multiplied in after it).
+// Whether this frame's AO pass has ours in its target (GT-VBAO's, or the rays' multiplied in after it; white where their trace is left to the sun draws).
 inline bool OursThisFrame() {
   const std::shared_lock lock(internal::runtime.mutex);
   return internal::runtime.ours_frame == internal::runtime.frame;

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-// tests.cpp's parts 12-17, 19, 23-30, 33, 35 and 38-40: the helper's own functions on the test's inputs, a case a build (PROBE_*), each result
+// tests.cpp's parts 12-17, 19, 23-30, 33, 35, 38-41 and 43: the helper's own functions on the test's inputs, a case a build (PROBE_*), each result
 // where tests.cpp reads it.
 #if defined(PROBE_LAST_SCENE)
 #define LAST_SCENE_PASS
@@ -11,8 +11,8 @@
 #elif defined(PROBE_MOVED)
 #define LAST_SCENE_PASS
 #endif
-#if defined(PROBE_GRADIENT)
 #define TW_POINT_LIGHT_PARTS
+#if defined(PROBE_GRADIENT)
 #define DI_GRADIENT
 #elif defined(PROBE_SKY)
 #define TW_POINT_LIGHT_PARTS
@@ -33,6 +33,15 @@
 RWStructuredBuffer<float4> probe_in : register(u0, space9);   // two a thread
 RWStructuredBuffer<float4> probe_out : register(u1, space9);
 
+#if defined(PROBE_SUN) || defined(PROBE_WITH_SUN) || defined(PROBE_SKY)
+// What the game adds at the surface with the whole sun. Not the pick's target: that one counts the matte colour as 0.2 or more.
+float WholeSun(RAB_Surface surface) {
+  const DiSun given = DiSunOf(false);
+  if ((di_flags & DI_SUN) == 0u || given.toward.w == 0.f || !(given.light.w > 0.f)) return 0.f;
+  return SunLightWeight(DiLightSurface(surface.texel, surface.position), -given.toward.xyz, given.light.rgb / given.light.w, sun[uint2(1, 0)].xyz, given.light.w);
+}
+#endif
+
 #if defined(PROBE_GRADIENT)
 // What rt_di_gradient.hlsl estimates from its picks: every torch of the last list and of this one at the block's own surface, this trace's
 // with a ray; the last's with one in the last trace's scene, or without where that is not kept (nothing stood before a torch then).
@@ -52,13 +61,13 @@ void main(uint3 id : SV_DispatchThreadID) {
   for (uint last_torch = 0u; last_torch < listed_lights_last; ++last_torch) {
     const float3 last_place = DiLightOf(last_torch, true).place.xyz;
     DiPairLight(surface.texel, surface.position, last_torch, true, last_place, 1.f, last_eye, matte, shine, brightness);
-    if ((di_flags & DI_LAST_SCENE) == 0u || DiVisible(surface.origin, last_place, true)) before += brightness;
+    if ((di_flags & DI_LAST_SCENE) == 0u || DiVisible(surface.origin, last_place, surface.face, true)) before += brightness;
   }
   [loop]
   for (uint torch = 0u; torch < listed_lights; ++torch) {
     const float3 place = DiLightOf(torch, false).place.xyz;
     DiPairLight(surface.texel, surface.position, torch, false, place, 1.f, last_eye, matte, shine, brightness);
-    if (DiVisible(surface.origin, place)) now += brightness;
+    if (DiVisible(surface.origin, place, surface.face)) now += brightness;
   }
   gradient[0][id.xy] = min(float4(abs(before - now), max(before, now)) * GRADIENT_SCALE, GRADIENT_MOST);
 }
@@ -124,7 +133,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   float light = 0.f;
 #if defined(PROBE_WITH_SUN)
   const SunPixel seen_from = SunPixelAt(int2(pixel), positions[pixel], false);
-  const float whole_sun = RAB_GetLightSampleTargetPdfForSurface(RAB_SamplePolymorphicLight(RAB_LoadLightInfo(SUN_LIGHT, false), surface, 0.5f), surface);
+  const float whole_sun = WholeSun(surface);
   float3 colour;
   float smoke;
 #endif
@@ -147,7 +156,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     for (uint torch = 0u; torch < listed_lights; ++torch) {
       const DiLocalLight lit = DiLightOf(torch, false);
       const float arriving = Luminance(DiLight(surface.texel, surface.position, lit, lit.place.xyz));
-      if (arriving > 0.f && DiVisible(surface.origin, lit.place.xyz)) exact += arriving;
+      if (arriving > 0.f && DiVisible(surface.origin, lit.place.xyz, surface.face)) exact += arriving;
     }
 #if defined(PROBE_WITH_SUN)
     [loop]
@@ -183,7 +192,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   if (position.w <= 0.f) {
     promised = all(share == 1.f);
   } else if (in_memory) {
-    whole_sun = RAB_GetLightSampleTargetPdfForSurface(RAB_SamplePolymorphicLight(RAB_LoadLightInfo(SUN_LIGHT, false), surface, 0.5f), surface);
+    whole_sun = WholeSun(surface);
     promised = (share.x > 0.f) ? share.y > 0.f : (share.y == 0.f || abs(share.y - visibility[pixel]) < 0.0005f);
   }
   const float light = Luminance(di_light[0][pixel].rgb) + whole_sun * share.x;
@@ -211,7 +220,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     for (uint torch = 0u; torch < listed_lights; ++torch) {
       const DiLocalLight lit = DiLightOf(torch, false);
       const float arriving = in_memory ? Luminance(DiLight(surface.texel, surface.position, lit, lit.place.xyz)) : 0.f;
-      if (arriving > 0.f && DiVisible(surface.origin, lit.place.xyz)) exact.z += arriving;
+      if (arriving > 0.f && DiVisible(surface.origin, lit.place.xyz, surface.face)) exact.z += arriving;
     }
   }
   const uint at = 2u * (((frame - FIRST_FRAME) / BLOCK_FRAMES) * measured.x * measured.y + id.y * measured.x + id.x);
@@ -236,7 +245,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float4 position = positions[pixel];
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), false);
   const bool in_memory = RAB_IsSurfaceValid(surface);
-  const float whole_sun = in_memory ? RAB_GetLightSampleTargetPdfForSurface(RAB_SamplePolymorphicLight(RAB_LoadLightInfo(SUN_LIGHT, false), surface, 0.5f), surface) : 0.f;
+  const float whole_sun = in_memory ? WholeSun(surface) : 0.f;
   const float sky = Luminance(di_sky[pixel].rgb);
   const float rest = Luminance(di_light[0][pixel].rgb + di_light[1][pixel].rgb) + whole_sun * sun_share[pixel].x;
   float3 exact = 0.f;
@@ -246,8 +255,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     const uint drawn = light_surface[pixel].x;
     const float3 drawn_normal = float3(drawn & 0xFFu, (drawn >> 8u) & 0xFFu, (drawn >> 16u) & 0xFFu) * (2.f / 255.f) - 1.f;
     const bool is_drawn = (drawn & 0xFFFFFFu) != 0u && dot(drawn_normal, drawn_normal) > 9.99895e-7f;
-    const float3 normal = in_memory ? surface.normal : (is_drawn ? normalize(drawn_normal) : SurfaceNormal(int2(pixel), position));
+    float3 normal = in_memory ? surface.normal : (is_drawn ? normalize(drawn_normal) : SurfaceNormal(int2(pixel), position));
     const float3 start = BounceOrigin(StartPlace(position), normal, Planar(int2(pixel), position, normal), view_projection[1], view_projection[3]);
+    // Where the draw gave its triangle: from the drawn place, nothing from under it, and one sheet seen from behind has its other side's normal.
+    const DrawnFace drawn_face = DrawnFaceAt(int2(pixel), StartPlace(position));
+    if (!drawn_face.plant && dot(normal, drawn_face.normal) < -0.5f) normal = -normal;
     // On a sheet both sides of the normal, each with its share and from its own side, a paths' step off.
     const float through = LightSurfaceThrough(light_surface[pixel]);
     const float step_off = PlacesFromEye() ? QuarterPixel(position.xyz) : SurfaceOffset(position.w);
@@ -259,9 +271,13 @@ void main(uint3 id : SV_DispatchThreadID) {
       const float2 jitter = float2(Random(uint4(pixel, point_index, 79u)), Random(uint4(pixel, point_index, 80u)));
       const float2 place = (float2(point_index % SKY_POINTS, point_index / SKY_POINTS) + jitter) / SKY_POINTS;
       const float3 facing = back ? -normal : normal;
-      const float3 from = (through > 0.f) ? position.xyz + facing * step_off : start;
+      float3 from = (through > 0.f) ? position.xyz + facing * step_off : start;
       const float3 direction = CosineDirection(facing, place.x, place.y);
-      if (FirstSkyOpen(from, direction, sky_range) && !SURFACE_OCCLUDED(from, direction, sky_range)) {
+      DrawnFace side = drawn_face;
+      if (back) side.normal = -side.normal;
+      if (any(side.normal != 0.f)) from = RayStart(position.xyz, side, direction);
+      const float t_min = RayBegin(side, PATH_RAY_TMIN);
+      if (!UnderFace(side, direction) && FirstSkyOpen(from, direction, sky_range, t_min) && !SURFACE_OCCLUDED_FROM(from, direction, t_min, sky_range)) {
         exact.x += (back ? through : 1.f - through) * Luminance(SkyLight(direction, KeptShade(), 0.f) * SkyCalibration(facing));
       }
     }
@@ -270,24 +286,48 @@ void main(uint3 id : SV_DispatchThreadID) {
     [loop]
     for (uint point_index = 0u; in_memory && point_index < DISK_POINTS * DISK_POINTS; ++point_index) {
       const float2 jitter = float2(Random(uint4(pixel, point_index, 77u)), Random(uint4(pixel, point_index, 78u)));
+      const float3 toward = SunLightPoint(sun[uint2(0, 0)].xyz, (float2(point_index % DISK_POINTS, point_index / DISK_POINTS) + jitter) / DISK_POINTS);
       float3 colour;
       float smoke;
       exact.y += whole_sun / (DISK_POINTS * DISK_POINTS)
-                 * SunSeen(seen_from, surface.sun_origin, SunLightPoint(sun[uint2(0, 0)].xyz, (float2(point_index % DISK_POINTS, point_index / DISK_POINTS) + jitter) / DISK_POINTS),
-                           colour, smoke);
+                 * SunSeen(seen_from, LightRayStart(surface.sun_origin, surface.face, toward), toward, colour, smoke, RayBegin(surface.face, SHADE_RAY_OFFSET));
     }
     [loop]
     for (uint torch = 0u; in_memory && torch < listed_lights; ++torch) {
       const DiLocalLight lit = DiLightOf(torch, false);
       bool behind;
       const float arriving = Luminance(SheetLight(surface.texel, surface.position, lit, lit.place.xyz, behind));
-      const float3 torch_start = behind ? surface.position - surface.normal * SurfaceOffset(surface.depth) : surface.origin;
-      if (arriving > 0.f && DiVisible(torch_start, lit.place.xyz)) exact.y += arriving;
+      float3 torch_start = behind ? surface.position - surface.normal * SurfaceOffset(surface.depth) : surface.origin;
+      DrawnFace torch_side = surface.face;
+      if (behind) torch_side.normal = -torch_side.normal;
+      if (any(torch_side.normal != 0.f)) torch_start = surface.position;
+      if (arriving > 0.f && DiVisible(torch_start, lit.place.xyz, torch_side)) exact.y += arriving;
     }
   }
   const uint at = 2u * (((frame - FIRST_FRAME) / EVERY / BLOCK_FRAMES) * measured.x * measured.y + id.y * measured.x + id.x);
   probe_out[at] += float4(sky, sky * sky, rest, rest * rest);
   probe_out[at + 1u] += float4(exact, 0.f);
+}
+#elif defined(PROBE_LEAST)
+// Every pixel's kept pick, light 0, the sun or the sky: (RTXDI's weight, what rt_di_shade made of it, red, that light at the surface's real colour,
+// red, 1 where a light was kept). The sun's: its share K, and 1. The sky's weight holds its direction's chance: here it is what the weight makes of
+// the light from there over the open sky, which is the third; both without the base colour, as di_sky is.
+RWTexture2D<float2> sun_share : register(u128);
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+  if (id.x >= width || id.y >= height) return;
+  const RAB_Surface surface = RAB_GetGBufferSurface(int2(id.xy), false);
+  const RTXDI_DIReservoir reservoir = RTXDI_LoadDIReservoir(DiReservoirParameters(), id.xy, DI_SHADE_ARRAY);
+  if (RTXDI_IsValidDIReservoir(reservoir) && RTXDI_GetDIReservoirLightIndex(reservoir) == SKY_LIGHT) {
+    const RAB_LightSample sky = RAB_SamplePolymorphicLight(RAB_LoadLightInfo(SKY_LIGHT, false), surface, RTXDI_GetDIReservoirSampleUV(reservoir));
+    const float open = SkyLight(surface.normal, KeptShade(), 0.f).r * SkyCalibration(surface.normal).r;
+    probe_out[id.y * width + id.x] = float4(SkyArriving(surface, sky.direction).r / sky.solid_angle_pdf * RTXDI_GetDIReservoirInvPdf(reservoir) / open, di_sky[id.xy].r, open, 1.f);
+    return;
+  }
+  const bool of_sun = RTXDI_GetDIReservoirLightIndex(reservoir) == SUN_LIGHT;
+  const DiLocalLight torch = DiLightOf(0u, false);
+  probe_out[id.y * width + id.x] = float4(RTXDI_GetDIReservoirInvPdf(reservoir), of_sun ? sun_share[id.xy].x : (di_light[0][id.xy].r + di_light[1][id.xy].r),
+                                          of_sun ? 1.f : DiLight(surface.texel, surface.position, torch, torch.place.xyz).r, RTXDI_IsValidDIReservoir(reservoir) ? 1.f : 0.f);
 }
 #else
 [numthreads(64, 1, 1)]
@@ -317,6 +357,9 @@ void main(uint3 id : SV_DispatchThreadID) {
 #elif defined(PROBE_NEIGHBOUR)
   // A pixel, in the picture or past its edge.
   probe_out[id.x] = float4(RAB_ClampSamplePositionIntoView(int2(first.xy), false), 0.f, 0.f);
+#elif defined(PROBE_PLACE)
+  // (a surface's distance, what its kept start holds beside the offset).
+  probe_out[id.x] = AtDrawnPlace(float4(0.f, 0.f, 0.f, f16tof32(f32tof16(first.y))), float4(0.f, 0.f, 0.f, first.x)) ? 1.f : 0.f;
 #elif defined(PROBE_BIAS_RAY)
   // The current and the previous surface's ray origins; the light 0's centre.
   SceneRayFlags();
@@ -356,6 +399,12 @@ void main(uint3 id : SV_DispatchThreadID) {
   previous.position = seen.xyz;
   previous.depth = seen.w;
   previous.origin = seen.xyz + SurfaceOffset(seen.w) * float3(first.zw, 0.f);
+#if defined(PROBE_DRAWN)  // both are drawn places with their triangle's normal, their rays' starts too (rt_di_initial)
+  current.face = DrawnFaceOf(geo_normals[pixel]);
+  current.origin = now.xyz;
+  previous.face = LastTraceFace(int2(pixel));
+  previous.origin = seen.xyz;
+#endif
   RAB_LightSample light_sample = RAB_EmptyLightSample();
   light_sample.position = now.xyz + float3(0.f, 0.5f, 0.f);
   light_sample.light = 0u;

@@ -42,6 +42,11 @@ class LeafTest {
       for (const std::string control : {"", "CONTROL_THIN_SEEN"}) {
         for (const bool behind : {false, true}) SeenAsUnseen(control, behind);
       }
+      picture_.game_ambient_kept = true;
+      for (const std::string control : {"", (sheet == CLOTH) ? CLOTH_AS_LEAVES : LEAVES_AS_CLOTH}) {
+        for (const bool behind : {false, true}) SeenAsUnseen(control, behind, control == CLOTH_AS_LEAVES || (sheet == LEAVES && control.empty()));
+      }
+      picture_.game_ambient_kept = false;
       picture_.sun_up = picture_.lamps_lit = true;
       picture_.LightWithRealTorches(false);
       if (!Pass("", {"PICTURE_GBUFFER"}, 1)) return Check(false, "L: the picture's G-buffer");
@@ -58,6 +63,8 @@ class LeafTest {
   };
   static constexpr std::array KINDS = {Kind{"the sun's", true, false}, Kind{"the lamps'", false, false}, Kind{"real torches'", false, true}};
   static constexpr const char* AS_A_WALL = "MUTANT_LEAF_WHOLE_FRONT and MUTANT_LEAF_BACK_DARK";  // two defines
+  static constexpr const char* CLOTH_AS_LEAVES = "MUTANT_CLOTH_AS_LEAVES";
+  static constexpr const char* LEAVES_AS_CLOTH = "MUTANT_LEAVES_AS_CLOTH";
   static constexpr size_t ROWS = 4;  // a pixel's
   static constexpr uint32_t FRAMES = 4;
 
@@ -144,11 +151,16 @@ class LeafTest {
   // the exact picture's route form. The screen's answer instead (CONTROL_THIN_SEEN) is a whole front's sun and the shade, nothing from
   // behind: calculated 1.77 (cloth) and 1.53 (leaves) times that in front, 0.43 and 0.60 from behind. In the player's frame alone, with the
   // game's sun given: without it no path here asks the screen. One material: a tile without a base colour has none to take out.
-  void SeenAsUnseen(const std::string& control, bool behind) {
+  // Both also beside another ambient occlusion method, where the screen's light is the game's own (nothing here, as a game's cloth from
+  // behind). Cloth is lit by itself there too: by the rule of leaves (CLOTH_AS_LEAVES, the helper's path alone) none of the sun arrives.
+  // Leaves take the screen's light there (`by_screen`), which holds what comes through them: none arrives here, and by the rule of cloth
+  // (LEAVES_AS_CLOTH, the helper's path alone) all of it, in a game a second time.
+  void SeenAsUnseen(const std::string& control, bool behind, bool by_screen = false) {
     picture_.sun_up = picture_.game_sun_given = true;
     picture_.lamps_lit = false;
     picture_.LightWithRealTorches(false);
-    const std::string test = std::format("{}L-4 {} in sight, the sun {}", Named(control), picture_.SheetName(), behind ? "from behind" : "in front");
+    const std::string test = std::format("{}L-4 {} in sight{}, the sun {}", Named(control), picture_.SheetName(), picture_.game_ambient_kept ? " beside the game's ambient" : "",
+                                         behind ? "from behind" : "in front");
     if (!behind) std::swap(camera_, sunny_);
     bool ran = Pass("", {"PICTURE_GBUFFER", "PICTURE_ONE_MATERIAL"}, 1);
     picture_.path_bounces = 0;
@@ -177,10 +189,13 @@ class LeafTest {
     const double through = passed / static_cast<double>(std::max<size_t>(points, 1));
     constexpr std::array NAMES = {"the helper's path", "the exact picture's route form"};
     for (size_t who = 0; who < NAMES.size(); ++who) {
+      if (who == 1 && (control == CLOTH_AS_LEAVES || control == LEAVES_AS_CLOTH)) continue;  // the exact picture has no such fault
       const double expected = (solid[who] * (1. - through)) + (turned[who] * through);
       const double ratio = sheet[who] / expected;
-      const bool caught = behind ? ratio < 0.8 : ratio > 1.3;
-      Check(points >= 8'000 && expected > 0. && (control.empty() ? std::abs(ratio - 1.) <= 0.01 : caught),
+      // LEAVES_AS_CLOTH is caught where the light out of sight arrives although the screen's should.
+      const bool lit_there = control.empty() ? !by_screen : (control == LEAVES_AS_CLOTH);
+      const bool in_the_dark = (by_screen || behind) ? ratio < 0.8 : ratio > 1.3;
+      Check(points >= 8'000 && expected > 0. && (lit_there ? std::abs(ratio - 1.) <= 0.01 : in_the_dark),
             std::format("{}, {}: {:.4f} of the light out of sight ({} points)", test, NAMES[who], ratio, points));
     }
   }

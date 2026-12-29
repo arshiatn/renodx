@@ -20,6 +20,12 @@
 #if !defined(GI_FILE)
 #define GI_FILE "../../src/games/twattila/dlaa_helper/rt_gi_bridge.hlsli"
 #endif
+#if !defined(SLOT_FILE)
+#define SLOT_FILE "../../src/games/twattila/dlaa_helper/rt_material_slot.hlsli"
+#endif
+#if defined(SHINE_FILE)
+#include SHINE_FILE
+#endif
 #if !defined(CASE_SUN) && !defined(CASE_LAMP)
 #define FADE_NUMBER_KEPT  // as rt_gi_bridge.hlsli and rt_rtxdi_pt_bridge.hlsli, which come behind the scene here
 #endif
@@ -53,7 +59,7 @@ struct MaterialNormals {  // rt_material.hlsli's
   float3 shading;
 };
 #define SLOT_FORM_ASKED
-#include "../../src/games/twattila/dlaa_helper/rt_material_slot.hlsli"
+#include SLOT_FILE
 #endif
 
 struct Drawn {
@@ -126,7 +132,7 @@ float Claim(float3 direction) {
   return max(dot(axis, direction), 0.f) / 3.14159265f;  // what its callers count on: no function of its own
 #elif defined(CASE_BOUNCE)
   // The lobe ReSTIR GI weighs the direction by, its normal through the texel's packed surface.
-  return GiLobe(GiSurface(positions[uint2(2, 2)], PackGiSurface(DrawnNormal(), 1.f, 1.f, 0.f), false), direction).x;
+  return GiLobe(GiSurface(positions[uint2(2, 2)], PackGiSurface(DrawnNormal(), 1.f, 1.f, 0.f), NO_DRAWN_FACE, false), direction).x;
 #elif defined(CASE_LEAF)
   return RAB_SurfaceEvaluateBrdfPdf(Leaf(), direction);
 #elif defined(CASE_SLOT)

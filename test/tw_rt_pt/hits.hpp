@@ -93,6 +93,7 @@ class HitsTest : private ShineTest {
     }
     Record(gilded);
     Record(gilded, "MUTANT_SLOT_RECORD_BARE");
+    Record(gilded, "MUTANT_SLOT_RECORD_WHOLE");
     const Wall leaning_stone = {.name = "polished stone that leans over the ground", .base = 0.8f, .diffuse = 0.3f, .f0 = 0.5f, .turned = -20.};
     Stands(leaning_stone);
     const Wall leaning_metal = {.name = "polished metal that leans over the ground", .base = 0.9f, .f0 = 0.9f, .turned = -20.};
@@ -132,15 +133,8 @@ class HitsTest : private ShineTest {
     std::array<float, 16> frame = {};  // rt_hit_materials.hlsli HitFrame
     frame[12] = LEAF_LIGHT;
     hit_frame_ = gpu_->Upload(frame.data(), sizeof(frame));
-    picture->added = {{"hit_frame", {.resource = hit_frame_.Get(), .elements = 1, .stride = sizeof(frame)}}, {"environment", {.resource = environment_.Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT}}, {"reflect_lobe_weight", {.resource = lobe_weight_.Get(), .format = DXGI_FORMAT_R16_UNORM}}};
+    picture->added = {{"hit_frame", {.resource = hit_frame_.Get(), .elements = 1, .stride = sizeof(frame)}}, {"environment", {.resource = environment_.Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT}}};
     return picture->CreateWallAhead();
-  }
-  // The mirrors' planes, with what stands at a mirror's pixel (pt_psr_picture).
-  std::map<std::string, ComPtr<ID3D12Resource>> BindPlanes(Picture* picture) const {
-    std::map<std::string, ComPtr<ID3D12Resource>> planes = BindMirrorPlanes(picture);
-    planes["pt_psr_picture"] = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);
-    picture->added["pt_psr_picture"] = {.resource = planes["pt_psr_picture"].Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT};
-    return planes;
   }
   // `matte`: the kernels are those without the shine's code (PT_MATTE).
   static bool RunFrames(const Case& at, uint32_t index, Chain* chain, bool matte = false, uint32_t frames = FRAMES) {
@@ -429,7 +423,8 @@ class HitsTest : private ShineTest {
     const std::vector<uint32_t> speculars = gpu_->ReadTexture<uint32_t>(planes.at("pt_psr_specular").Get(), 4);
     const auto stamp = static_cast<float>((chain.frame.index & 0x7FFFFFu) + 1u);
     const std::array<float, 3> normal = wall.Normal();
-    const auto red = static_cast<uint32_t>((wall.diffuse * 2047.f) + 0.5f);
+    // As a first surface's guide: the matte colour without the 1 / (1 - F0) that a hit's holds (rt_material.hlsli MaterialConvert).
+    const auto red = static_cast<uint32_t>((wall.diffuse * (1.f - std::min(wall.f0, 0.04f)) * 2047.f) + 0.5f);
     size_t mirrors = 0;
     size_t missed = 0;
     std::array<size_t, 4> off = {};  // normal, roughness, colour, shine
@@ -448,7 +443,8 @@ class HitsTest : private ShineTest {
     }
     const std::string text = std::format("{}: {} of {} pixels without a record; wrong normals {}, roughnesses {}, colours {}, without a shine {}", title, missed, mirrors, off[0], off[1], off[2], off[3]);
     if (mutant.empty()) return Check(mirrors >= 200 && missed == 0 && off == std::array<size_t, 4>{}, text);
-    Check(mirrors >= 200 && off[2] * 10 >= mirrors, std::format("{} is seen: {}", mutant, text));
+    const bool its_own = (mutant == "MUTANT_SLOT_RECORD_WHOLE") ? (missed == 0 && off == std::array<size_t, 4>{0, 0, mirrors, 0}) : (off[2] * 10 >= mirrors);
+    Check(mirrors >= 200 && its_own, std::format("{} is seen: {}", mutant, text));
   }
 
   // What stands for a mirror's pixel in the reuse (pt_psr_picture): the wall, where that has a matte lobe beside its mirror; the ground in the

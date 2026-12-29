@@ -7,7 +7,7 @@
 # Out of scope (J-N1): the helper's PATH_* (its own path-constant word, translated from the bridge's, never passed raw) and
 # lights_in_bounce's unnamed literals (rt_d3d12.hpp carried_mode, 16, 32, 64): a new LIGHTS_* constant re-reads those lines.
 # Usage: bits.py <repo root> [git refs...]: the worktree's files, or each ref's (git show). Each tree must PASS and each of
-# the 12 controls applied to it must FAIL for its reason. Exit 0 PASS, 1 FAIL, 2 INVALID (a control did not fail as meant).
+# the 13 controls applied to it must FAIL for its reason. Exit 0 PASS, 1 FAIL, 2 INVALID (a control did not fail as meant).
 import re
 import subprocess
 import sys
@@ -18,12 +18,12 @@ PREFIX = [("RT_DI_OK_", "rt_di_ok"), ("RT_DI_", "rt_di_flags"), ("RT_RESTIR_", "
           ("RT_PLACE_", "placement_flags"), ("RT_REFLECTION_", "rt_reflection_flags"), ("RT_SCENE_", "rt_scene_flags"),
           ("RT_LATE_", "enum:late_layer"), ("RT_VOLUME_", "enum:volume_quality"),
           ("RT_NRD_OFF_", "rt_nrd_off"), ("RT_LIST_", "rt_light_flags"), ("UPSCALER_", "enum:upscaler"), ("DLSS_REFUSED_", "enum:dlss_refused"), ("FG_BACKEND_", "enum:fg_backend"),  ("FSR_INPUT_", "fsr_inputs"),
-          ("RR_LAST_FOG", "rr_last_guides"), ("RR_LAST_GRAY", "rr_last_guides"),
+          ("RR_LAST_FOG", "rr_last_guides"), ("RR_LAST_GRAY", "rr_last_guides"), ("RR_LAST_ROUGHNESS", "rr_last_guides"),
           ("HELPER_EXIT_", "enum:helper_exit"), ("READY_", "enum:ready"), ("WARM_", "warm_features"),
           ("RT_MASK_", "mask_word"), ("RT_ROOM_", "rt_room")]
 REGIONS = [("struct RtCapture", "capture_flags"), ("// Request flags.", "rt_flags"), ("// Path flags (v8).", "rt_path_flags"),
            ("// Reflection flags", None)]
-NON_FLAGS = {"VERSION", "OLDEST_VERSION", "RT_TRANSFER_WIDTH", "RT_TRANSFER_HEIGHT", "RT_CAPTURES", "RT_DRAWN", "RT_SMOKE_MAP_SIZE", "RT_SMOKE_MAP_LAYERS", "RT_SMOKE_VIEW_TEXELS",
+NON_FLAGS = {"VERSION", "OLDEST_VERSION", "ADDED_CORNERS_VERSION", "RT_TRANSFER_WIDTH", "RT_TRANSFER_HEIGHT", "RT_CAPTURES", "RT_DRAWN", "RT_SMOKE_MAP_SIZE", "RT_SMOKE_MAP_LAYERS", "RT_SMOKE_VIEW_TEXELS",
              "RT_ATLAS_SIZE", "RT_ATLAS_SLICES", "RT_ENVIRONMENT_SIZE", "RT_MAX_LIGHTS", "RT_ALL_LIGHTS", "RT_LISTED_LIGHTS", "RT_LIGHT_TILE", "RT_NO_LIGHT", "RT_NO_BODY", "RT_BODIES_VERSION", "RT_BOUNCE_STRENGTH_VERSION",
              "RT_PLACEMENTS", "RT_COMPACT_DRAWS", "RT_NEW_SETS", "RT_CLUSTER_DATA_BYTES", "RT_CLUSTER_TRIANGLES",
              "RT_CLUSTER_VERTICES", "RT_DYNAMIC_TRIANGLES", "RT_DYNAMIC_CLUSTERS", "RT_CAPTURE_CLUSTER_TRIANGLES",
@@ -36,19 +36,20 @@ NON_FLAGS = {"VERSION", "OLDEST_VERSION", "RT_TRANSFER_WIDTH", "RT_TRANSFER_HEIG
              "RT_CONSTANT_ROWS", "RT_CONSTANT_ROW_BYTES", "RT_SURFACE_REGISTERS", "RT_VERTEX_VALUE_BYTES", "RT_VERTEX_VALUES",
              "RT_INSTANCE_VALUE_BYTES", "RT_INSTANCE_VALUES", "RT_SURFACE_CONSTANT_BYTES", "RT_MATERIAL_CONSTANT_BYTES", "RT_FRAME_TIME",
              "RT_FRAME_WIND", "RT_FRAME_SNOW", "RT_FRAME_WEATHER", "RT_FRAME_RAIN_GLOSS", "RT_FRAME_RAIN_SPECULAR", "RT_FRAME_GRASS_FADE", "RT_FRAME_LEAF_LIGHT", "RT_FRAME_VALUES",
-             "GROUND_VERSION", "RT_GROUND_CONSTANTS_FIRST", "RT_GROUND_CONSTANT_BYTES", "RT_GROUND_SUMS", "RT_GROUND_LEVELS", "RT_GROUND_LEAST_SIZE", "RT_GROUND_MAPS", "RT_GROUND_REFUSED",
-             "RR_LAST_GUIDES_VERSION", "FG_HUD_ALPHA_VERSION", "MOVING_VERSION", "RT_MOVING_SURFACES", "RT_ALL_SURFACES", "RT_MOVING_VALUES", "RT_FRAME_CONSTANTS_FIRST"}
+             "GROUND_VERSION", "SMOOTH_EDGES_VERSION", "RT_SMOOTH_EDGES_VALUE", "RT_SMOOTH_EDGES_CORNERS_ALONE", "RT_GROUND_CONSTANTS_FIRST", "RT_GROUND_CONSTANT_BYTES", "RT_GROUND_SUMS", "RT_GROUND_LEVELS", "RT_GROUND_LEAST_SIZE", "RT_GROUND_MAPS", "RT_GROUND_REFUSED",
+             "RR_LAST_GUIDES_VERSION", "FG_HUD_ALPHA_VERSION", "MOVING_VERSION", "RT_REFLECTION_LIMIT_VERSION", "RT_MOVING_SURFACES", "RT_ALL_SURFACES", "RT_MOVING_VALUES", "RT_FRAME_CONSTANTS_FIRST"}
 FIELDS = {"RT_SMOKE_QUALITY_SHIFT": 2, "RT_RESTIR_UNIFIED_QUALITY_SHIFT": 2, "RT_RESTIR_UNIFIED_RANGE_SHIFT": 2, "RT_RESTIR_SKY_FORM_SHIFT": 2, "RT_DI_TORCH_QUALITY_SHIFT": 3,
-          "LIGHTS_NEEAT_CANDIDATES_SHIFT": 3, "LIGHTS_NEEAT_RAYS_SHIFT": 2,
+          "RT_DI_TORCH_LISTS_SHIFT": 2, "LIGHTS_NEEAT_CANDIDATES_SHIFT": 3, "LIGHTS_NEEAT_RAYS_SHIFT": 2, "LIGHTS_NEEAT_LISTS_SHIFT": 2,
+          "RT_REFLECTION_LIMIT_SHIFT": 8,
           "RT_ROOM_REFUSED_SHIFT": 30, "RT_MASK_CHANNEL_SHIFT": 2, "RT_MASK_ADDRESS_U_SHIFT": 2, "RT_MASK_ADDRESS_V_SHIFT": 2}  # a shift and its field's width in bits
 FIELD_MASKS = {"RT_MASK_ID"}  # a field given by its bits
 # Values that waiting branches and written designs have taken; each goes when its constant lands (R-2412, coordinator 12-22).
 RESERVED = {"rt_di_ok": {4: "column lists", 8: "smoke shadows", 64: "guided paths",
-                         2048: "short history", 8192: "fog volume array", 1 << 31: "control"},
+                         8192: "fog volume array", 1 << 31: "control"},
             "rt_di_flags": {256: "smoke fallback"}}
 HELPER_WORDS = {"TRACE_SMOKE": "rt_flags", "TRACE_NRD_AMBIENT": "rt_flags", "TRACE_PART_SUN": "rt_flags",
                 "TRACE_PART_AMBIENT": "rt_flags", "LIGHTS_GRADIENT_NOISE": "rt_flags", "TRACE_SHEETS": "rt_flags",
-                "TRACE_TEST_GRASS_BLOCKER_CAP": "rt_flags", "TRACE_GRASS_BLOCKER_FIRST": "rt_flags", "TRACE_SUN_NOISE_STILL": "rt_flags",
+                "TRACE_SUN_NOISE_STILL": "rt_flags", "TRACE_CARDS_MET": "rt_flags",
                 "TRACE_NRD_BOUNCE": "bounce_word", "LIGHTS_IN_PATHS": "lights_in_bounce",
                 "LIGHTS_RATIO_BITS": "lights_in_bounce", "LIGHTS_REGIR": "lights_in_bounce",
                 "LIGHTS_TORCH_IRRADIANCE": "lights_in_bounce", "LIGHTS_TAIL_SKY": "lights_in_bounce",
@@ -57,17 +58,16 @@ HELPER_WORDS = {"TRACE_SMOKE": "rt_flags", "TRACE_NRD_AMBIENT": "rt_flags", "TRA
                 "LIGHTS_SHINE_IN_PATHS": "lights_in_bounce", "LIGHTS_OCCLUSION_NORMAL": "lights_in_bounce", "LIGHTS_WATER_LOBE": "lights_in_bounce",
                 "LIGHTS_ONE_RAY": "lights_in_bounce",
                 "LIGHTS_NEEAT_CANDIDATES_SHIFT": "lights_in_bounce",
-                "LIGHTS_NEEAT_RAYS_SHIFT": "lights_in_bounce"}
+                "LIGHTS_NEEAT_RAYS_SHIFT": "lights_in_bounce",
+                "LIGHTS_NEEAT_LISTS_SHIFT": "lights_in_bounce"}
 # The baseline (12.6): bit, the two names, the helper's code that gives the reason, the reason. Added only with that code.
 BASELINE = [
   (25, "RT_START_PAST", "TRACE_SHEETS", r"static_assert\(TRACE_SHEETS == dlaa_bridge::RT_START_PAST\)",
    "RT_START_PAST is masked out of the trace's word; the helper pins TRACE_SHEETS to it (hab)"),
-  (24, "RT_AO_REBLUR", "TRACE_TEST_GRASS_BLOCKER_CAP", r"static_assert\(TRACE_TEST_GRASS_BLOCKER_CAP == dlaa_bridge::RT_AO_REBLUR\)",
-   "RT_AO_REBLUR is masked out of the trace's word; the helper pins the test arm's bit to it (R-876)"),
-  (27, "RT_ONE_AT_A_PLACE", "TRACE_GRASS_BLOCKER_FIRST", r"static_assert\(TRACE_GRASS_BLOCKER_FIRST == dlaa_bridge::RT_ONE_AT_A_PLACE\)",
-   "RT_ONE_AT_A_PLACE is masked out of the trace's word; the helper pins Grass Shadow Fix's bit to it (R-876)"),
   (11, "RT_GPU_MICROMAPS", "TRACE_SUN_NOISE_STILL", r"static_assert\(TRACE_SUN_NOISE_STILL == dlaa_bridge::RT_GPU_MICROMAPS\)",
    "RT_GPU_MICROMAPS is masked out of the trace's word; the helper pins the still sun noise's bit to it (OP-066)"),
+  (10, "RT_PROFILE", "TRACE_CARDS_MET", r"static_assert\(TRACE_CARDS_MET == dlaa_bridge::RT_PROFILE\)",
+   "RT_PROFILE is masked out of the trace's word; the helper pins the flat soldiers' cards' bit to it"),
   (30, "TRACE_PART_SUN", "LIGHTS_GRADIENT_NOISE", r"on the local lights' dispatch alone \(rt_trace's PART_SUN there\)",
    "helper vs helper: PART_SUN on rt_trace's dispatch, GRADIENT_NOISE on rt_lights'; the bridge never claims bit 30")]
 # The trace's b0 word 1: the bridge's rt_flags without these.
@@ -93,10 +93,9 @@ def check(bridge, helper):
     if not m:
       continue
     name = m.group(1)
-    word = next((w for p, w in PREFIX if name.startswith(p)), None)
-    if word is None and name in NON_FLAGS:
+    if name in NON_FLAGS:
       continue
-    word = word or region
+    word = next((w for p, w in PREFIX if name.startswith(p)), region)
     if word is None:
       problems.append(f"unplaced {name} :{n}")
       continue
@@ -164,7 +163,8 @@ def sheets_pair(helper):
     "  static_assert(TRACE_SHEETS == dlaa_bridge::RT_START_PAST);  // its bit, masked out of the trace's flags")
 
 
-# The 12 controls (12.2's six, the re-check's three, J-N2; j: the unify review's U-4; k: R-2412's reserved request bits; l: a mask's word): name, edit (bridge, helper) -> (bridge, helper), expected reason.
+# The 13 controls (12.2's six, the re-check's three, J-N2; j: the unify review's U-4; k: R-2412's reserved request bits; l: a mask's word; m: the
+# last guide pass'): name, edit (bridge, helper) -> (bridge, helper), expected reason.
 CONTROLS = [
   ("a: a second RT_SCENE_* on the last one's value (the merge case, hab's 8 and w1_hcp's 16 moved onto 8)",
    lambda br, he: (insert_after(br, r"^constexpr uint32_t RT_SCENE_\w+ = (?:1u << )?\d+;(?![\s\S]*^constexpr uint32_t RT_SCENE_)",
@@ -209,6 +209,9 @@ CONTROLS = [
   ("l: RT_MASK_NEW at 1u << 22 (the second bit of the V address field)",
    lambda br, he: (insert_after(br, r"^constexpr uint32_t RT_MASK_REWRITTEN = .*$", "constexpr uint32_t RT_MASK_NEW = 1u << 22;"), he),
    r"mask_word: bit 22 RT_MASK_ADDRESS_V_SHIFT and RT_MASK_NEW"),
+  ("m: RR_LAST_ROUGHNESS = 2 (the gray arm's)",
+   lambda br, he: (re.sub(r"^constexpr uint32_t RR_LAST_ROUGHNESS = \d+;", "constexpr uint32_t RR_LAST_ROUGHNESS = 2;", br, count=1, flags=re.M), he),
+   r"rr_last_guides: bit 1 RR_LAST_GRAY and RR_LAST_ROUGHNESS"),
 ]
 
 

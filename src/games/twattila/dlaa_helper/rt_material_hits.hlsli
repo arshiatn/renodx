@@ -132,8 +132,10 @@ float4 HitInputs::Sample(uint map, float3 place, float unit_level) {
   bool held = false;
   if (IS_HIT_TEXTURE(id)) held = HeldHitTexture(id, descriptor, size, mips, own_level);
   if (!held) return MaterialMissing(map, id != 0u, stand_in);
-  // A decal's slice has a texture of its own, and the add-on relates the first alone to the colour texture ReadHitMaterial counts.
-  if (map == MATERIAL_MAP_DECAL_DIFFUSES || map == MATERIAL_MAP_DECAL_NORMALS) CountHitTexture(id, unit_level);
+  // A decal's slice has a texture of its own, and the add-on relates the first alone to the colour texture ReadHitMaterial counts. The maps at
+  // the second UV (the second colour map, tiled dirt's clean mask) lie at another level than the colour texture's; the detail map, whose
+  // number the second colour map shares, is counted with them.
+  if (map == MATERIAL_MAP_DECAL_DIFFUSES || map == MATERIAL_MAP_SECOND_COLOUR || map == MATERIAL_MAP_ALPHA_MASK || map == MATERIAL_MAP_DECAL_NORMALS) CountHitTexture(id, unit_level);
   const uint word = hit_materials[material].textures[map];
   const float level = max(own_level + MaterialLimitLevel(unit_level, size, mips), 0.f);
   const Texture2D<float4> view = hit_texture_views[NonUniformResourceIndex(descriptor)];
@@ -156,7 +158,7 @@ static MaterialDecoded hit_decoded;  // rt_hit_decoded.hlsl reads it
 #endif
 
 struct HitMaterial {
-  bool there;  // false: a surface that has none (water, soldiers and animals, swaying plants, what the add-on could not send, ground without its join): HitColour's colour, the triangle's normal
+  bool there;  // false: a surface that has none (water, soldiers and animals, flat soldiers' cards, swaying plants, what the add-on could not send, ground without its join): HitColour's colour, the triangle's normal
   uint kind;   // MATERIAL_KIND_*
   float alpha;
   float opacity;  // MaterialDecoded's where the kind is a leaf's (SlotOf)
@@ -216,14 +218,8 @@ MaterialPoint ReadHitPoint(HitEntry entry, HitSurface surface, uint triangle_pla
   } else {
     corners = hit_corners[triangle_place];
   }
-  words = (MaterialWords)0;  // whole before its loop: dxc carries an unset one around the paths' vertex loop
-  for (uint i = 0u; i < 3u; ++i) {
-    words.low[i] = corners.words[2u * i];
-    words.high[i] = corners.words[(2u * i) + 1u];
-    words.rows[i] = entry.rows[i];
-  }
-  words.instance = entry.instance;
-  words.placement = object_to_world;
+  uint i;
+  HIT_CORNER_WORDS(words, i, corners, entry, object_to_world)
   return MaterialUnpack(words_kind, words, float3(1.f - barycentrics.x - barycentrics.y, barycentrics), place);
 }
 
@@ -243,19 +239,19 @@ void TakeHitColour(SurfacePoint surface_point, inout HitMaterial result) {
   result.surface.roughness = 1.f;
 }
 
-// Of a triangle hit: a trace's `query` (SurfaceHit or RayQuery) committed it, `surface_point` is HitSurfacePoint's there, `ray` the direction it
+// Of a trace's hit: its `query` (SurfaceHit or RayQuery) committed it, `surface_point` is HitSurfacePoint's there, `ray` the direction it
 // was met from, `cone` the path's there (ConeReaches).
 #define READ_HIT_MATERIAL(query, surface_point, ray, cone)                                                                              \
   ReadHitMaterial((query).CommittedInstanceIndex(), (query).CommittedInstanceID() + (query).CommittedGeometryIndex(),                     \
                   (query).CommittedPrimitiveIndex(), (query).CommittedTriangleBarycentrics(), (float3x3)(query).CommittedObjectToWorld3x4(), \
-                  (surface_point), (ray), (cone).width)
+                  (surface_point), (ray), (cone).width, (query).CommittedRayT(), HIT_CARD(query) != NO_CARD)
 
 #if defined(HIT_MATERIAL_ROOM)
 #include HIT_MATERIAL_ROOM  // tests only: `bool RoomMaterial(float3 place, float3 face, out HitMaterial)`, a room's materials without the game's files
 #endif
 
 HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primitive, float2 barycentrics, float3x3 object_to_world, SurfacePoint surface_point,
-                            float3 ray, float cone_width) {
+                            float3 ray, float cone_width, float ray_length, bool card) {
   HitMaterial result = (HitMaterial)0;
   result.normals.face = surface_point.face_normal;
   result.normals.shading = surface_point.face_normal;
@@ -274,6 +270,12 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
   HitMaterial room;
   if (RoomMaterial(place, surface_point.face_normal, room)) return room;
 #endif
+  // `card`: a flat soldier's box, which stands behind the scene's own instances: at its place in the list is nobody's entry. As a surface without
+  // a material; what the sprite's own picture shows is no material of the game's.
+  [branch] if (card) {
+    TakeHitColour(surface_point, result);
+    return result;
+  }
 
   // The ground, by its record's mark: it has no surface, its material is the game's own join of the sums drawn from above [NV: dxvk-remix
   // a437ee8 rtx_terrain_baker.cpp:276-560], the bed of the sea its own texture. Without the game's join in this frame, or with a map that
@@ -321,8 +323,15 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
     const float2 second_uvs[2] = {uvs[1].zw - uvs[0].zw, uvs[2].zw - uvs[0].zw};
     const float2 grounds[2] = {edges[0].xz, edges[1].xz};
     hit.level = MaterialUnitLevel(cone_width, ray, surface_point.face_normal, edges, first_uvs, bias);
-    if ((form & MATERIAL_TILED_DIRT) != 0u) hit.second_level = MaterialUnitLevel(cone_width, ray, surface_point.face_normal, edges, second_uvs, bias);
+    if ((form & (MATERIAL_TILED_DIRT | MATERIAL_SECOND_COLOUR)) != 0u) hit.second_level = MaterialUnitLevel(cone_width, ray, surface_point.face_normal, edges, second_uvs, bias);
     hit.world_level = MaterialUnitLevel(cone_width, ray, surface_point.face_normal, edges, grounds, bias);
+    // A leaf's thickness is read where the lobe's author reads it: 16 pixels wide at the last ray's length, without the cone's scatter and
+    // the upscaler's bias [NV: dx12_forest_ray_tracing 86e32b7 shaders/renderer/raytrace_utils.h:52-58]. At the cone's own level, mostly the
+    // 16 x 16 mip after a bounce, a leaf and the holes round it are one alpha, and a third more light would pass. [OURS OP-640: a read beside the
+    // colour's, hers is one; the slope, the size and the last mip are MaterialUnitLevel's and MaterialLimitLevel's, .02 off hers in the mean.]
+    // Not counted: a cut-out's colour map is held whole (rt_material_table.hpp, DEFINE_KEEP_TOP), a finer count would only load its other maps.
+    hit.leaf_level = hit.level;
+    if (MaterialIsLeaf(kind)) hit.leaf_level = MaterialUnitLevel(16.f * CameraCone().angle * ray_length, ray, surface_point.face_normal, edges, first_uvs, 0.f);
 
     HitInputs inputs;
     inputs.material = surface.material;
@@ -403,7 +412,7 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
     TakeHitColour(surface_point, result);
     return result;
   }
-  result.surface = MaterialConvert(terrain.colour, terrain.reflectance * terrain.specular, terrain.gloss);
+  result.surface = MaterialConvert(terrain.colour, 1.f - terrain.reflectance, terrain.reflectance * terrain.specular, terrain.gloss);
   result.normals = MaterialTurnNormals(surface_point.face_normal, front, terrain.normal, ray);
 #if defined(HIT_DECODED)
   hit_decoded = (MaterialDecoded)0;
@@ -443,8 +452,7 @@ MaterialSlot SlotOf(HitMaterial material, uint record_flags, float3 view) {
   } else if ((record_flags & RECORD_THIN) != 0u) {
 #endif
     through = THIN_TRANSMITTANCE;
-  } else if (material.kind == MATERIAL_KIND_LEAF || material.kind == MATERIAL_KIND_GRASS || material.kind == MATERIAL_KIND_BILLBOARD
-             || material.kind == MATERIAL_KIND_CAMPAIGN_PLANT || material.kind == MATERIAL_KIND_CAMPAIGN_TREE
+  } else if (MaterialIsLeaf(material.kind)
 #if defined(MUTANT_SLOT_BRANCH_LEAF)
              || material.kind == MATERIAL_KIND_BRANCH  // tests only
 #endif

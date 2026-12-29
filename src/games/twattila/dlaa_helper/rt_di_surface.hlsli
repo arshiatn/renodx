@@ -123,12 +123,16 @@ float3 DiRayStart(uint2 pixel, float4 position, float4 start_place, float3 norma
   if (OnTracedGround(start_place)) start += normal * (length(start - position.xyz) * (1.f / 1024.f));
   return f16tof32(f32tof16(start - position.xyz));
 }
-// How far off a pixel's place its rays toward the sky start: along its shading normal, below 0 toward the camera, 0 on the traced ground
+// Whether the draw gave the pixel's triangle: the kept start is the drawn place then, and every ray, the sky's too, takes its step from there
+// (rt_scene.hlsli RayStart), as the paths' do. di_origin's w says so by the distance with its sign turned [OURS OP-685: one half float for both facts;
+// a late surface's neighbour asks the distance]. DiSkyStep's can be below 0 too, but is a quarter of a pixel or 3 mm and a thousandth of the distance.
+bool AtDrawnPlace(float4 kept_start, float4 position) { return kept_start.w < -0.5f * position.w; }
+// How far off the place of a pixel without one its rays toward the sky start: along its shading normal, below 0 toward the camera, 0 on the traced ground
 // (DiSkyStart). The start of the paths' first rays (rt_rtxdi_pt_bridge.hlsli RAB_GetGBufferSurface), for either brings the first surface's sky
 // and must meet the same things [NV: one start a surface, for its direct light's rays and its paths': RTXPT RtxdiApplicationBridge.hlsli:298-311 with
 // PathTracerHandleHit.hlsli:75 (ComputeNewRayOrigin); one place for all rays of the direct light: RTXDI-Library DI\InitialSampling.hlsli:527. RTXDI's
 // FullSample has two: RAB_VisibilityTest.hlsli:19-29, RAB_PathTracer.hlsli:161-173. The length: NRD-Sample RaytracingShared.hlsli:56-62].
-// [OURS OP-043: the torches keep DiRayStart, 3 mm and a thousandth of the distance. From there, 5 cm off a leaf at 47 m, the ray was past what the
+// [OURS OP-043: where no triangle is known the torches keep DiRayStart, 3 mm and a thousandth of the distance. From there, 5 cm off a leaf at 47 m, the ray was past what the
 // paths' meets: against the paths' own first rays 2.2 % more sky in a night city, a quarter more on its trees. Nearer to the true light than that, not
 // it: RTXPT's 4 ulps on the drawn triangle are (R-2381).] On the traced ground: the torches' start, up to a thousandth of the way off the paths'.
 // A shiny surface's paths leave along its plane, these along its shading normal as a matte one's: a cosine of a quarter of a pixel apart.
@@ -181,7 +185,7 @@ DiLocalLight DiLightOf(uint index, bool last) {
 // point; a real one (torch_falloff.hlsli) lights the same material from that point, its light there over the point's chance, and
 // shines by NVIDIA's lobe (DI_NVIDIA_SHINE).
 // src: commit:01010d235 TwPointLight, the game's 40 point-light shaders (bit-exact on WARP, test/tw_point_light).
-// TW_POINT_LIGHT_PARTS (rt_di_shade): in TwPointLight's two parts as well. DI_PAIR: from the eye `seen_from`, this trace's or the last's.
+// TW_POINT_LIGHT_PARTS (the DI passes): in TwPointLight's two parts as well. DI_PAIR: from the eye `seen_from`, this trace's or the last's.
 float3 DiLight(uint4 texel, float3 position, DiLocalLight light, float3 light_point
 #if defined(DI_PAIR)
                , float3 seen_from
@@ -220,25 +224,28 @@ float3 DiLight(uint4 texel, float3 position, DiLocalLight light, float3 light_po
                            );
 }
 #if defined(TW_POINT_LIGHT_PARTS)
+#if defined(DI_PAIR)
+float3 DiLight(uint4 texel, float3 position, DiLocalLight light, float3 light_point, out float3 matte, out float3 shine) {
+  return DiLight(texel, position, light, light_point, sun[uint2(1, 0)].xyz, matte, shine);
+}
+#endif
 // The whole light alone: the pick's target (rt_rtxdi_bridge.hlsli).
 float3 DiLight(uint4 texel, float3 position, DiLocalLight light, float3 light_point) {
   float3 matte, shine;
-#if defined(DI_PAIR)
-  return DiLight(texel, position, light, light_point, sun[uint2(1, 0)].xyz, matte, shine);
-#else
   return DiLight(texel, position, light, light_point, matte, shine);
-#endif
 }
 #endif
 #if defined(DI_PAIR)
 // A reservoir's light at a light surface as NVIDIA's NRD takes it: `matte` and `shine` without the material's colours, before its ray.
 // `brightness`: how bright each part is with them (x matte, y shine), as the half floats of torch_luminance hold it
-// [NV: RTXDI FullSample ShadeSamples.hlsl:63, :78; ComputeGradients.hlsl:158].
+// [NV: RTXDI FullSample ShadeSamples.hlsl:63, :78; ComputeGradients.hlsl:158]. `shine_hidden`: a torch under a plant's triangle, the matt light
+// alone (rt_di_shade.hlsl).
 void DiPairLight(uint4 texel, float3 position, uint light, bool last, float3 light_point, float weight, float3 seen_from, out float3 matte, out float3 shine,
-                 out float2 brightness) {
+                 out float2 brightness, bool shine_hidden = false) {
   const DiLocalLight torch = DiLightOf(light, last);
   const TwPointLightSurface surface = DiLightSurface(texel, position);
   DiLight(texel, position, torch, light_point, seen_from, matte, shine);
+  if (shine_hidden) shine = 0.f;
   if (torch.real) {
     // Each lobe as the picture gets it, the material's colour in it, is cut to TORCH_SAMPLE_MOST [NV: dxvk-remix
     // integrator_direct.slangh:556-559].
@@ -256,15 +263,16 @@ void DiPairLight(uint4 texel, float3 position, uint light, bool last, float3 lig
 #error "LAST_SCENE_PASS needs DI_CONSERVATIVE: a leaf's alpha test would read a record through a hit in the last trace's scene"
 #endif
 
-// Whether a ray from `origin` reaches `light_point` (it ends at VisibilityReach, as rt_lights' rays); `last`: in the
+// Whether a ray from `origin` reaches `light_point` (it ends at VisibilityReach, as rt_lights' rays); `face`: the drawn triangle of the
+// surface whose kept start `origin` is (rt_scene.hlsli RayStart); `last`: in the
 // last trace's scene, the same ray (LAST_SCENE_PASS and DI_GRADIENT alone) [NV: RTX Remix's two branches,
 // shaders\rtx\algorithm\visibility.slangh:390-405].
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:166 RAB_GetConservativeVisibility's ray, traced as rt_lights'
 // LightRayReaches.
 #if defined(LAST_SCENE_PASS) || defined(DI_GRADIENT)
-bool DiVisible(float3 origin, float3 light_point, bool last = false) {
+bool DiVisible(float3 origin, float3 light_point, DrawnFace face, bool last = false) {
 #else
-bool DiVisible(float3 origin, float3 light_point) {
+bool DiVisible(float3 origin, float3 light_point, DrawnFace face) {
 #endif
   const float3 to_light = light_point - origin;
   const float light_distance = length(to_light);
@@ -275,11 +283,24 @@ bool DiVisible(float3 origin, float3 light_point) {
   // lights). rt_path.hlsli ReuseTexel (Torch and Fire Light in the Light Bounce) reads such a lamp lit too (LAMP 1 MM
   // RULE; CONTROL_LAMP_FLOOR_UNLIT: unlit, as before).
   if (!(light_distance > LIGHT_RAY_FLOOR)) return true;
+  if (UnderLitFace(face, to_light / light_distance)) return false;
+  const float3 start = LightRayStart(origin, face, to_light / light_distance);
+  const float3 to_point = light_point - start;  // aimed again from where the ray leaves
+  const float reach = length(to_point);
 #if !defined(DI_CONSERVATIVE)
 #if defined(DI_GRADIENT)
   if (!last)
 #endif
-  return !OCCLUDED_KIND_A(origin, to_light / light_distance, VisibilityReach(light_distance, SHADE_RAY_OFFSET), NO_GRASS_SMOKE);
+  {
+    KnowSoldier(face);  // the quick ray below meets no flat soldier
+    const uint card_before = start_card;
+    start_card = face.soldier - 1u;
+    const bool blocked = OCCLUDED_KIND_A_FROM(start, to_point / max(reach, 1e-6f), RayBegin(face, SHADE_RAY_OFFSET),
+                                              any(face.normal != 0.f) ? PlaceReach(reach, SHADE_RAY_OFFSET) : VisibilityReach(reach, SHADE_RAY_OFFSET),
+                                              NO_GRASS_SMOKE);
+    start_card = card_before;
+    return !blocked;
+  }
 #endif
 #if defined(DI_CONSERVATIVE) || defined(DI_GRADIENT)
   // RTXDI's conservative ray, the initial samples' and the reuse passes' (build.ps1; the shading's ray above is exact): the
@@ -293,13 +314,14 @@ bool DiVisible(float3 origin, float3 light_point) {
   // of that scene whose surface is gone (visibility.slangh:69-73: less bias than a wrong shade). What stands still never changes by it: this
   // trace's exact ray saw the light, so no solid thing that stands still is before it.]
   RayDesc ray;
-  ray.Origin = origin;
-  ray.Direction = to_light / light_distance;
-  ray.TMin = 0.f;  // ours: the origin is already off the surface (rt_di_initial's stored origin, B1)
+  ray.Origin = start;
+  ray.Direction = to_point / max(reach, 1e-6f);
 #if defined(DI_GRADIENT)
-  ray.TMax = VisibilityReach(light_distance, SHADE_RAY_OFFSET);
+  ray.TMin = RayBegin(face, SHADE_RAY_OFFSET);  // 0 but at a drawn place: the origin is already off the surface (rt_di_initial's stored origin, B1)
+  ray.TMax = any(face.normal != 0.f) ? PlaceReach(reach, SHADE_RAY_OFFSET) : VisibilityReach(reach, SHADE_RAY_OFFSET);
 #else
-  ray.TMax = VisibilityReach(light_distance, REUSE_RAY_OFFSET);
+  ray.TMin = RayBegin(face, REUSE_RAY_OFFSET);
+  ray.TMax = any(face.normal != 0.f) ? PlaceReach(reach, REUSE_RAY_OFFSET) : VisibilityReach(reach, REUSE_RAY_OFFSET);
 #endif
   SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) query;
 #if defined(LAST_SCENE_PASS) || defined(DI_GRADIENT)

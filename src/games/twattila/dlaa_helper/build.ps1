@@ -317,7 +317,7 @@ if ($env:RENODX_TW_REFERENCE_BUILD) {
   }
 }
 # RENODX_TW_RECORDER_BUILD set: the bridge recorder and its player too (rt_d3d12.hpp RENODX_RECORDER, tests only; a released helper has none).
-Remove-Item "$out\rt_recorder_build.h", "$out\rt_burn.h", "$out\rt_moments.h", "$out\rt_drop.h", "$out\rt_compact_drop.h", "$out\rt_compact_bodies.h", "$out\rt_place_bodies.h", "$out\rt_body_links.h", "$out\rt_material_draws_check.h", "$out\rt_hit_read.h", "$out\rt_hit_read_omm.h", "$out\rt_hit_decoded.h", "$out\rt_hit_decoded_omm.h" -ErrorAction SilentlyContinue
+Remove-Item "$out\rt_recorder_build.h", "$out\rt_burn.h", "$out\rt_moments.h", "$out\rt_drop.h", "$out\rt_face_fill.h", "$out\rt_compact_drop.h", "$out\rt_compact_bodies.h", "$out\rt_place_bodies.h", "$out\rt_body_links.h", "$out\rt_material_draws_check.h", "$out\rt_hit_read.h", "$out\rt_hit_read_omm.h", "$out\rt_hit_decoded.h", "$out\rt_hit_decoded_omm.h", "$out\rt_lift.h", "$out\rt_lift_omm.h" -ErrorAction SilentlyContinue
 $recorder_include = @()
 if ($env:RENODX_TW_RECORDER_BUILD) {
   Set-Content -Path "$out\rt_recorder_build.h" -Value '#pragma once' -Encoding ascii
@@ -326,9 +326,14 @@ if ($env:RENODX_TW_RECORDER_BUILD) {
   Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_moments.h" -Vn RT_MOMENTS "$PSScriptRoot\rt_moments.hlsl"
   # The drop tool (RENODX_TW_REF_DROP): its pass, and the compact draws' with its distance.
   Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_drop.h" -Vn RT_DROP "$PSScriptRoot\rt_drop.cs_6_5.hlsl"
+  # The drawn triangles' normals out of the scene, for a recording without them (RENODX_TW_TEST_FACE_FROM_SCENE).
+  Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_face_fill.h" -Vn RT_FACE_FILL "$PSScriptRoot\rt_face_fill.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_hit_read.h" -Vn RT_HIT_READ "$PSScriptRoot\rt_hit_read.hlsl"
   Dxc -nologo -T cs_6_9 -E main -O3 -D OPACITY_MICROMAPS -Fh "$out\rt_hit_read_omm.h" -Vn RT_HIT_READ_OMM "$PSScriptRoot\rt_hit_read.hlsl"
   Dxc -nologo -T cs_6_6 -E main -O3 @regir -D RT_HIT_MATERIALS -Fh "$out\rt_hit_decoded.h" -Vn RT_HIT_DECODED "$PSScriptRoot\rt_hit_decoded.hlsl"
+  # Smooth Shadow Edges' lift: its pixels' triangles by a ray of the test's.
+  Dxc -nologo -T cs_6_5 -E main -O3 -D TEST_LIFT_BY_RAY -Fh "$out\rt_lift.h" -Vn RT_LIFT "$PSScriptRoot\rt_lift.hlsl"
+  Dxc -nologo -T cs_6_9 -E main -O3 -D TEST_LIFT_BY_RAY -D OPACITY_MICROMAPS -Fh "$out\rt_lift_omm.h" -Vn RT_LIFT_OMM "$PSScriptRoot\rt_lift.hlsl"
   Dxc -nologo -T cs_6_9 -E main -O3 @regir -D RT_HIT_MATERIALS -D OPACITY_MICROMAPS -Fh "$out\rt_hit_decoded_omm.h" -Vn RT_HIT_DECODED_OMM "$PSScriptRoot\rt_hit_decoded.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 -D SCENE_DROP -D COUNT_CUTS -Fh "$out\rt_compact_drop.h" -Vn RT_COMPACT_DROP "$PSScriptRoot\rt_compact.cs_6_5.hlsl"
   # The scene passes that also say which body of last frame is which of this one's (rt_body_map.h), and that table's own.
@@ -340,6 +345,7 @@ if ($env:RENODX_TW_RECORDER_BUILD) {
   $recorder_include = @("-imsvc$root\external\json\single_include")
 }
 Dxc -nologo -T cs_6_0 -E main -O3 -Fh "$out\fg_ui.h" -Vn FG_UI "$PSScriptRoot\fg_ui.cs_6_0.hlsl"
+Dxc -nologo -T cs_6_0 -E main -O3 -D FG_UI_COLOUR -Fh "$out\fg_ui_colour.h" -Vn FG_UI_COLOUR "$PSScriptRoot\fg_ui.cs_6_0.hlsl"
 # NVIDIA's SHaRC 1.8.3 (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/SHARC: its untagged main commit 4e21b585 "v1.8.3";
 # 1.6.5 was a release) for SHaRC Radiance Cache: fetched into build\downloads\sharc\extracted\NVIDIA-RTX-SHARC-4e21b585 when
 # missing, unmodified with NVIDIA's licence (never committed here), its headers compiled into the paths' SHaRC variants
@@ -403,10 +409,10 @@ if (Test-Path "$sharc\include\SharcCommon.h") {
   $sdk_missing += "SHaRC 1.8.3 4e21b585 ($sharc)"
 }
 # RTXDI's builds (old outputs removed first): ReSTIR GI's boiling filter (REUSE_BOIL, rt_path.hlsli BoilTexel) and
-# Torch Light in Path-Traced GI's ReGIR build (rt_light_pdf, its LIGHT_POWER_MIPS and LIGHT_POWER_TILES builds, rt_regir_presample), rt_lights'
+# Torch Light in Path-Traced GI's ReGIR build (rt_light_pdf, its LIGHT_POWER_MIPS and LIGHT_POWER_TILES builds, rt_regir_presample), the sky's tiles (rt_sky_tiles), rt_lights'
 # twins with its T1 (TORCH_IRRADIANCE) and rt_sharc_update's with its T2 (PATH_REGIR: in rt_sharc_update it took local
 # memory from every SHaRC update).
-Remove-Item "$out\rt_reuse_boil.h", "$out\rt_gi_*.h", "$out\rt_light_pdf.h", "$out\rt_light_power_*.h", "$out\rt_regir_presample.h", "$out\rt_smoke_light*.h", "$out\rt_fog_march*.h", "$out\rt_fog_cells_*.h", "$out\rt_lights_torch*.h", "$out\rt_lights_bounce_torch*.h" -ErrorAction SilentlyContinue
+Remove-Item "$out\rt_reuse_boil.h", "$out\rt_gi_*.h", "$out\rt_light_pdf.h", "$out\rt_light_power_*.h", "$out\rt_regir_presample.h", "$out\rt_sky_tiles.h", "$out\rt_smoke_light*.h", "$out\rt_fog_march*.h", "$out\rt_fog_cells_*.h", "$out\rt_lights_torch*.h", "$out\rt_lights_bounce_torch*.h" -ErrorAction SilentlyContinue
 if ($rtxdi_found) {
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -D REUSE_BOIL -Fh "$out\rt_reuse_boil.h" -Vn RT_REUSE_BOIL "$PSScriptRoot\rt_path.cs_6_5.hlsl"
   # ReSTIR GI in RTXDI's own form (rt_gi_bridge.hlsli): its temporal and spatial passes trace nothing (no micromap twin) but for
@@ -427,6 +433,7 @@ if ($rtxdi_found) {
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -D LIGHT_POWER_MIPS=5 -Fh "$out\rt_light_power_mips_5.h" -Vn RT_LIGHT_POWER_MIPS_5 "$PSScriptRoot\rt_light_pdf.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -D LIGHT_POWER_TILES -Fh "$out\rt_light_power_tiles.h" -Vn RT_LIGHT_POWER_TILES "$PSScriptRoot\rt_light_pdf.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -Fh "$out\rt_regir_presample.h" -Vn RT_REGIR_PRESAMPLE "$PSScriptRoot\rt_regir_presample.hlsl"
+  Dxc -nologo -T cs_6_5 -E main -O3 @regir -Fh "$out\rt_sky_tiles.h" -Vn RT_SKY_TILES "$PSScriptRoot\rt_sky_tiles.hlsl"
   # Torch light for smoke (bridge v75): the store of light in space, which reads the torches' whole list.
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -Fh "$out\rt_smoke_light.h" -Vn RT_SMOKE_LIGHT "$PSScriptRoot\rt_smoke_light.hlsl"
   Dxc -nologo -T cs_6_9 -E main -O3 @regir -D OPACITY_MICROMAPS -Fh "$out\rt_smoke_light_omm.h" -Vn RT_SMOKE_LIGHT_OMM "$PSScriptRoot\rt_smoke_light.hlsl"
@@ -515,8 +522,9 @@ if ($rtxdi_found) {
 # their licences (NVIDIA RTX SDKs License; MIT), never committed here. NVIDIA's own passes (its LightsBaker.hlsl, one build an
 # entry point, its default defines), the late passes' inputs (rt_neeat_inputs) and the pass that picks (rt_neeat_first, rt_neeat.hlsli's
 # Build: torches looked at and rays compiled in, a build for each pair of rt_neeat_host.hpp NEEAT_PICKS; rt_neeat_late, LATE_SURFACE: on the
-# solid things drawn forward, the pair from the request's constants). Without them, or with
-# another version of a file read here, the build fails (checked above, where the paths' builds get them: $neeat_paths).
+# solid things drawn forward, the pair and the lists' size from the request's constants). The first surfaces and the three
+# passes that read the size of the tiles' lists have a build for each of NVIDIA's (rt_neeat_host.hpp NEEAT_LIST_SIZES; no name: Low). Without
+# them, or with another version of a file read here, the build fails (checked above, where the paths' builds get them: $neeat_paths).
 Remove-Item "$out\rt_neeat_*.h", "$out\RTXPT_LICENSE.txt" -ErrorAction SilentlyContinue
 $neeat_include = @()
 if ($neeat_found) {
@@ -525,17 +533,23 @@ if ($neeat_found) {
   foreach ($entry in 'ResetLightProxyCounters', 'ResetPastToCurrentHistory', 'ComputeWeights', 'ComputeProxyCounts', 'ComputeProxyBaselineOffsets', 'CreateProxyJobs',
                      'ExecuteProxyJobs', 'ClearFeedbackHistory', 'ProcessFeedbackHistoryPreFilterA', 'ProcessFeedbackHistoryPreFilterB', 'ProcessFeedbackHistoryP0',
                      'ProcessFeedbackHistoryP1a', 'ProcessFeedbackHistoryP1b', 'ProcessFeedbackHistoryP2', 'ProcessFeedbackHistoryP3') {
-    Dxc -nologo -T cs_6_5 -E $entry -O3 -Zsb -enable-16bit-types -D RTXPT_SHADER_DEBUG=0 -D NEEAT_QUALITY_PRESET=0 -D TARGET_D3D12 -I "$donut\include" -Fh "$out\rt_neeat_$entry.h" -Vn "RT_NEEAT_$($entry.ToUpper())" "$rtxpt\Rtxpt\Shaders\Libraries\LightsBaker\LightsBaker.hlsl"
+    $sizes = if ($entry -in 'ProcessFeedbackHistoryP1b', 'ProcessFeedbackHistoryP2', 'ProcessFeedbackHistoryP3') { '', '_high', '_ultra' } else { , '' }
+    for ($size = 0; $size -lt $sizes.Count; ++$size) {
+      $name = "rt_neeat_$entry$($sizes[$size])"
+      Dxc -nologo -T cs_6_5 -E $entry -O3 -Zsb -enable-16bit-types -D RTXPT_SHADER_DEBUG=0 -D NEEAT_QUALITY_PRESET=$size -D TARGET_D3D12 -I "$donut\include" -Fh "$out\$name.h" -Vn $name.ToUpper() "$rtxpt\Rtxpt\Shaders\Libraries\LightsBaker\LightsBaker.hlsl"
+    }
   }
   Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_neeat_inputs.h" -Vn RT_NEEAT_INPUTS "$PSScriptRoot\rt_neeat_inputs.hlsl"
   foreach ($picks in @(@(3, 2), @(5, 1), @(3, 1))) {
-    $name = "rt_neeat_first_$($picks[0])_$($picks[1])"
-    $defines = @('-D', 'TARGET_D3D12', '-D', 'PATH_DI', '-D', "RTXPT_NEE_TOTAL_CANDIDATE_SAMPLE_COUNT=$($picks[0])", '-D', "RTXPT_NEE_FULL_SAMPLE_COUNT=$($picks[1])", '-I', "$rtxpt\Rtxpt\Shaders")
-    Dxc -nologo -T cs_6_5 -E main -O3 @regir @defines -Fh "$out\$name.h" -Vn $name.ToUpper() "$PSScriptRoot\rt_neeat_first.hlsl"
-    Dxc -nologo -T cs_6_9 -E main -O3 @regir @defines -D OPACITY_MICROMAPS -Fh "$out\${name}_omm.h" -Vn "$($name.ToUpper())_OMM" "$PSScriptRoot\rt_neeat_first.hlsl"
-    # The same picks with the light in two parts (DI_PARTS).
-    Dxc -nologo -T cs_6_5 -E main -O3 @regir @defines -D DI_PARTS -Fh "$out\${name}_parts.h" -Vn "$($name.ToUpper())_PARTS" "$PSScriptRoot\rt_neeat_first.hlsl"
-    Dxc -nologo -T cs_6_9 -E main -O3 @regir @defines -D DI_PARTS -D OPACITY_MICROMAPS -Fh "$out\${name}_parts_omm.h" -Vn "$($name.ToUpper())_PARTS_OMM" "$PSScriptRoot\rt_neeat_first.hlsl"
+    foreach ($size in 0, 1, 2) {
+      $name = "rt_neeat_first_$($picks[0])_$($picks[1])$(('', '_high', '_ultra')[$size])"
+      $defines = @('-D', 'TARGET_D3D12', '-D', 'PATH_DI', '-D', "RTXPT_NEE_TOTAL_CANDIDATE_SAMPLE_COUNT=$($picks[0])", '-D', "RTXPT_NEE_FULL_SAMPLE_COUNT=$($picks[1])", '-D', "NEEAT_QUALITY_PRESET=$size", '-I', "$rtxpt\Rtxpt\Shaders")
+      Dxc -nologo -T cs_6_5 -E main -O3 @regir @defines -Fh "$out\$name.h" -Vn $name.ToUpper() "$PSScriptRoot\rt_neeat_first.hlsl"
+      Dxc -nologo -T cs_6_9 -E main -O3 @regir @defines -D OPACITY_MICROMAPS -Fh "$out\${name}_omm.h" -Vn "$($name.ToUpper())_OMM" "$PSScriptRoot\rt_neeat_first.hlsl"
+      # The same picks with the light in two parts (DI_PARTS).
+      Dxc -nologo -T cs_6_5 -E main -O3 @regir @defines -D DI_PARTS -Fh "$out\${name}_parts.h" -Vn "$($name.ToUpper())_PARTS" "$PSScriptRoot\rt_neeat_first.hlsl"
+      Dxc -nologo -T cs_6_9 -E main -O3 @regir @defines -D DI_PARTS -D OPACITY_MICROMAPS -Fh "$out\${name}_parts_omm.h" -Vn "$($name.ToUpper())_PARTS_OMM" "$PSScriptRoot\rt_neeat_first.hlsl"
+    }
   }
   $defines = @('-D', 'TARGET_D3D12', '-D', 'PATH_DI', '-D', 'LATE_SURFACE', '-I', "$rtxpt\Rtxpt\Shaders")
   Dxc -nologo -T cs_6_5 -E main -O3 @regir @defines -Fh "$out\rt_neeat_late.h" -Vn RT_NEEAT_LATE "$PSScriptRoot\rt_neeat_first.hlsl"
@@ -582,6 +596,7 @@ Dxc -nologo -T cs_6_5 -E main -O3 -D RT_HIT_MATERIALS -Fh "$out\rt_place_materia
 Dxc -nologo -T cs_6_5 -E main -O3 -D RT_HIT_MATERIALS -Fh "$out\rt_scene_data_materials.h" -Vn RT_SCENE_DATA_MATERIALS "$PSScriptRoot\rt_scene_data.cs_6_5.hlsl"
 # A plain .hlsl: the add-on's CMake glob builds every *.cs_6_5.hlsl here.
 Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_tlas_instances.h" -Vn RT_TLAS_INSTANCES "$PSScriptRoot\rt_tlas_instances.hlsl"
+Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_cards.h" -Vn RT_CARDS "$PSScriptRoot\rt_cards.hlsl"
 foreach ($shader in @(@('rt_cache_fill', 'RT_CACHE_FILL'), @('rt_cache_resolve', 'RT_CACHE_RESOLVE'), @('rt_reflect_filter', 'RT_REFLECT_FILTER'))) {
   $compile = if ($shader[0] -eq 'rt_cache_fill') { 'DxcHits' } else { 'Dxc' }
   & $compile -nologo -T cs_6_5 -E main -O3 @regir -Fh "$out\$($shader[0]).h" -Vn $shader[1] "$PSScriptRoot\$($shader[0]).cs_6_5.hlsl"
@@ -671,8 +686,9 @@ if ((Test-Path "$xess\inc\xess\xess_d3d12.h") -and ((Test-Path $xess_dlls) -notc
 } else {
   $sdk_missing += "XeSS SDK 3.0.2, xess_d3d12.h and its three DLLs ($xess)"
 }
-# NVIDIA's NRD (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/NRD: v4.18.1, commit 8f54396, source only) for the
-# Denoiser setting when it sits built in build\downloads\nrd\NRD_8f54396: git clone, git checkout 8f54396, then cmake
+# NVIDIA's NRD (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/NRD: v4.18.1, commit 8f54396 + the four lines of
+# 94d2fa2 (our report 119), source only) for the Denoiser setting when it sits built in build\downloads\nrd\NRD_94d2fa2: git clone, git
+# checkout 8f54396, `any( uv != mirrorUv )` to `any( uv != saturate( uv ) )` in Shaders (4 places), then cmake
 # -S . -B _Build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang-cl -DCMAKE_C_COMPILER=clang-cl
 # -DCMAKE_CXX_FLAGS=-mssse3 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DNRD_STATIC_LIBRARY=ON
 # -DNRD_EMBEDS_SPIRV_SHADERS=OFF -DNRD_EMBEDS_DXBC_SHADERS=OFF -DSHADERMAKE_FXC_PATH=<fxc.exe>
@@ -681,10 +697,10 @@ if ((Test-Path "$xess\inc\xess\xess_d3d12.h") -and ((Test-Path $xess_dlls) -notc
 # functionality to increase performance") for what the helper never asks:
 # CommonSettings::isDisocclusionThresholdMixAvailable false (no IN_DISOCCLUSION_THRESHOLD_MIX). Anti-firefly
 # (REBLUR's default, used) and quad intrinsics stay in. RENODX_TW_NRD_PERFORMANCE_BUILD set:
-# build\downloads\nrd\NRD_8f54396_perf, the same plus -DREBLUR_PERFORMANCE_MODE=ON (NVIDIA:
+# build\downloads\nrd\NRD_94d2fa2_perf, the same plus -DREBLUR_PERFORMANCE_MODE=ON (NVIDIA:
 # "better performance and worse image quality"; every REBLUR: AO, Light Bounce, reflections; tests only until ATN picks
 # it). Its library goes into the helper (else the build fails).
-$nrd = Join-Path $root "build\downloads\nrd\$(if ($env:RENODX_TW_NRD_PERFORMANCE_BUILD) { 'NRD_8f54396_perf' } else { 'NRD_8f54396' })"
+$nrd = Join-Path $root "build\downloads\nrd\$(if ($env:RENODX_TW_NRD_PERFORMANCE_BUILD) { 'NRD_94d2fa2_perf' } else { 'NRD_94d2fa2' })"
 $nrd_include = @()
 $nrd_library = @()
 $nrd_defines = @()
@@ -751,7 +767,7 @@ if (Test-Path "$nrd\_Bin\NRD.lib") {
     Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D "NRD_FINISH_$signal" -D NRD_FINISH_VIEW_Z -Fh "$out\rt_nrd_finish_${signal}_VIEW_Z.h" -Vn "RT_NRD_FINISH_${signal}_VIEW_Z" "$PSScriptRoot\rt_nrd_finish.hlsl"
   }
 } else {
-  $sdk_missing += "NRD 8f54396 (4.18.1), built ($nrd\_Bin\NRD.lib)"
+  $sdk_missing += "NRD 8f54396 (4.18.1) with the four lines of 94d2fa2, built ($nrd\_Bin\NRD.lib)"
 }
 # NVIDIA's DLSS SDK (the external\DLSS submodule): its static NGX library and headers.
 $ngx_lib = "$root\external\DLSS\lib\Windows_x86_64\x64\nvsdk_ngx_s.lib"

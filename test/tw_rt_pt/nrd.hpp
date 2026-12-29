@@ -6,7 +6,7 @@
 // The distance NRD is told of ReSTIR PT's light (R-2801, rt_pt_initial.hlsl PT_NRD): the pixel's own first ray's length, of its first
 // path whose first ray met something; where none did 65504 with the first ray's sky, else 0. In the corner of two walls on the ground, open to the sky on the other
 // side (picture.hpp HOUSE). Expected: the first rays by the library's own random numbers (picture.hlsl PICTURE_FIRST_RAYS), each cut
-// here with the three planes in doubles. The reservoirs and the kept sky must be the plain kernel's, byte for byte. Both again for the pass without the shine's code (PT_MATTE).
+// here with the three planes in doubles. N-5: a first direction under the pixel's drawn triangle has no ray and is told 0. The reservoirs and the kept sky must be the plain kernel's, byte for byte. Both again for the pass without the shine's code (PT_MATTE).
 // N-3, `grass`: with a level plate of grass 20 cm over the ground, which a path's own rays pass. A first ray that meets nothing else but the
 // plate within half a metre brings no sky and tells the plate's distance; one that meets the plate and then a wall tells the wall's.
 // N-4: the same lengths for Ray Reconstruction (specular_hit_distance) in a frame with the shine. No surface here has one, so the matte lobe
@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "../../src/games/twattila/dlaa_helper/rt_pt_host.hpp"
+#include "../tw_drawn_normal.hpp"
 #include "./check.hpp"
 #include "./gpu.hpp"
 #include "./picture.hpp"
@@ -231,6 +232,45 @@ inline void CheckNrdDistance(Gpu* gpu, const std::string& repository, const std:
         Check(wrong >= 300 && wrong_far == 0, "N-4 control, the sky's distance where grass stopped the ray: " + text);
       }
     }
+  }
+
+  if (grass) return;
+  // Open ground whose normal leans 115 degrees from its triangle (sky.hpp's overhang): of the first directions 0.71 lie under the triangle, the others meet the sky.
+  // FIELD: off a ground of 6 km triangles one in seventeen of those others met its own triangle and told that hit's distance.
+  Picture ground(gpu, repository, include);
+  ground.lamps_lit = false;
+  ground.sun_up = false;
+  ground.sky_cube = {1.f, 1.f, 1.f, 1.f, 1.f, 1.f};
+  ground.more_defines = {"PICTURE_ONE_COLOUR", "PICTURE_ONE_NORMAL=float3(0.f,-0.43f,0.9f)"};
+  ground.added["nrd_hit_distance"] = {.resource = told.Get(), .format = DXGI_FORMAT_R32_FLOAT};
+  const PictureCamera above = PictureCameraAt({0., 3., 0.}, 0.3, -0.7);
+  if (!ground.CreateUnderSky(SkyScene::FIELD) || !ground.SetDrawnNormals(std::vector<uint32_t>(PICTURE_PIXELS, tw_test::DrawnNormal({0., 1., 0.}, false)))) return Check(false, "N-5: the ground");
+  PtFrame frame = {.width = PICTURE_WIDTH, .height = PICTURE_HEIGHT, .index = 700, .reconstructed = false, .sky_first = true, .eye = above.eye, .previous_eye = above.eye, .second_previous_eye = above.eye};
+  twattila::dlaa_helper::SetPtQuality(twattila::dlaa_helper::PtQuality::MEDIUM, 1, &frame);
+  const PtConstants constants = MakePtConstants(frame);
+  if (!ground.Run("", {"PICTURE_GBUFFER"}, constants, above, above) || !ground.Run("", {"PICTURE_FIRST_RAYS"}, constants, above, above)) return Check(false, "N-5: the first rays");
+  const std::vector<Row4> rays = ground.Rows(size_t{PICTURE_PIXELS} * 6);
+  for (const bool planted : {false, true}) {
+    if (planted) {
+      ground.fault = Fault{"rt_rtxdi_pt_bridge.hlsli", "if (primary && initial && user_data.nrd_distance == PT_NRD_FAR) user_data.nrd_distance = 0.f;", ""};
+    }
+    if (!ground.Run("rt_pt_initial.hlsl", {"PT_NRD"}, constants, above, above)) return Check(false, "N-5: the pass for NRD");
+    const std::vector<uint8_t> bytes = gpu->ReadTexture(told.Get(), 4);
+    size_t judged = 0;
+    size_t under = 0;
+    size_t off = 0;
+    for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+      const Row4* const row = &rays[pixel * 6];
+      if (row[0][3] <= 0.f || std::abs(row[2][1]) < 1e-4f) continue;
+      float read = 0.f;
+      std::memcpy(&read, &bytes[pixel * 4], sizeof(read));
+      const bool below = row[2][1] < 0.f;
+      ++judged;
+      under += below ? 1 : 0;
+      off += (read == (below ? 0.f : 65504.f)) ? 0 : 1;
+    }
+    const std::string text = std::format("{} of {} pixels told another distance than 0 under their triangle ({} of them) and 65504 for the sky", off, judged, under);
+    Check(judged >= 20000 && under * 2 >= judged && (planted ? off * 2 >= judged : off == 0), (planted ? "N-5 PLANTED a direction without a ray told as the farthest, is found: " : "N-5: ") + text);
   }
 }
 

@@ -2,7 +2,7 @@
 // graphics_page.hpp, rt_scene.hpp, ray_regeneration.hpp and dlaa_bridge.hpp, no helper, no graphics card, none of AMD's code.
 // Bars (12-25, before the first run):
 // G1 The page: the row of three only while the helper says that AMD's denoiser can run, else the old row of two; none of them
-//    while Ray Reconstruction denoises (chosen alone hides nothing). Grass Shadow Fix clickable at NRD and AMD's, Faster AO and
+//    while Ray Reconstruction denoises (chosen alone hides nothing). Faster AO and
 //    the screen's own smoothing by the denoiser that runs.
 // G2 Another card (NVIDIA's, Intel's, not read yet): the row never gets a key, ReShade.ini not one line, also when presets are saved.
 // G3 An AMD card: AMD's by default, a saved choice read back.
@@ -94,7 +94,7 @@ struct Game {
   std::vector<Setting*> settings;
   std::unique_ptr<bridge_api::Shared> block = std::make_unique<bridge_api::Shared>();
 
-  explicit Game(uint32_t vendor) {
+  explicit Game(uint32_t vendor, bool unified = false) {
     bridge_api::gpu_vendor.store(vendor);
     bridge_api::bridge.shared = block.get();
     bridge_api::bridge.watchdog.failed.store(false);
@@ -104,7 +104,7 @@ struct Game {
     core::AppendSettings(&settings, &rays, &aa, true, true, feature::AA_SECTION, &strength);
     settings.push_back(new Setting{.key = "light_bounce_denoise", .binding = new float(0.f), .label = "Smoothing", .section = feature::AA_SECTION});
     page::Apply(&settings, {.aa = &aa, .sss = &shadows, .rt = &rays, .ssao_mode = &ssao_mode, .light_bounce_strength = &strength,
-                            .ssr_hierarchical = &hierarchical, .nrd_exact = true, .every_row = false});
+                            .ssr_hierarchical = &hierarchical, .unified = unified, .nrd_exact = true, .every_row = false});
     renodx::utils::settings::settings = &settings;
     for (const Setting* setting : settings) {
       if (setting->label.starts_with("More Options")) setting->on_draw();
@@ -155,11 +155,10 @@ static bool PageRows() {
   page::ChooseAo({.aa = &game.aa, .sss = &game.shadows, .rt = &game.rays, .ssao_mode = &game.ssao_mode, .light_bounce_strength = &game.strength}, page::AO_RAYS);
   game.rays.light_bounce = 1.f;
   game.rays.sun_softness = 0.5f;
-  const Setting* grass = game.Row("RayTracedGrassShadowFix");
   const Setting* faster = game.Row("RayTracedFasterAo");
   const Setting* smoothing = game.Row("light_bounce_denoise");
   const Setting* exact = game.Row("RayTracedNrdExact");
-  EXPECT(grass != nullptr && faster != nullptr && smoothing != nullptr && exact != nullptr && exact->default_value == 0.f);
+  EXPECT(faster != nullptr && smoothing != nullptr && exact != nullptr && exact->default_value == 0.f);
   for (const bool offered : {false, true}) {
     game.block->rt_di_ok = (offered ? bridge_api::RT_DI_OK_RAY_REGENERATION : 0u);
     for (int old = 0; old < 2; ++old) {
@@ -167,13 +166,18 @@ static bool PageRows() {
         game.rays.denoiser = static_cast<float>(old);
         game.rays.denoiser_fsr = static_cast<float>(own);
         const int runs = (offered ? own : old);
-        EXPECT(grass->is_enabled());
         EXPECT(faster->is_visible() == (runs != regeneration::DENOISER_BUILT_IN));
         EXPECT(exact->is_visible() == (runs == regeneration::DENOISER_NRD));
         EXPECT(smoothing->is_visible() == (!twattila::light_bounce::NRD_BUILT || runs == regeneration::DENOISER_BUILT_IN));
       }
     }
   }
+  // ReSTIR PT runs with every denoiser but Built-in (G4's HelperDenoises), and Global Illumination says so.
+  const Game with_restir_pt(AMD, true);
+  EXPECT(std::ranges::count_if(with_restir_pt.settings, [](const Setting* setting) {
+           return setting->tooltip.find("ReSTIR PT (Experimental)") != std::string::npos
+                  && setting->tooltip.find("Ray Tracing Denoiser other than Built-in") != std::string::npos;
+         }) == 1);
   return true;
 }
 
@@ -210,10 +214,24 @@ static bool SavedChoice() {
   return true;
 }
 
+// NVIDIA's NRD takes the torches of Path-Traced Torch Light with these settings.
+static bool TorchesToNrd(const core::Settings& settings) {
+  core::Update(settings);
+  return core::internal::torch_pair_wanted.load();
+}
+
 static bool SentSettings() {
+  struct End {
+    ~End() {
+      bridge_api::bridge.reconstruction_answered = false;
+      core::Update({});
+    }
+  } end;
   for (const uint32_t vendor : {0u, NVIDIA, INTEL, AMD}) {
     Game game(vendor);
     game.rays.light_bounce = 1.f;
+    game.rays.sun_shadows = 1.f;
+    game.rays.torch_di = 1.f;
     for (const bool offered : {false, true}) {
       game.block->rt_di_ok = (offered ? bridge_api::RT_DI_OK_RAY_REGENERATION : 0u);
       for (int old = 0; old < 2; ++old) {
@@ -225,12 +243,23 @@ static bool SentSettings() {
           const int runs = (offered ? own : old);
           EXPECT(sent.nrd == (runs != regeneration::DENOISER_BUILT_IN));
           EXPECT(!sent.nrd_exact);
+          // Whether ReSTIR PT's light has a denoiser: NRD, also beside AMD's.
+          EXPECT(core::HelperDenoises(game.rays, false) == (runs != regeneration::DENOISER_BUILT_IN) && core::HelperDenoises(game.rays, true));
+          EXPECT(sent.torch_di && sent.local_lights && TorchesToNrd(sent));  // whoever cleans the rest
           game.rays.nrd_exact = 1.f;
           EXPECT(core::SettingsOf(game.rays, game.aa, 1.f).nrd_exact == (runs == regeneration::DENOISER_NRD));
           feature::AaSliders reconstructs = game.aa;
           reconstructs.method = 5.f;
           reconstructs.ray_reconstruction = 1.f;
           EXPECT(!feature::Reconstructing(reconstructs) || !core::SettingsOf(game.rays, reconstructs, 1.f).nrd_exact);
+          // Ray Reconstruction takes the torches from its choice on, NRD once it was refused.
+          if (feature::Reconstructing(reconstructs)) {
+            const core::Settings chosen = core::SettingsOf(game.rays, reconstructs, 1.f);
+            bridge_api::bridge.reconstruction_answered = false;
+            EXPECT(!TorchesToNrd(chosen));
+            bridge_api::bridge.reconstruction_answered = true;  // `reconstructing` is false
+            EXPECT(TorchesToNrd(chosen));
+          }
           // Refused by the helper, NRD cleans, and the page shows the row.
           bridge_api::bridge.rr_refused = true;
           EXPECT(core::SettingsOf(game.rays, reconstructs, 1.f).nrd_exact == (runs == regeneration::DENOISER_NRD));

@@ -358,7 +358,7 @@ struct Buffers {
     make("probe_floor", MAX_FLOOR, 16);
     make("probe_light", MAX_FLOOR, 16);
     // NVIDIA's own (rt_neeat_host.hpp), at the smallest size: no pass of the screen runs here; room for the fires behind the torches.
-    for (const NeeatResource& resource : NeeatResources(8, 8, NEEAT_MAX_LIGHTS)) {
+    for (const NeeatResource& resource : NeeatResources(8, 8, 0, NEEAT_MAX_LIGHTS)) {
       if (resource.kind == NeeatResource::Kind::TEXTURE) {
         made[resource.name] = gpu->Texture(resource.width, resource.height, resource.format);
       } else {
@@ -523,7 +523,7 @@ std::string ProbeFile(const Paths& paths, const std::vector<Fault>& faults) {
 }
 
 std::vector<std::string> ProbeFlags(const Paths& paths, uint32_t fault) {
-  return {"-I", paths.rtxpt + "\\Rtxpt\\Shaders", "-I", paths.rtxdi, "-D", "TARGET_D3D12", "-D", PICKS[0], "-D", PICKS[1], "-D", PICKS[2], "-D", PICKS[3], "-D", std::format("PROBE_FAULT={}", fault)};
+  return {"-I", paths.rtxpt + "\\Rtxpt\\Shaders", "-I", paths.rtxdi, "-D", "TARGET_D3D12", "-D", PICKS[0], "-D", PICKS[1], "-D", PICKS[2], "-D", PICKS[3], "-D", "NEEAT_QUALITY_PRESET=0", "-D", std::format("PROBE_FAULT={}", fault)};
 }
 
 struct FrameNumbers {

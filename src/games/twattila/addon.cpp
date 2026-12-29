@@ -16,7 +16,8 @@
 // The traced global illumination's official form (R-2385): Attila 64 alone; the other Total War add-ons and 32-bit Attila share the
 // headers without it.
 #define RENODX_TW_TRACED_GI_FORM
-#define RT_LIGHT_LIST 1  // Torch and Fire Lights "All" (rt_light_table.h)
+#define RT_LIGHT_LIST 1  // every torch with the rays, no count and no range (rt_light_table.h)
+#define TWATTILA_ANTI_LAG  // AMD Anti-Lag 2 (anti_lag.hpp): Attila 64 alone
 #endif
 
 #include <algorithm>
@@ -67,15 +68,18 @@
 #include "./attila64_plugin/cpu_isa.hpp"
 #include "./attila64_plugin/perffix_module.hpp"
 #include "./attila64_plugin_link.hpp"
+#include "./bloom_every_pixel.hpp"
 #include "./buffer_pool.hpp"
 #include "./cpu_sets.hpp"
 #include "./device_loss.hpp"
 #include "./display_peak.hpp"
 #include "./draw_dispatch.hpp"
+#include "./effect_sheets.hpp"
 #include "./effect_update.hpp"
 #include "./engine_code.hpp"
 #include "./engine_tests.hpp"
 #include "./feature_settings.hpp"
+#include "./fog_layers.hpp"
 #include "./forward_census.hpp"
 #include "./forward_shadows.hpp"
 #include "./credits.hpp"
@@ -421,6 +425,8 @@ void BuildRuntimeData() {
     }
   }
   twattila::sharper_ground::SetUp(&custom_shaders);
+  // The bloom's bright pass over the whole picture (bloom_every_pixel.hpp): a test switch, off.
+  twattila::bloom_every_pixel::SetUp(&custom_shaders, __bloom_every_pixel);
 
   // Settings ////////////////////////////////////////////////////////////////////////////////////////////////////////////////
   // PsychoV31 sliders: 0 - max, 1 = its own (PsychoV35's: twattila/psycho35_settings.hpp).
@@ -778,6 +784,8 @@ void BuildRuntimeData() {
         .min = 0.f,
         .max = 2.f,
         .format = "%.2f",
+        // The 64-bit game never draws its vignette. The row stays: its load gives the shaders the game's 1.
+        .is_visible = [] { return !ATTILA64; },
     },
     new renodx::utils::settings::Setting{
         .key = "dof",
@@ -958,7 +966,8 @@ void BuildRuntimeData() {
         .label = "Particle Resolution",
         .section = "Extra (Experimental)",
         .tooltip = "Smoke, fire and dust drawn at half or a quarter of the render's size.\n"
-                   "Much faster in big fires and smoke, softer particles. Does nothing with in-game MSAA.",
+                   "Faster in big fires and smoke, softer smoke. Sparks, rain and snow stay sharp.\n"
+                   "Does nothing with in-game MSAA.",
         .labels = {"Full", "Half", "Quarter"},
     },
     new renodx::utils::settings::Setting{
@@ -1007,7 +1016,9 @@ static_assert(std::ranges::all_of(ANIMATION_PAGE_COUNTS, [](int pages) {
 float small_soldiers_as_sprites = 0.f;
 float sprite_size = 20.f;  // pixels on screen
 float ssr_denoiser = 1.f;  // ssr_hiz.hpp: the resolve's history
+#if !defined(RENODX_TW_TRACED_GI_FORM)
 float path_reflection_occlusion = 1.f;  // Path-Traced Reflection Occlusion (ssr00 / ssr01's reflection_occlusion)
+#endif
 // The game's sizes x 2^this (graphics_hooks.hpp shadow_map). The port: plugin_block.h INI_SHADOW_MAP_SIZE's numbers.
 float shadow_map_size = 0.f;
 constexpr float STEADY_SHADOW_MAPS_DEFAULT = 1.f;
@@ -1652,20 +1663,20 @@ constexpr std::array<uint32_t, 4> FULL_DEPTH_SHADERS = {0x2823783C, 0xF1CA8DC6, 
 // diffuse_rule 1: the skin model's 24 (ps30_skinlm_* / ps41_skinlm_*), whose G-buffer colour is no square root (light_bounce.hlsli).
 using twattila::light_bounce::AMBIENT_SECOND_CUBE;
 constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {{
-    {.shader_hash = 0x4816852C, .standard = true, .ao_slot = 5, .sky_slot = 6, .overlay_slot = 7, .overlay_sampler_slot = 8, .overlay_constants_slot = 4},
-    {.shader_hash = 0x73310E1D, .standard = true, .ao_slot = 5, .sky_slot = 6, .low_definition = true, .overlay_slot = 7, .overlay_sampler_slot = 8, .overlay_constants_slot = 4},
+    {.shader_hash = 0x4816852C, .standard = true, .ao_slot = 5, .sky_slot = 6, .overlay_slot = 7, .overlay_sampler_slot = 8, .overlay_constants_slot = 4, .sun_map_slot = 4},
+    {.shader_hash = 0x73310E1D, .standard = true, .ao_slot = 5, .sky_slot = 6, .low_definition = true, .overlay_slot = 7, .overlay_sampler_slot = 8, .overlay_constants_slot = 4, .sun_map_slot = 4},
     {.shader_hash = 0x837C91EB, .standard = true, .lighting_slot = 1, .ao_slot = 4, .sky_slot = 5, .shadowless = true, .overlay_slot = 6, .overlay_sampler_slot = 7, .overlay_constants_slot = 3},
-    {.shader_hash = 0x95A706E4, .standard = true, .ao_slot = 5, .sky_slot = 6, .overlay_slot = 7, .overlay_sampler_slot = 8, .overlay_constants_slot = 4},
-    {.shader_hash = 0x9A79AB20, .standard = true, .ao_slot = 5, .sky_slot = 6, .low_definition = true, .overlay_slot = 7, .overlay_sampler_slot = 8, .overlay_constants_slot = 4},
+    {.shader_hash = 0x95A706E4, .standard = true, .ao_slot = 5, .sky_slot = 6, .overlay_slot = 7, .overlay_sampler_slot = 8, .overlay_constants_slot = 4, .sun_map_slot = 4},
+    {.shader_hash = 0x9A79AB20, .standard = true, .ao_slot = 5, .sky_slot = 6, .low_definition = true, .overlay_slot = 7, .overlay_sampler_slot = 8, .overlay_constants_slot = 4, .sun_map_slot = 4},
     {.shader_hash = 0x9ECED7F8, .standard = true, .lighting_slot = 1, .mirror_view = true},
-    {.shader_hash = 0xB01BD600, .standard = true, .ao_slot = 4, .sky_slot = 5, .low_definition = true, .overlay_slot = 6, .overlay_sampler_slot = 8, .overlay_constants_slot = 4},
-    {.shader_hash = 0xB6DA03C5, .standard = true, .ao_slot = 4, .sky_slot = 5, .low_definition = true, .overlay_slot = 6, .overlay_sampler_slot = 8, .overlay_constants_slot = 4},
-    {.shader_hash = 0xC64DB947, .standard = true, .ao_slot = 4, .sky_slot = 5, .overlay_slot = 6, .overlay_sampler_slot = 8, .overlay_constants_slot = 4},
+    {.shader_hash = 0xB01BD600, .standard = true, .ao_slot = 4, .sky_slot = 5, .low_definition = true, .overlay_slot = 6, .overlay_sampler_slot = 8, .overlay_constants_slot = 4, .sun_map_slot = 8},
+    {.shader_hash = 0xB6DA03C5, .standard = true, .ao_slot = 4, .sky_slot = 5, .low_definition = true, .overlay_slot = 6, .overlay_sampler_slot = 8, .overlay_constants_slot = 4, .sun_map_slot = 8},
+    {.shader_hash = 0xC64DB947, .standard = true, .ao_slot = 4, .sky_slot = 5, .overlay_slot = 6, .overlay_sampler_slot = 8, .overlay_constants_slot = 4, .sun_map_slot = 8},
     {.shader_hash = 0xCA3AAE00, .standard = true, .lighting_slot = 1, .ao_slot = 4, .sky_slot = 5, .shadowless = true, .low_definition = true, .overlay_slot = 6, .overlay_sampler_slot = 7, .overlay_constants_slot = 3},
     {.shader_hash = 0xDCD5E5BA, .standard = true, .lighting_slot = 1, .low_definition = true, .mirror_view = true},
-    {.shader_hash = 0xE7BAB48E, .standard = true, .ao_slot = 4, .sky_slot = 5, .overlay_slot = 6, .overlay_sampler_slot = 8, .overlay_constants_slot = 4},
-    {.shader_hash = 0xFAD02810, .standard = true, .ao_slot = 5, .sky_slot = 6, .low_definition = true, .overlay_slot = 7, .overlay_sampler_slot = 8, .overlay_constants_slot = 4},
-    {.shader_hash = 0xFE8DFAA1, .standard = true, .ao_slot = 5, .sky_slot = 6, .overlay_slot = 7, .overlay_sampler_slot = 8, .overlay_constants_slot = 4},
+    {.shader_hash = 0xE7BAB48E, .standard = true, .ao_slot = 4, .sky_slot = 5, .overlay_slot = 6, .overlay_sampler_slot = 8, .overlay_constants_slot = 4, .sun_map_slot = 8},
+    {.shader_hash = 0xFAD02810, .standard = true, .ao_slot = 5, .sky_slot = 6, .low_definition = true, .overlay_slot = 7, .overlay_sampler_slot = 8, .overlay_constants_slot = 4, .sun_map_slot = 4},
+    {.shader_hash = 0xFE8DFAA1, .standard = true, .ao_slot = 5, .sky_slot = 6, .overlay_slot = 7, .overlay_sampler_slot = 8, .overlay_constants_slot = 4, .sun_map_slot = 4},
     {.shader_hash = 0x00D1F51E, .ao_slot = 4, .whole_light = true, .diffuse_rule = 1.f},
     {.shader_hash = 0x085807B8, .ao_slot = 4, .whole_light = true, .diffuse_rule = 1.f, .low_definition = true},
     {.shader_hash = 0x23E4B7D8, .ao_slot = 4, .whole_light = true, .diffuse_rule = 1.f, .low_definition = true},
@@ -1679,18 +1690,18 @@ constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {
     {.shader_hash = 0xD620D623, .ao_slot = 5, .whole_light = true, .diffuse_rule = 1.f, .low_definition = true},
     {.shader_hash = 0xDF104626, .ao_slot = 5, .whole_light = true, .diffuse_rule = 1.f},
     // The game's MSAA (*_ms; its G-buffer multisampled, the camera as the others').
-    {.shader_hash = 0x32539E8C, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .overlay_slot = 2, .overlay_sampler_slot = 4, .overlay_constants_slot = 4},  // slm_highdef
-    {.shader_hash = 0x54C48CB4, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .overlay_slot = 3, .overlay_sampler_slot = 4, .overlay_constants_slot = 4},  // slm_highdef
-    {.shader_hash = 0x60D325D6, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .low_definition = true, .overlay_slot = 2, .overlay_sampler_slot = 4, .overlay_constants_slot = 4},  // slm_lowdef
+    {.shader_hash = 0x32539E8C, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .overlay_slot = 2, .overlay_sampler_slot = 4, .overlay_constants_slot = 4, .sun_map_slot = 4},  // slm_highdef
+    {.shader_hash = 0x54C48CB4, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .overlay_slot = 3, .overlay_sampler_slot = 4, .overlay_constants_slot = 4, .sun_map_slot = 0},  // slm_highdef
+    {.shader_hash = 0x60D325D6, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .low_definition = true, .overlay_slot = 2, .overlay_sampler_slot = 4, .overlay_constants_slot = 4, .sun_map_slot = 4},  // slm_lowdef
     {.shader_hash = 0x66A4E910, .standard = true, .gbuffer_slot = 4, .camera_slot = 0, .lighting_slot = 1, .shadowless = true, .overlay_slot = 2, .overlay_sampler_slot = 3, .overlay_constants_slot = 3},  // slm_highdef
-    {.shader_hash = 0x7B036C94, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .low_definition = true, .overlay_slot = 3, .overlay_sampler_slot = 4, .overlay_constants_slot = 4},  // slm_lowdef
+    {.shader_hash = 0x7B036C94, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .low_definition = true, .overlay_slot = 3, .overlay_sampler_slot = 4, .overlay_constants_slot = 4, .sun_map_slot = 0},  // slm_lowdef
     {.shader_hash = 0xB3D8781B, .standard = true, .gbuffer_slot = 4, .camera_slot = 0, .lighting_slot = 1, .shadowless = true, .low_definition = true, .overlay_slot = 2, .overlay_sampler_slot = 3, .overlay_constants_slot = 3},  // slm_lowdef
-    {.shader_hash = 0xC7E46DDE, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .overlay_slot = 3, .overlay_sampler_slot = 4, .overlay_constants_slot = 4},  // slm_highdef
-    {.shader_hash = 0xCE8427DD, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .low_definition = true, .overlay_slot = 3, .overlay_sampler_slot = 4, .overlay_constants_slot = 4},  // slm_lowdef
-    {.shader_hash = 0xCF85CE09, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .low_definition = true, .overlay_slot = 3, .overlay_sampler_slot = 4, .overlay_constants_slot = 4},  // slm_lowdef
-    {.shader_hash = 0xDFCD4A25, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .overlay_slot = 3, .overlay_sampler_slot = 4, .overlay_constants_slot = 4},  // slm_highdef
-    {.shader_hash = 0xE86B51A4, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .low_definition = true, .overlay_slot = 2, .overlay_sampler_slot = 4, .overlay_constants_slot = 4},  // slm_lowdef
-    {.shader_hash = 0xEBFFED86, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .overlay_slot = 2, .overlay_sampler_slot = 4, .overlay_constants_slot = 4},  // slm_highdef
+    {.shader_hash = 0xC7E46DDE, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .overlay_slot = 3, .overlay_sampler_slot = 4, .overlay_constants_slot = 4, .sun_map_slot = 0},  // slm_highdef
+    {.shader_hash = 0xCE8427DD, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .low_definition = true, .overlay_slot = 3, .overlay_sampler_slot = 4, .overlay_constants_slot = 4, .sun_map_slot = 0},  // slm_lowdef
+    {.shader_hash = 0xCF85CE09, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .low_definition = true, .overlay_slot = 3, .overlay_sampler_slot = 4, .overlay_constants_slot = 4, .sun_map_slot = 0},  // slm_lowdef
+    {.shader_hash = 0xDFCD4A25, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .overlay_slot = 3, .overlay_sampler_slot = 4, .overlay_constants_slot = 4, .sun_map_slot = 0},  // slm_highdef
+    {.shader_hash = 0xE86B51A4, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .low_definition = true, .overlay_slot = 2, .overlay_sampler_slot = 4, .overlay_constants_slot = 4, .sun_map_slot = 4},  // slm_lowdef
+    {.shader_hash = 0xEBFFED86, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .overlay_slot = 2, .overlay_sampler_slot = 4, .overlay_constants_slot = 4, .sun_map_slot = 4},  // slm_highdef
     {.shader_hash = 0x0969A752, .gbuffer_slot = 1, .camera_slot = 0, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .diffuse_rule = 1.f},  // skinlm_highdef
     {.shader_hash = 0x0C1E6AE3, .gbuffer_slot = 2, .camera_slot = 0, .whole_light = true, .diffuse_rule = 1.f, .low_definition = true},  // skinlm_lowdef
     {.shader_hash = 0x1B03A9FA, .gbuffer_slot = 2, .camera_slot = 0, .whole_light = true, .diffuse_rule = 1.f, .low_definition = true},  // skinlm_lowdef
@@ -1811,20 +1822,23 @@ float lod_bias_trilinear_row = 0.f;
 // results (test/tw_engine_code). The 64-bit port: the engine plugin's game code row at the next start, through
 // attila64_plugin_link::MirrorRestartValues.
 float engine_code_row = 1.f;
-// Water Ray Reconstruction Guide (Experimental, 64-bit only; graphics_page.hpp's Ray Reconstruction rows): anti_aliasing.hpp
-// Settings::water_guide, a WATER_GUIDE_*.
-float water_guide_row = 0.f;
-// Picture Before Particles (64-bit only; the same rows): anti_aliasing.hpp Settings::color_before_transparency.
+// Picture Before Particles (64-bit only; graphics_page.hpp's Ray Reconstruction rows): anti_aliasing.hpp Settings::color_before_transparency.
 float color_before_row = 1.f;
+// Shine Detail (RTX Remix) (64-bit only; beside the row above): anti_aliasing.hpp Settings::shine_detail.
+float shine_detail_row = 0.f;
 // Motion Vector Precision (graphics_page.hpp): anti_aliasing.hpp Settings::motion_format, 0: R32G32_FLOAT (the default),
 // 1: R16G16_FLOAT.
 float motion_precision_row = 0.f;
 // Fast Soldier Vertices (64-bit only; object_motion.hpp SetFetchVertices): NVIDIA's form (Donut's useInputAssembler = false).
 float fetch_soldier_vertices_row = 1.f;
 
-// DLSS Sharpness on hdr_to_screen's output (anti_aliasing.hpp InstallSharpener).
+// DLSS / XeSS Sharpness on hdr_to_screen's output (anti_aliasing.hpp InstallSharpener).
 void SharpenFrame(ID3D11DeviceContext* native, ID3D11Texture2D* frame, float sharpness) {
-  twattila::nis_sharpen::Sharpen(native, frame, sharpness, shader_injection, {.linear = __nis_sharpen, .encoded = __nis_sharpen_sdr});
+  // NVIDIA's group size for the card: 128 threads on hers, 256 on any other [NV: NIS_Config.h:137-150 GetOptimalThreadGroupSize].
+  twattila::nis_sharpen::Sharpen(native, frame, sharpness, shader_injection,
+                                 twattila::dlaa_bridge::OnNvidia()
+                                     ? twattila::nis_sharpen::Shaders{.linear = __nis_sharpen, .encoded = __nis_sharpen_sdr}
+                                     : twattila::nis_sharpen::Shaders{.linear = __nis_sharpen_256, .encoded = __nis_sharpen_sdr_256});
 }
 // Faster Render Lists (on by default; graphics_page.hpp): engine_code.hpp's render list push site.
 float render_lists_row = 1.f;
@@ -2083,14 +2097,14 @@ constexpr auto HIT_VALUES = std::to_array<twattila::rt_material::ValuesShaders>(
 
 constexpr auto SCENE_SHADERS = WithTwins<19, &twattila::rt_scene::SceneShader::hash>(
     std::array<twattila::rt_scene::SceneShader, 44>{{
-    {.hash = 0x51FCE4CC, .capture_shader = __rt_capture_terrain_sm3, .terrain = true},
-    {.hash = 0x2FF76986, .capture_shader = __rt_capture_terrain_sm41, .terrain = true},
-    {.hash = 0x6ECB6C09, .capture_shader = __rt_capture_terrain_old_sm41, .terrain = true},
-    {.hash = 0x28399869, .capture_shader = __rt_capture_terrain_old_sm3, .terrain = true},
-    {.hash = 0x6A0D0455, .capture_shader = __rt_capture_terrain_custom_material_sm3, .terrain = true, .drawn_in_passes = true},
-    {.hash = 0xD8DA0B13, .capture_shader = __rt_capture_terrain_custom_material_sm41, .terrain = true, .drawn_in_passes = true},
-    {.hash = 0x829CDC4F, .capture_shader = __rt_capture_terrain_custom_sm41, .terrain = true, .drawn_in_passes = true},
-    {.hash = 0xF1C6020E, .capture_shader = __rt_capture_terrain_custom_sm3, .terrain = true, .drawn_in_passes = true},
+    {.hash = 0x51FCE4CC, .capture_shader = __rt_capture_terrain_sm3, .terrain = true, .follows_camera = true},
+    {.hash = 0x2FF76986, .capture_shader = __rt_capture_terrain_sm41, .terrain = true, .follows_camera = true},
+    {.hash = 0x6ECB6C09, .capture_shader = __rt_capture_terrain_old_sm41, .terrain = true, .follows_camera = true},
+    {.hash = 0x28399869, .capture_shader = __rt_capture_terrain_old_sm3, .terrain = true, .follows_camera = true},
+    {.hash = 0x6A0D0455, .capture_shader = __rt_capture_terrain_custom_material_sm3, .terrain = true, .drawn_in_passes = true, .follows_camera = true},
+    {.hash = 0xD8DA0B13, .capture_shader = __rt_capture_terrain_custom_material_sm41, .terrain = true, .drawn_in_passes = true, .follows_camera = true},
+    {.hash = 0x829CDC4F, .capture_shader = __rt_capture_terrain_custom_sm41, .terrain = true, .drawn_in_passes = true, .follows_camera = true},
+    {.hash = 0xF1C6020E, .capture_shader = __rt_capture_terrain_custom_sm3, .terrain = true, .drawn_in_passes = true, .follows_camera = true},
     {.hash = 0x347F3DD9, .capture_shader = __rt_capture_rigid_sm3, .rows_shader = __motion_record_rigid_sm3, .cut_out_shader = __rt_capture_rigid_cut_out_sm3, .thin_sheets_row = &rays_banner_light_row,
      .thin_sheets_pixel_shaders = FLAG_PIXEL_SHADERS},
     {.hash = 0xD830AD9B, .capture_shader = __rt_capture_rigid_sm41, .rows_shader = __motion_record_rigid_sm41, .cut_out_shader = __rt_capture_rigid_cut_out_sm41, .thin_sheets_row = &rays_banner_light_row,
@@ -2156,8 +2170,8 @@ constexpr auto SCENE_SHADERS = WithTwins<19, &twattila::rt_scene::SceneShader::h
     // Sprite soldiers: cards facing the sun, cut out by their diffuse map's alpha.
     // Each with its Shader Model 4.1 / 5 builds (E42AE09F; 398BD3DF, B2585ABA): the same instructions, only the version
     // token and dcl_globalFlags differ (tools/tw/attila_gaps/atg_cards_bytes.txt; no trace drew them: level B).
-    {.hash = 0x1B9E7692, .capture_shader = __rt_capture_imposter, .dynamic = true, .foliage = true, .sun_facing = true, .mask_limit = &twattila::rt_scene::SPRITE_SOLDIER_LIMIT},
-    {.hash = 0xE42AE09F, .capture_shader = __rt_capture_imposter, .dynamic = true, .foliage = true, .sun_facing = true, .mask_limit = &twattila::rt_scene::SPRITE_SOLDIER_LIMIT},
+    {.hash = 0x1B9E7692, .capture_shader = __rt_capture_imposter, .dynamic = true, .foliage = true, .sun_facing = true, .standing_cards = true, .mask_limit = &twattila::rt_scene::SPRITE_SOLDIER_LIMIT},
+    {.hash = 0xE42AE09F, .capture_shader = __rt_capture_imposter, .dynamic = true, .foliage = true, .sun_facing = true, .standing_cards = true, .mask_limit = &twattila::rt_scene::SPRITE_SOLDIER_LIMIT},
     // Far trees' billboards: the same, each showing the tree from the sun.
     {.hash = 0x4D50E1C7, .capture_shader = __rt_capture_billboard, .dynamic = true, .foliage = true, .sun_facing = true, .far_tree = true, .mask_slot = 1},
     {.hash = 0x398BD3DF, .capture_shader = __rt_capture_billboard, .dynamic = true, .foliage = true, .sun_facing = true, .far_tree = true, .mask_slot = 1},
@@ -2245,14 +2259,18 @@ constexpr auto OnCampaignDraw = []<typename Context>(Context&) -> renodx::utils:
 constexpr auto GRASS_FADE_SHADERS = WithTwins<13>(twattila::grass_fade::HASHES);
 
 // Modded Auto Exposure: the scene metered as the game's own luma pass is about to read it (the upscaler's result where that
-// runs before the tone mapper, the particles' layer in it).
+// runs before the tone mapper, the particles' layer in it). The same scene for the bloom's test switch (bloom_every_pixel.hpp).
 constexpr auto EXPOSURE_METER_SHADERS = WithTwins<0>(std::array<uint32_t, 1>{0x781681E4});
 constexpr auto OnExposureMeterDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
-  if (shader_injection.auto_exposure_highlight_protection == 0.f) return {};
+  if (shader_injection.auto_exposure_highlight_protection == 0.f && !twattila::bloom_every_pixel::asked) return {};
   auto* native = twattila::anti_aliasing::internal::ImmediateContext(command.cmd_list);
   if (native == nullptr) return {};
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> scene;
   native->PSGetShaderResources(0, 1, scene.GetAddressOf());
+  if (twattila::bloom_every_pixel::asked) {
+    twattila::bloom_every_pixel::Keep(native, scene);
+    if (shader_injection.auto_exposure_highlight_protection == 0.f) return {};
+  }
   // At 100% the slot holds what the game left there.
   Microsoft::WRL::ComPtr<ID3D11Buffer> share;
   if (twattila::view_share::internal::frame_share_x.load(std::memory_order_relaxed) != 0.f) {
@@ -2367,9 +2385,18 @@ constexpr auto OnGrassDumpDraw = []<typename Context>(Context& command) -> renod
   return {};
 };
 
-// Light Through Foliage: grass and leaves (SCENE_SHADERS), and the rigid objects drawn after them.
+// Light Through Foliage: grass and leaves (SCENE_SHADERS), and what the game draws after them. Not the rigid objects alone: with none
+// in view the frame had no copy of the foliage's depth and the row did nothing. Not the sky (0x96D6C288): the sun, whose shadows need the
+// copy, is drawn before it.
 constexpr std::array<uint32_t, 5> FOLIAGE_VERTEX_SHADERS = {0x46C616F0, 0x5B880546, 0xCABCB9D1, 0xF3741248, 0x01FA9CDE};
-constexpr std::array<uint32_t, 4> AFTER_FOLIAGE_VERTEX_SHADERS = {0x347F3DD9, 0xD830AD9B, 0xB06CB969, 0x10FE7EBC};
+constexpr auto AFTER_FOLIAGE_VERTEX_SHADERS = WithTwins<11>(std::array<uint32_t, 18>{
+    0x347F3DD9, 0xD830AD9B, 0xB06CB969, 0x10FE7EBC,  // rigid objects
+    0x4D50E1C7, 0x398BD3DF, 0xB2585ABA,              // far trees' cards (Shader Model 4, 4.1, 5)
+    0x1B9E7692, 0xE42AE09F,                          // sprite soldiers (4, 4.1)
+    0x8D0D26B9,                                      // ropes the CPU makes
+    0x5F9CD405, 0x0ECFE74C, 0xDAC80ECC, 0xC2AA8FDA,  // soldiers (4)
+    0xA691CFF4, 0x372628AB, 0xEA1AEB0E, 0x31B66A15,  // soldiers under the game's MSAA (4.1)
+});
 
 bool configured = false;
 bool attached = false;
@@ -2721,15 +2748,20 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       {.samples_per_quad = 4u >> static_cast<uint32_t>(twattila::feature_settings::ReflectionRays(shader_injection.ssr_rays, twattila::dlaa_bridge::bridge.reconstructing)),
        .denoise = ssr_denoiser != 0.f && !twattila::dlaa_bridge::bridge.reconstructing,
        .units_per_metre = shader_injection.units_per_metre});
+  twattila::battle_fog::Update(rt_sliders.reflection_fog != 0.f && reflection_method != twattila::ssr_nvidia::Method::GAME, shader_injection.fog_strength);
   // Ray Reconstruction's guide holds the roughness the reflections were blurred by [NV: RTXPT PrepareGuideBuffers.hlsl:44-50].
   rt_settings.screen_chain = reflection_method != twattila::ssr_nvidia::Method::GAME && !rt_settings.reflections && twattila::dlaa_bridge::bridge.reconstructing;
   rt_settings.reflection_squared_lobe = rt_settings.reflection_squared_lobe || rt_settings.screen_chain;
 #endif
   twattila::grass_fade::Update(shader_injection.grass_height_distance);
+  twattila::fog_layers::Update(shader_injection.fog_strength);
 #ifdef TWATTILA_HIT_MATERIALS
   twattila::rt_material::surfaces.grass_fade = (1.f / twattila::grass_fade::internal::height_distance) - 1.f;
   twattila::rt_material::surfaces.leaf_light = rt_sliders.leaf_light * 0.01f;
 #endif
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  shader_injection.reflection_occlusion = 1.f;  // whole wherever it is traced (rt_scene.hpp SettingsOf)
+#else
   // Path-Traced Reflection Occlusion: the specular occlusion traced for the reflections under Path-Traced Ambient (its own
   // row keeps it whole).
   // Not under whole reflections, whose rays bring what it stands for.
@@ -2737,6 +2769,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                                     && !(rt_settings.reflections && rt_settings.reflection_squared_lobe);
   rt_settings.specular_occlusion = rt_settings.specular_occlusion || reflections_occluded;
   shader_injection.reflection_occlusion = reflections_occluded ? path_reflection_occlusion : 1.f;
+#endif
   if constexpr (ATTILA64) {
     twattila::late_light::OnPresent();
   }
@@ -2761,15 +2794,14 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   aa_settings.frame_gamma = TW_FRAME_GAMMA;
   // t00 writes linear in every mode, SDR too (rrbi_ G0): every hdr_to_screen (t01-t08) encodes after it.
   aa_settings.linear_frame = true;
-  if (aa_settings.method != twattila::anti_aliasing::Method::DLAA || aa_settings.dlss_sharpness == 0.f) twattila::nis_sharpen::Release();
+  if (!twattila::anti_aliasing::HostSharpens(aa_settings.method) || aa_settings.dlss_sharpness == 0.f) twattila::nis_sharpen::Release();
   aa_settings.motion_format = (motion_precision_row == 0.f ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R16G16_FLOAT);
   if constexpr (ATTILA64) {
     twattila::object_motion::SetFetchVertices(fetch_soldier_vertices_row != 0.f);
     // Under water in the shared paths NVIDIA's alone: its share of the guide is taken out again for what the water mirrors (dlaa_helper/rr_psr.hlsl).
-    aa_settings.water_guide = rt_settings.reflections_unified
-                                  ? twattila::anti_aliasing::WATER_GUIDE_NVIDIA
-                                  : std::min(static_cast<uint32_t>(std::max(water_guide_row, 0.f)), twattila::anti_aliasing::WATER_GUIDE_WATER_ONLY);
+    aa_settings.water_guide = twattila::anti_aliasing::WATER_GUIDE_NVIDIA;
     aa_settings.color_before_transparency = color_before_row != 0.f;
+    aa_settings.shine_detail = shine_detail_row != 0.f;
     // The water is Ray Reconstruction's surface, with what shows through it, with and without its own rays.
     aa_settings.late_guides = true;
     // The water's own sun shadow (late_light.hpp): its textures in the bridge.
@@ -3349,9 +3381,24 @@ void ConfigureAddon() {
   // (attila64_plugin_link::FindTweaks), the audio memory ones written at the next start (its restart mirror).
   engine_tests = twattila::engine_tests::Attila();
   if constexpr (ATTILA64) {
-    // The port's tooltip where the 32-bit one does not hold (the 64-bit game has the room).
-    std::ranges::find(engine_tests, "AudioSoundFileMemory", &twattila::engine_tests::EngineTest::key)->tooltip =
-        "Memory for the loaded sound files. Restart the game. Game: 86 MB.";
+    // The port's tooltips where the shared ones do not hold: the 64-bit game has the room, and its own values are other ones.
+    const auto tooltip_of = [](const char* key) -> std::string& {
+      return std::ranges::find(engine_tests, key, &twattila::engine_tests::EngineTest::key)->tooltip;
+    };
+    tooltip_of("AudioSoundFileMemory") = "Memory for the loaded sound files. Restart the game. Game: 86 MB.";
+    tooltip_of("GraphicsSoftGrassDistance") = "Grass is drawn soft (blended) up to here, cut out beyond (thin blades vanish).\n"
+                                              "Heavier. Game: 25 or 15 m.";
+    tooltip_of("GraphicsSoftLeavesDistance") = "Tree leaves are drawn soft (blended) up to here, cut out beyond. Heavier. Game: 25 or 35 m.";
+    tooltip_of("GraphicsBigBuildingDetail") += " Only with Building Detail by Size on.";
+    tooltip_of("GraphicsFastSoldierCulling") += " On: Soldiers Out of View can't work.";
+    // What Game's is for each switch: the default of this game build, but for a value the game sets itself or does not have.
+    for (auto& test : engine_tests) {
+      if (!test.option.tweaks.front().three_way) continue;
+      for (const auto& entry : twattila::attila64_plugin::TWEAKS) {
+        if (entry.name != test.option.tweaks.front().name || entry.game_writes || entry.object == 0) continue;
+        test.tooltip += (entry.default_bits != 0 ? " Game: On." : " Game: Off.");
+      }
+    }
   }
   fast_soldier_culling =
       &std::ranges::find(engine_tests, "GraphicsFastSoldierCulling", &twattila::engine_tests::EngineTest::key)->option;
@@ -3612,11 +3659,12 @@ void ConfigureAddon() {
         .section = twattila::feature_settings::AA_SECTION,
         .tooltip = "The game's haze also lies over what water and armour reflect and over light that bounces.\n"
                    "With Sky Light at NVIDIA's also over the sky that lights the ground.\n"
-                   "Takes about 100 MB of video memory; nothing extra with ray-traced reflections on.",
+                   "About 100 MB of video memory when only the bounced light is ray-traced; else nothing extra.",
         .labels = {"Off", "On"},
-        .is_enabled = [] { return (rt_sliders.reflections != 0.f || rt_sliders.light_bounce != 0.f) && twattila::feature_settings::Upscaling(aa_sliders); },
+        .is_enabled = [] { return ((rt_sliders.reflections != 0.f || rt_sliders.light_bounce != 0.f) && twattila::feature_settings::Upscaling(aa_sliders)) || shader_injection.ssr_hierarchical != 0.f; },
     });
   }
+#if !defined(RENODX_TW_TRACED_GI_FORM)
   // Path-Traced Reflection Occlusion (on, ATN 2026-11-16 "if it is more correct, add it as on default but an extra slider"):
   // Path-Traced Ambient's AO is white, the game's reflections had no occlusion; ssr00 / ssr01 take the specular occlusion
   // at this strength (0: none, as the game, and nothing traced for it; test/tw_thrones_ssr part I).
@@ -3631,10 +3679,11 @@ void ConfigureAddon() {
       .max = 1.f,
       .format = "%.2f",
       .is_visible = [] {
-        return !(ATTILA64 && rt_sliders.reflections != 0.f) && twattila::rt_scene::PathsBringSky(rt_sliders) && rt_sliders.specular_occlusion == 0.f
+        return twattila::rt_scene::PathsBringSky(rt_sliders) && rt_sliders.specular_occlusion == 0.f
                && twattila::feature_settings::Upscaling(aa_sliders);
       },
   });
+#endif
   settings.insert(settings.end(), {
       new renodx::utils::settings::Setting{
           .key = "ssr_quality",
@@ -3964,7 +4013,7 @@ void ConfigureAddon() {
           .label = "Small Soldiers as Sprites (Experimental)",
           .section = "Graphics (Experimental)",
           .tooltip = "Soldiers turn into flat sprites once they are smaller on screen than Sprite Size, even within\n"
-                     "Unit Detail's distance. Lighter for the CPU in big battles.",
+                     "Unit Detail's distance. Lighter for the CPU in big battles. You mostly see it with Unit Detail turned up.",
           .labels = {"Off", "On"},
       },
       new renodx::utils::settings::Setting{
@@ -4262,27 +4311,6 @@ void ConfigureAddon() {
   // Ray Reconstruction's rows (shown while it is on, in the anti-aliasing's More Options).
   std::vector<renodx::utils::settings::Setting*> rr_inputs;
   if constexpr (ATTILA64) {
-    // Shown with Ray Reconstruction, as its other rows: only it reads the specular guide (dlaa_helper rr_d3d12's
-    // pInSpecularAlbedo). The helper's paths open the normals, diffuse albedo and roughness guides alone (rt_d3d12); the
-    // NRD and Ray Regeneration routes take no specular albedo.
-    // Its list (NVIDIA, Constant, Faded, Water Only) lost Faded: NVIDIA for it, Water Only one place further up.
-    twattila::graphics_page::MoveSavedPlaces("WaterRayReconstructionGuide", "WaterGuideRevision", {0.f, 1.f, 0.f, 2.f});
-    rr_inputs.push_back(new renodx::utils::settings::Setting{
-        .key = "WaterRayReconstructionGuide",
-        .binding = &water_guide_row,
-        .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-        .default_value = 0.f,
-        .label = "Water Ray Reconstruction Guide (Experimental)",
-        .tooltip = "How Ray Reconstruction treats the water, with and without ray-traced reflections.\n"
-                   "NVIDIA: stronger reflections at flat angles, the ground under clear water counted in. Constant: as strong at every angle.\n"
-                   "Water Only: NVIDIA without the ground under the water.",
-        .labels = {"NVIDIA", "Constant", "Water Only"},
-        // WATER_GUIDE_*: 2 was Faded, not used again.
-        .parse = [](float value) { return (value == 2.f ? static_cast<float>(twattila::anti_aliasing::WATER_GUIDE_WATER_ONLY) : value); },
-        .is_visible = [] {
-          return twattila::feature_settings::Reconstructing(aa_sliders) && !twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, 1.f).reflections_unified;
-        },
-    });
     rr_inputs.push_back(new renodx::utils::settings::Setting{
         .key = "RayReconstructionBeforeParticles",
         .binding = &color_before_row,
@@ -4293,12 +4321,50 @@ void ConfigureAddon() {
                    "Needs DLSS Input: Before Tone Mapping.",
         .labels = {"Off", "On"},
         .is_enabled = [] { return aa_sliders.dlss_input == 0.f; },
+        .is_visible = nullptr,  // the page's condition; a setting's own default is shown always
+    });
+    rr_inputs.push_back(new renodx::utils::settings::Setting{
+        .key = "RayReconstructionShineDetail",
+        .binding = &shine_detail_row,
+        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+        .default_value = 0.f,
+        .label = "Shine Detail (RTX Remix)",
+        .tooltip = "RTX Remix's own way to tell Ray Reconstruction how much a surface shines. In our test the edge between\n"
+                   "smooth and rough things got a little cleaner at 4K without upscaling, but fine patterns on metal came out wrong.",
+        .labels = {"Off", "On"},
+        .is_visible = nullptr,
+    });
+    // Before the page takes its rows: these two stand beside its other shadow rows, and wait for the plugin as they do.
+    settings.insert(std::ranges::find(settings, "GraphicsShadowMapSize", &renodx::utils::settings::Setting::key),
+                    new renodx::utils::settings::Setting{
+                        .key = "GraphicsSteadyShadowMaps",
+                        .binding = &steady_shadow_maps_row,
+                        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+                        .default_value = STEADY_SHADOW_MAPS_DEFAULT,
+                        .label = "Steady Shadow Maps",
+                        .section = "Graphics (Experimental)",
+                        .tooltip = "Shadow edges stay still while the camera moves. Shadows farther than about 50 m get softer and\n"
+                                   "start a little away from their objects: Shadow Map Size 8192 makes up for it, 2048 (until a\n"
+                                   "restart, or with the UI 4K mod) makes it stronger. In battles, without ray-traced shadows.",
+                        .labels = {"Off", "On"},
+                    });
+    settings.push_back(new renodx::utils::settings::Setting{
+        .key = "RayTracingSoldiersOutOfView",
+        .binding = &soldiers_out_of_view_row,
+        .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+        .default_value = twattila::soldier_reach::DEFAULT_PLACE,
+        .label = "Soldiers Out of View",
+        .section = "Graphics (Experimental)",
+        .tooltip = "Battles: soldiers up to this far outside the picture still cast shadows and show in reflections.\n"
+                   "Farther: heavier. In very big battles the distance shrinks by itself.",
+        .labels = {"Off", "50 m", "100 m", "200 m", "All"},
     });
   }
   // Graphics 1 of 2's layout (graphics_page.hpp), then Settings Mode's pages.
   twattila::graphics_page::Apply(&settings, {.aa = &aa_sliders, .sss = &sss_sliders, .rt = &rt_sliders, .ssao_mode = &shader_injection.ssao_mode,
                                              .light_bounce_strength = &shader_injection.light_bounce_strength,
-                                             .ssr_hierarchical = &shader_injection.ssr_hierarchical, .has_amd_reflections = ATTILA64,
+                                             .ssr_hierarchical = &shader_injection.ssr_hierarchical, .anti_lag = (ATTILA64 ? &twattila::anti_lag::row : nullptr),
+                                             .has_amd_reflections = ATTILA64,
                                              .smoke_strength = &smoke_map_sliders.strength, .smoke_quality = &smoke_map_sliders.quality,
                                              .lod_bias_trilinear = &lod_bias_trilinear_row, .rays_banner_light = &rays_banner_light_row,
                                              .rays_untraced_casters = &rays_untraced_casters_row,
@@ -4306,6 +4372,9 @@ void ConfigureAddon() {
                                              .rays_hit_materials = &twattila::rt_material::surfaces.row,
 #endif
                                              .rays_sheets_unselfed = &rt_sliders.sheets_unselfed,
+#if defined(TWATTILA_HIT_MATERIALS) && defined(TWATTILA_SMOOTH_EDGES_ROW)  // tests alone, until its form is chosen
+                                             .rays_smooth_edges = &rt_sliders.smooth_edges,
+#endif
                                              .engine_code = &engine_code_row, .rr_inputs = rr_inputs,
                                              .hud_layer = (ATTILA64 ? &aa_sliders.hud_layer : nullptr),
                                              .fetch_soldier_vertices = (ATTILA64 ? &fetch_soldier_vertices_row : nullptr),
@@ -4320,6 +4389,7 @@ void ConfigureAddon() {
                                              .quality_levels = ATTILA64,
                                              .texts = &PAGE_TEXTS,
                                              .has_dlss_auto = true, .has_dlss_input = ATTILA64, .has_dlss_sharpness = true,
+                                             .sprites_every_ray = ATTILA64,
                                              .water_caustics_preset = WATER_CAUSTICS_DEFAULT});
   if constexpr (ATTILA64) {
     namespace plugin = twattila::attila64_plugin;
@@ -4379,30 +4449,6 @@ void ConfigureAddon() {
                         .tint = RESTART_TINT,
                         .is_visible = [] { return twattila::attila64_plugin_link::ValuesPending(); },
                     });
-    settings.insert(std::ranges::find(settings, "GraphicsShadowMapSize", &renodx::utils::settings::Setting::key),
-                    new renodx::utils::settings::Setting{
-                        .key = "GraphicsSteadyShadowMaps",
-                        .binding = &steady_shadow_maps_row,
-                        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-                        .default_value = STEADY_SHADOW_MAPS_DEFAULT,
-                        .label = "Steady Shadow Maps",
-                        .section = "Graphics (Experimental)",
-                        .tooltip = "Shadow edges stay still while the camera moves. Shadows farther than about 50 m get softer and\n"
-                                   "start a little away from their objects: Shadow Map Size 8192 makes up for it, 2048 (until a\n"
-                                   "restart, or with the UI 4K mod) makes it stronger. In battles, without ray-traced shadows.",
-                        .labels = {"Off", "On"},
-                    });
-    settings.push_back(new renodx::utils::settings::Setting{
-        .key = "RayTracingSoldiersOutOfView",
-        .binding = &soldiers_out_of_view_row,
-        .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-        .default_value = twattila::soldier_reach::DEFAULT_PLACE,
-        .label = "Soldiers Out of View",
-        .section = "Graphics (Experimental)",
-        .tooltip = "Battles: soldiers up to this far outside the picture still cast shadows and show in reflections.\n"
-                   "Farther: heavier. In very big battles the distance shrinks by itself.",
-        .labels = {"Off", "50 m", "100 m", "200 m", "All"},
-    });
     // Shadow Map Size's restart note, right after its row and in its section (the plugin patches the sizes at the next
     // start): while the row shows.
     const auto shadow_map_row = std::ranges::find(settings, "GraphicsShadowMapSize", &renodx::utils::settings::Setting::key);
@@ -5526,9 +5572,11 @@ bool AttachAddon() {
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::anti_aliasing::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::nis_sharpen::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::scene_exposure::OnDestroyDevice);
+  reshade::register_event<reshade::addon_event::destroy_device>(twattila::bloom_every_pixel::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::rt_scene::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::ssr_hiz::OnDestroyDevice);
 #if defined(RENODX_TW_TRACED_GI_FORM)
+  twattila::battle_fog::Install(twattila::rt_scene::FOG_SHADERS, __rt_fog_numbers);
   twattila::ssr_nvidia::Install();
 #endif
   if constexpr (ATTILA64) {
@@ -5538,6 +5586,9 @@ bool AttachAddon() {
     twattila::anti_aliasing::last_guides_shader = __aa_rr_guides_last;
   }
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::grass_fade::OnDestroyDevice);
+  if constexpr (ATTILA64) {
+    reshade::register_event<reshade::addon_event::destroy_device>(twattila::fog_layers::OnDestroyDevice);
+  }
 
   // Rows saved at an old default (a preset saves every row, hidden ones too), each cleared once. 1 (before v149): NRD when
   // Ray Reconstruction is off, the banners' light and colour on. 2 (the render_mt defaults): the rows whose default changed
@@ -5551,7 +5602,7 @@ bool AttachAddon() {
   // hidden). 9, Rarer Objects in the Rays On. 10, Back-Face Rejection on, by the planes (its line after 9's: ClearSavedRows
   // raises the revision it tests). 13, NVIDIA's forms as defaults (11 and 12 were never used). 14, Torch and Fire Shadow Softness
   // saved at its old default, 0.25 m: 0.04 since; any other value is a choice and stays. 17, Torch Light in Path-Traced GI on (15
-  // and 16 were never used). 18, Ray-Traced Specular Occlusion off, which the whole reflections replace. 19, Torch Light at Real.
+  // and 16 were never used). 18 is gone (ReflectionOcclusionRevision clears its key). 19, Torch Light at Real.
   // A later port default change takes the next number, its line after the last one's: a lower number
   // after a higher one never runs. The battle rows measured in the game (R-1542) count under a key of
   // their own, BattleRowsRevision, by the same rule: 1, the first three on; 2, Soldier Pack on Several Cores, Early Soldier Sort
@@ -5619,7 +5670,7 @@ bool AttachAddon() {
           return value == old_value;
         };
         for (const auto& [key, old_value] : {std::pair{"RayTracedSharc", 0.f}, std::pair{"RayTracedSharcDetail", 0.f},
-                                             std::pair{"RayTracedPathSkyApart", 1.f}, std::pair{"RayTracedLightBounceRays", 4.f}}) {
+                                             std::pair{"RayTracedLightBounceRays", 4.f}}) {
           if (at_old(key, old_value)) {
             reshade::set_config_value(nullptr, preset.c_str(), key, static_cast<const char*>(nullptr));
           }
@@ -5648,18 +5699,20 @@ bool AttachAddon() {
       float saved = 0.f;
       return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedPathTorchLight", saved) && saved != 0.f;
     });
-    // On in every ray-traced preset until the rays reflected whole: nobody's own choice can be told from it.
-    twattila::graphics_page::ClearSavedRows(18, {"RayTracedSpecularOcclusion"}, "Attila64SettingsRevision", [](const std::string& preset) {
-      float saved = 0.f;
-      return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedSpecularOcclusion", saved) && saved != 1.f;
-    });
-    // A saved Game's Look is the old default's, as 17's.
+    // A saved Game's Look is the old default's, as 17's. (18 stood here: Ray-Traced Specular Occlusion, now ReflectionOcclusionRevision.)
     twattila::graphics_page::ClearSavedRows(19, {"RayTracedTorchLight"}, "Attila64SettingsRevision", [](const std::string& preset) {
       float saved = 0.f;
       return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedTorchLight", saved) && saved != 1.f;
     });
     // Light Through Leaves was a hidden Off / On that nothing read: whatever is saved is no choice of the player's.
     twattila::graphics_page::ClearSavedRows(1, {"RayTracedLeafLight"}, "LeafLightRevision");
+    // On by default since NVIDIA's torch light runs on every card: a saved Off is the old default's.
+    twattila::graphics_page::ClearSavedRows(1, {"RayTracedTorchDi"}, "TorchLightRevision", [](const std::string& preset) {
+      float saved = 0.f;
+      return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedTorchDi", saved) && saved != 0.f;
+    });
+    // The reflections' occlusion has no setting any more: nothing reads what either row saved.
+    twattila::graphics_page::ClearSavedRows(1, {"RayTracedSpecularOcclusion", "PathTracedReflectionOcclusion"}, "ReflectionOcclusionRevision");
     // On by default since they were measured in the game (R-1542): a saved Off is the old default's, cleared once under a
     // revision of its own (no other row's to wait for).
     twattila::graphics_page::ClearSavedRows(1, {"SoldiersAhead", "CachedParticleCount", "StepPiecesFirst"}, "BattleRowsRevision");
@@ -5717,6 +5770,11 @@ bool AttachAddon() {
   reshade::register_event<reshade::addon_event::present>(twattila::rt_scene::OnPresentAddressSpace);
 #endif
 
+  if constexpr (ATTILA64) {
+    // The first of all patches of the game's shaders and of all hooks at their draws: the others stand on it, and the second draws they make have
+    // the strength too.
+    twattila::fog_layers::Install();
+  }
   // Before every other hook of the sun draws, and before the replacements (ao_at_sun.hpp Install).
   twattila::ao_at_sun::Install({.game_passes = GAME_AO_PASSES, .pass = &AO_AT_SUN_DRAW}, LIGHT_BOUNCE_DRAWS);
   renodx::mods::shader::Use(DLL_PROCESS_ATTACH, custom_shaders, &shader_injection);
@@ -5776,6 +5834,14 @@ bool AttachAddon() {
   twattila::screen_space_shadows::share_above_one = true;
 #endif
   twattila::screen_space_shadows::Install(LIGHT_BOUNCE_DRAWS);
+  if constexpr (ATTILA64) {
+    // Behind the hook that binds the mask at t49: what the sun draw reads of the shade, for the light on the waters' beds.
+    for (const auto& draw : LIGHT_BOUNCE_DRAWS) {
+      if (!draw.standard || draw.mirror_view) continue;
+      renodx::utils::command_action::Register(
+          twattila::water_light::OnSunDraw, {.shader_hash = draw.shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW}, &draw);
+    }
+  }
   twattila::screen_space_shadows::InstallFoliage(FOLIAGE_VERTEX_SHADERS, AFTER_FOLIAGE_VERTEX_SHADERS);
   // The G-buffer's colour squared (gamma 2).
   twattila::screen_space_shadows::InstallThin(THIN_SHADERS, 2.f);
@@ -5861,6 +5927,7 @@ bool AttachAddon() {
     host.fog_numbers = __rt_fog_numbers;  // the battle fog's numbers for the helper
     host.fog_strength = &shader_injection.fog_strength;
     host.fog_march = true;
+    host.ground_colour = __rt_ground;
   }
   // aa_rr_guides' roughness: the traced lobe's linear roughness (R-2033).
   host.lobe_roughness_guide = true;
@@ -5872,7 +5939,6 @@ bool AttachAddon() {
   // own 25 m a unit (its sea's absorption against a battle's), and this map's trees stand at 0.04 to 0.055 units a metre (drawn
   // at 0.4 of their model). Its buildings and wonders stand at 0.012 to 0.017 (0.42 and 0.4 of their models).
   host.campaign_metre = 0.04f;
-  host.ground_lifted = true;
   host.sun_ao_whole_view = true;
 #ifdef TWATTILA_HIT_MATERIALS
   host.sea_floor_pixel_shaders = twattila::rt_terrain::SEA_FLOOR;
@@ -5963,6 +6029,10 @@ bool AttachAddon() {
   twattila::screen_space_shadows::PatchForwardShadows(twattila::rt_scene::PARTICLE_SHADOW_READERS);
   twattila::rt_scene::InstallShadowReaders(twattila::rt_scene::PARTICLE_SHADOW_READERS);
   twattila::rt_scene::InstallShadowReaders(twattila::rt_scene::PARTICLE_BUILD_READERS);
+  // Each effect's own VFX Brightness slider, told by its picture.
+  twattila::effect_sheets::Install(std::span(twattila::rt_scene::LIT_PARTICLE_PIXEL_SHADERS), [] {
+    return shader_injection.vfxweather != shader_injection.vfxbasebrightness || shader_injection.vfxsnow != shader_injection.vfxbasebrightness;
+  });
   if constexpr (ATTILA64) {
     // After the readers' own hook, which also serves surface shaders.
     twattila::rt_scene::InstallSmokeLight(twattila::rt_scene::PARTICLE_SHADOW_READERS);
@@ -6126,7 +6196,15 @@ bool AttachAddon() {
   twattila::rt_scene::SetFogSmoke(&twattila::smoke_map::MakeForFog);
   twattila::rt_scene::SetSmokeDimmed(&twattila::smoke_map::Dimmed);
   // After the smoke's capture on the same draws (it sees the game's targets and camera).
-  twattila::particle_layer::Install(twattila::rt_scene::PARTICLE_VERTEX_SHADER_HASHES, PARTICLE_LAYER_READERS);
+  static constexpr auto PARTICLE_PICTURES = [] {
+    std::array<twattila::particle_layer::PixelShaderSlots, twattila::rt_scene::LIT_PARTICLE_PIXEL_SHADERS.size()> slots = {};
+    std::ranges::transform(twattila::rt_scene::LIT_PARTICLE_PIXEL_SHADERS, slots.begin(), [](const auto& shader) {
+      return twattila::particle_layer::PixelShaderSlots{.hash = shader.hash, .diffuse = shader.diffuse, .constants = shader.constants};
+    });
+    return slots;
+  }();
+  twattila::particle_layer::Install(twattila::rt_scene::PARTICLE_VERTEX_SHADER_HASHES, PARTICLE_LAYER_READERS,
+                                    {.pictures = PARTICLE_PICTURES, .small_shader = __particle_small});
   if constexpr (ATTILA64) {
     // FSR's masks for the lit particles. Not the particles' overlay (B7F72E2D, AC4F3EC6, BEFF28E2), distortion, shadow and wireframe
     // passes, the borders and the fire arcs: they write no cover, and what reaches the lit scene shows in the picture before particles.
@@ -6147,6 +6225,7 @@ bool AttachAddon() {
     renodx::utils::command_action::Register(
         OnExposurePointsDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   }
+  twattila::bloom_every_pixel::Install();
   twattila::anti_aliasing::InstallSharpener(&SharpenFrame);
 
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::water_effects::OnDestroyDevice);
@@ -6155,6 +6234,7 @@ bool AttachAddon() {
     reshade::register_event<reshade::addon_event::destroy_device>(twattila::water_builds::OnDestroyDevice);
   }
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::particle_layer::OnDestroyDevice);
+  reshade::register_event<reshade::addon_event::destroy_device>(twattila::effect_sheets::OnDestroyDevice);
   twattila::device_loss::InstallLast();
 
   attached = true;
@@ -6179,12 +6259,14 @@ void DetachAddon() {
   twattila::borrowed_ground::Uninstall();
 #endif
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::particle_layer::OnDestroyDevice);
+  reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::effect_sheets::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::water_effects::OnDestroyDevice);
   if constexpr (ATTILA64) {
     reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::water_light::OnDestroyDevice);
     reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::water_builds::OnDestroyDevice);
   }
   twattila::particle_layer::Uninstall();
+  twattila::effect_sheets::Uninstall();
   reshade::unregister_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
   reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
   reshade::unregister_event<reshade::addon_event::present>(OnPresent);
@@ -6217,12 +6299,17 @@ void DetachAddon() {
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::anti_aliasing::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::nis_sharpen::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::scene_exposure::OnDestroyDevice);
+  reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::bloom_every_pixel::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::rt_scene::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::ssr_hiz::OnDestroyDevice);
 #if defined(RENODX_TW_TRACED_GI_FORM)
   twattila::ssr_nvidia::Uninstall();
+  twattila::battle_fog::Uninstall();
 #endif
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::grass_fade::OnDestroyDevice);
+  if constexpr (ATTILA64) {
+    reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::fog_layers::OnDestroyDevice);
+  }
   twattila::engine_tests::StopAtStart(&at_start_stop);
   if constexpr (ATTILA64) {
     // The next image makes its own cells: only the game's memory is kept for it.
@@ -6271,6 +6358,7 @@ void DetachAddon() {
   renodx::utils::command_action::Unregister(twattila::water_effects::OnWaterDraw);
   if constexpr (ATTILA64) {
     renodx::utils::command_action::Unregister(twattila::water_light::OnWaterLightDraw);
+    renodx::utils::command_action::Unregister(twattila::water_light::OnSunDraw);
     renodx::utils::command_action::Unregister(twattila::water_effects::OnWaterBed);
     renodx::utils::command_action::Unregister(twattila::anti_aliasing::OnLateDepthDraw);
   }
@@ -6282,6 +6370,7 @@ void DetachAddon() {
   renodx::utils::command_action::Unregister(twattila::material_id::OnMarkedDraw);
 #endif
   twattila::scene_exposure::Release();
+  twattila::bloom_every_pixel::Uninstall();
   twattila::anti_aliasing::Uninstall();
   twattila::nis_sharpen::Release();
   if constexpr (ATTILA64) {
@@ -6291,6 +6380,9 @@ void DetachAddon() {
   twattila::screen_space_shadows::Uninstall();
   renodx::utils::pipeline::UnregisterOnCreateCallback(twattila::water_effects::OnCreateWater);
   twattila::grass_fade::Uninstall();
+  if constexpr (ATTILA64) {
+    twattila::fog_layers::Uninstall();
+  }
   if constexpr (ATTILA64) {
     twattila::ui_limit::Uninstall();
   }

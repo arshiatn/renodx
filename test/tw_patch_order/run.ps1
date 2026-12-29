@@ -1,8 +1,8 @@
 # The order of the shader patches (tests.cpp): every pixel shader of the seven Total War games with a render scale, created through
 # the add-on's create callbacks. games.h holds each add-on's own tables and its own install lines in their order, cut out of its
 # addon.cpp. Two builds: this tree's (every game must pass) and `old`, whose view_share.hpp (clang's file overlay)
-# takes the patched bytes' hash as before (the planted fault: every game but Attila must fail). Then the two builds' last bytes: in
-# Attila none differs, in the others the shaders with a region row behind the shadows' patch and the waters that Water Caustics now
+# takes the patched bytes' hash as before (the planted fault: every game must fail). Then the two builds' last bytes: in
+# Attila the three battle rivers with Fog Strength and a row of the render scale differ, in the others the shaders with a region row behind the shadows' patch and the waters that Water Caustics now
 # finds, no other. No card, no ticket. Needs a twattila.include with the add-on's embedded shaders (-Embed: another tree's).
 # -Step build: the compile alone (under the build queue); -Step run: the test alone, compiled before; -Step syntax: tests.cpp's
 # syntax alone; -Step header: games.h and the old headers alone; all (the default): build and run. -Out: the build folder (test programs only in the maintainer's excluded folders).
@@ -19,7 +19,7 @@ $testRoot = Join-Path $repairRoot 'test\tw_patch_order'
 $external = Join-Path $repairRoot 'external'
 if ($Embed -eq '') { $Embed = Join-Path $repairRoot 'build\twattila.include' }
 # The shaders whose bytes the cure changes: the rows behind the shadows' patch, and Water Caustics' waters.
-$changed = [ordered]@{ twattila = 0; twrome2 = 32 + 7; twthronesofbritannia = 26; twwarhammer = 19 + 1; twwarhammer2 = 31; twtroy = 12; twpharaohdynasties = 12 }
+$changed = [ordered]@{ twattila = 3; twrome2 = 32 + 7; twthronesofbritannia = 26; twwarhammer = 19 + 1; twwarhammer2 = 31; twtroy = 12; twpharaohdynasties = 12 }
 if ($Step -ne 'run') {
   New-Item -ItemType Directory -Force -Path $Out | Out-Null
   # The first text of $pattern in $text, for a table, a constant or a span an add-on may have or not.
@@ -46,7 +46,7 @@ if ($Step -ne 'run') {
     }
     $whole = $(if ($text.Contains('twattila::view_share::WHOLE_TEXTURES,')) { 'twattila::view_share::WHOLE_TEXTURES' } else { '{}' })
     $header += "inline void Install() {`n"
-    $steps = [regex]::Matches($text, '(?m)^ +(?:twattila::screen_space_shadows::(?:sun_colour_register = \d+;|Install\(LIGHT_BOUNCE_DRAWS\);|PatchForwardShadows\((?:SHADOW_READER_SHADERS|twattila::rt_scene::PARTICLE_SHADOW_READERS)[^\n;]*\);)|' +
+    $steps = [regex]::Matches($text, '(?m)^ +(?:twattila::fog_layers::Install\(\);|twattila::screen_space_shadows::(?:sun_colour_register = \d+;|Install\(LIGHT_BOUNCE_DRAWS\);|PatchForwardShadows\((?:SHADOW_READER_SHADERS|twattila::rt_scene::PARTICLE_SHADOW_READERS)[^\n;]*\);)|' +
              'twattila::view_share::Set(?:ViewportChains|TargetSizes)\([^\n;]*\);|twattila::anti_aliasing::Install\(LIGHT_BOUNCE_DRAWS|twattila::water_effects::water_shaders = WATER_SHADERS;|' +
              'renodx::utils::pipeline::RegisterOnCreateCallback\(twattila::water_effects::OnCreateWater\);|twattila::forward_shadows::Install\(\);)')
     $lines = @($steps | ForEach-Object { $_.Value.Trim() })
@@ -66,14 +66,25 @@ if ($Step -ne 'run') {
   $viewShare = Join-Path $repairRoot 'src\games\twattila\view_share.hpp'
   $cure = '(known != runtime.repatched.end() ? known->second : renodx::utils::hash::ComputeCRC32(code.data(), code.size()))'
   Write-ChangedText $viewShare (Join-Path $Out 'old_view_share.hpp') $cure 'renodx::utils::hash::ComputeCRC32(code.data(), code.size())'
+  # `unnamed`: Fog Strength's code is not handed on by the game's hash.
+  $fogLayers = Join-Path $repairRoot 'src\games\twattila\fog_layers.hpp'
+  Write-ChangedText $fogLayers (Join-Path $Out 'unnamed_fog_layers.hpp') 'view_share::Repatched(desc->code, after.data(), hash);' ''
+  # `kept_ahead`: Fog Strength behind the surface's copy of the fog's share.
+  Write-ChangedText $fogLayers (Join-Path $Out 'kept_ahead_fog_layers.hpp') '      behind = end;' ("      behind = end;`n      for (size_t next = end, step = 0; step < 2; ++step) {`n" +
+    "        const bool copy = (tokens[next] & 0x7FF) == dxbc::OP_MOV;`n        next += dxbc::Length(tokens, next);`n        if (copy) behind = next;`n      }")
+  # `by_patched`: the surface asked of the bytes with Fog Strength.
+  $shadows = Join-Path $repairRoot 'src\games\twattila\screen_space_shadows.hpp'
+  Write-ChangedText $shadows (Join-Path $Out 'by_patched_screen_space_shadows.hpp') 'const auto games = fog_layers::CodeBefore(code);' 'const auto games = code;'
   if ($Step -eq 'header') { return }
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
   Set-Location -LiteralPath $Out
-  $builds = $(if ($Step -eq 'syntax') { @('new') } else { @('new', 'old') })
+  $builds = $(if ($Step -eq 'syntax') { @('new') } else { @('new', 'old', 'unnamed', 'kept_ahead', 'by_patched') })
   foreach ($build in $builds) {
     $flags = @('--target=x86_64-pc-windows-msvc', '/nologo', '/std:c++20', '/EHsc', '/O2', '/MT', '/bigobj', '/DNOMINMAX', '/DWIN32=1', '-Wno-deprecated-declarations')
     if ($build -eq 'old') { $flags += Get-OverlayWords $viewShare (Join-Path $Out 'old_view_share.hpp') }
+    if ($build -in 'unnamed', 'kept_ahead') { $flags += Get-OverlayWords $fogLayers (Join-Path $Out "${build}_fog_layers.hpp") }
+    if ($build -eq 'by_patched') { $flags += Get-OverlayWords $shadows (Join-Path $Out 'by_patched_screen_space_shadows.hpp') }
     $flags += Get-TreePart $Embed
     $flags += "/I$repairRoot", "/I$Out", "/I$Embed", "/I$external\reshade", "/I$external\frozen\include", "/I$external\Detours\include", "/I$external\gtl\include", "$testRoot\tests.cpp"
     if ($Step -eq 'syntax') {
@@ -102,10 +113,14 @@ foreach ($game in $changed.Keys) {
   foreach ($build in 'new', 'old') {
     $file = Join-Path $Out "bytes_${game}_$build.txt"
     $log = Join-Path $Out "log_${game}_$build.txt"
+    if ($game -eq 'twattila') {
+      $said = @(& (Join-Path $Out "patch_order_$build.exe") 'twattila-no_fog' $file @folders)
+      if ($LASTEXITCODE -ne 0) { $said; $failed += "twattila without Fog Strength, $build build: exit $LASTEXITCODE" }
+    }
     & (Join-Path $Out "patch_order_$build.exe") $game $file @folders | Out-File $log -Encoding utf8
     $code = $LASTEXITCODE
     # The new build passes; the old one's red is a failed row (1), not a crash or a run without a shader.
-    $wanted = $(if ($build -eq 'new' -or $game -eq 'twattila') { 0 } else { 1 })
+    $wanted = $(if ($build -eq 'new') { 0 } else { 1 })
     if ($code -ne $wanted) { $failed += "$game, $build build: exit $code instead of $wanted" }
     if ($build -eq 'new') {
       Get-Content -LiteralPath $log
@@ -118,6 +133,15 @@ foreach ($game in $changed.Keys) {
   $differ = @($bytes['new'] | Where-Object { -not $before.Contains($_) }).Count
   "$game`: $($bytes['new'].Count) shaders, $differ with other bytes than before (bar $($changed[$game]))"
   if ($bytes['new'].Count -eq 0 -or $bytes['new'].Count -ne $bytes['old'].Count -or $differ -ne $changed[$game]) { $failed += "$game, the changed shaders" }
+}
+# Fog Strength's four planted faults: each red, at its own line.
+$file = Join-Path $Out 'bytes_twattila_new.txt'
+$folders = "$Dumps\dump_shader_twattila_pack\cso", "$Packs\twattila\cso", "$Packs\twattila_tdd\cso"
+foreach ($fault in @{ Exe = 'new'; Game = 'twattila-fog_last'; Line = 'dark copy without Fog Strength' }, @{ Exe = 'unnamed'; Game = 'twattila'; Line = 'no longer known by the game''s hash' },
+                  @{ Exe = 'kept_ahead'; Game = 'twattila'; Line = 'dark copy without the fog''s share' }, @{ Exe = 'by_patched'; Game = 'twattila'; Line = 'dark copy without the fog''s share' }) {
+  Copy-Item -LiteralPath "$file.takes" -Destination (Join-Path $Out 'bytes_planted.txt.takes') -Force
+  $said = @(& (Join-Path $Out "patch_order_$($fault.Exe).exe") $fault.Game (Join-Path $Out 'bytes_planted.txt') @folders)
+  if ($LASTEXITCODE -eq 1 -and $said -match "^FAIL: .*$($fault.Line)") { "caught: $($fault.Game) by $($fault.Exe): $(@($said -match "^FAIL: .*$($fault.Line)")[0])" } else { $failed += "not caught: $($fault.Game) by $($fault.Exe)" }
 }
 if ($failed.Count -ne 0) { throw "patch order test failed ($($failed -join '; '))" }
 'PATCH ORDER ALL PASSED'

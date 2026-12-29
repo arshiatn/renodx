@@ -74,11 +74,21 @@ static const uint MUTANT_F0 = 3u;
 static const uint MUTANT_FIRE = 4u;  // D6
 static const uint MUTANT_HALF_FIRE = 5u;
 static const uint MUTANT_LEVELS = 6u;  // D8
+static const uint MUTANT_MATTE = 7u;   // D4b: `base` holds the unified's matte colour
+static const uint MUTANT_MATTE_BY_F0 = 8u;
+static const uint MUTANT_SKIN_DIELECTRIC = 9u;  // D4
+static const uint MUTANT_SKIN_LESS = 10u;
+static const uint MUTANT_GRASS_LEGACY = 11u;
+static const uint MUTANT_SECOND_AT_FIRST_UV = 12u;  // the second colour map: at the first UV,
+static const uint MUTANT_SECOND_LAST = 13u;         // behind the fire and the snow,
+static const uint MUTANT_SECOND_SRGB = 14u;         // read as an sRGB one
 
 static uint decode_pass = 0u;
 // D6's: the second decode is without the glow, the fire map's x; and where the first one read the fire first.
 static bool no_glow = false;
 static float2 fire_uv = -1.f;
+static float2 first_uv = 0.f;
+static float3 second_colour = 1.f;
 // D8's: what each of three decodes read, xy where, z at which level.
 static const uint READS = 32u;
 static uint reads = 0u;
@@ -94,6 +104,8 @@ float4 TestInputs::Sample(uint map, float3 place, float unit_level) {
   if ((missing & 0xFFu) == map + 1u) {
     return ((missing & 0x200u) != 0u) ? 0.f : MaterialMissing(map, (missing & 0x100u) == 0u, float3(0.2f, 0.3f, 0.4f));
   }
+  const bool second = map == MATERIAL_MAP_SECOND_COLOUR;
+  if (second && mutant == MUTANT_SECOND_AT_FIRST_UV) place.xy = first_uv;
   uint slice = map + map_shift;
   if (map == MATERIAL_MAP_DECAL_DIFFUSES) slice = 38u + uint(round(place.z)) + map_shift;
   if (map == MATERIAL_MAP_DECAL_NORMALS) slice = 54u + uint(round(place.z)) + map_shift;
@@ -102,6 +114,11 @@ float4 TestInputs::Sample(uint map, float3 place, float unit_level) {
     if (fire_uv.x == -1.f) fire_uv = place.xy;
     if (no_glow) texel.x = 0.f;
   }
+  if (second && mutant == MUTANT_SECOND_LAST) {
+    second_colour = texel.rgb;
+    texel = 1.f;
+  }
+  if (second && mutant == MUTANT_SECOND_SRGB) texel.rgb = (texel.rgb <= 0.04045f) ? texel.rgb / 12.92f : pow((texel.rgb + 0.055f) / 1.055f, 2.4f);
   return texel;
 }
 
@@ -167,6 +184,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float3 weights = float3(1.f - along.x - along.y, along);
   const uint kind = form & MATERIAL_KIND;
   MaterialPoint hit = MaterialUnpack(form, words, weights, weights.x * corners[0].xyz + weights.y * corners[1].xyz + weights.z * corners[2].xyz);
+  first_uv = hit.uv.xy;
   if (mutant == MUTANT_BITANGENT) {
     const float3 made = cross(hit.normal, hit.across);
     hit.along = made * (dot(made, hit.along) < 0.f ? -1.f : 1.f);
@@ -187,6 +205,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   if (levels) {
     if (kind == MATERIAL_KIND_BLEND) hit.colour.w = 0.f;
     hit.level = log2(STEPS.x);
+    hit.leaf_level = hit.level;
     hit.second_level = log2(STEPS.y);
     hit.world_level = log2(STEPS.z);
   }
@@ -200,7 +219,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (levels) {
       const float2 to = float2(decode_pass == 1u ? 1.f : 0.f, decode_pass == 2u ? 1.f : 0.f);
       at.uv.xy += STEPS.x * to;
-      if ((form & MATERIAL_TILED_DIRT) != 0u) at.uv.zw += STEPS.y * to;
+      if ((form & (MATERIAL_TILED_DIRT | MATERIAL_SECOND_COLOUR)) != 0u) at.uv.zw += STEPS.y * to;
       at.place.xz += STEPS.z * to;
     }
     no_glow = fire && decode_pass == 1u;
@@ -238,12 +257,21 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
   } else {
     if (mutant == MUTANT_REFLECTANCE) decoded.reflectance = 1.f;
-    const MaterialSurface surface = MaterialSurfaceOf(form, decoded);
+    if (mutant == MUTANT_SECOND_LAST) decoded.colour *= second_colour;
+    MaterialSurface surface = MaterialSurfaceOf(form, decoded);
+    const float3 f0 = MaterialF0(form, decoded);
+    if (mutant == MUTANT_MATTE_BY_F0) surface = MaterialConvert(decoded.colour, 1.f - max(f0.r, max(f0.g, f0.b)), f0, decoded.gloss);  // Donut's weight
+    if (mutant == MUTANT_SKIN_DIELECTRIC) surface = MaterialConvert(decoded.colour, 1.f, MATERIAL_DIELECTRIC, decoded.gloss);
+    if (mutant == MUTANT_SKIN_LESS) surface = MaterialConvert(decoded.colour, 1.f - decoded.reflectance, f0, decoded.gloss);
+    if (mutant == MUTANT_GRASS_LEGACY) {
+      decoded.gloss = 0.3f;
+      surface = MaterialSurfaceOf(MATERIAL_KIND_FLOOR, decoded);
+    }
     result.colour = float4(decoded.colour, decoded.alpha);
     result.normal = float4(decoded.normal, decoded.gloss);
     result.specular = float4(decoded.specular, decoded.reflectance);
-    result.f0 = float4(mutant == MUTANT_F0 ? decoded.specular : MaterialF0(form, decoded), MaterialCutOff(form));
-    result.base = float4(surface.base_colour, surface.metalness);
+    result.f0 = float4(mutant == MUTANT_F0 ? decoded.specular : f0, MaterialCutOff(form));
+    result.base = float4((mutant == MUTANT_MATTE || mutant == MUTANT_MATTE_BY_F0) ? surface.diffuse : surface.base_colour, surface.metalness);
     result.shine = float4(surface.f0, surface.roughness);
   }
   results[id.y * 64u + id.x] = result;

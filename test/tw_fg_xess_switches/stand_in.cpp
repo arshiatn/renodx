@@ -114,6 +114,7 @@ xell_result_t xellD3D12CreateContext(ID3D12Device*, xell_context_handle_t* handl
   return XELL_RESULT_SUCCESS;
 }
 xell_result_t xellDestroyContext(xell_context_handle_t) { return XELL_RESULT_SUCCESS; }
+xell_result_t xellSetLoggingCallback(xell_context_handle_t, xell_logging_level_t, xell_app_log_callback_t) { return XELL_RESULT_SUCCESS; }
 xell_result_t xellSetSleepMode(xell_context_handle_t, const xell_sleep_params_t*) { return XELL_RESULT_SUCCESS; }
 xell_result_t xellSleep(xell_context_handle_t, uint32_t) { return XELL_RESULT_SUCCESS; }
 xell_result_t xellAddMarkerData(xell_context_handle_t, uint32_t, xell_latency_marker_type_t) { return XELL_RESULT_SUCCESS; }

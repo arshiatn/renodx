@@ -49,9 +49,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <filesystem>
-#include <fstream>
 #include <span>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -59,6 +58,7 @@
 
 #include "src/games/twattila/dlaa_bridge.hpp"
 #include "src/games/twattila/hit_texture_pages.hpp"
+#include "test/tw_helper_log.hpp"
 
 #include "./embed/grass.h"
 #include "./embed/grass_fault.h"
@@ -452,6 +452,7 @@ int main(int argc, char** arguments) {
   bridge_api::fill_trace.store([] { writer.Fill(); });
   constexpr DWORD READY_MS = 300000;  // against a hang only: its pipelines take minutes on a full PC
   bridge_api::first_answer_ms = READY_MS;
+  if (!tw_test::PutHelperLogAway()) End("the helper of the run before still holds its log");
   if (!bridge_api::Prepare(device.Get(), WIDTH, HEIGHT, false, true)) End("the bridge");
   auto& bridge = bridge_api::bridge;
   for (const ULONGLONG until = GetTickCount64() + READY_MS; std::atomic_ref(bridge.shared->ready).load() != bridge_api::READY_WARMED; Sleep(20)) {
@@ -825,10 +826,11 @@ int main(int argc, char** arguments) {
   uint32_t baked = 0;
   uint32_t not_baked = 0;
   {
-    std::array<wchar_t, MAX_PATH> own = {};
-    GetModuleFileNameW(nullptr, own.data(), static_cast<DWORD>(own.size()));
-    std::ifstream log(std::filesystem::path(own.data()).parent_path() / "renodx-tw-dlaa64.log");
-    for (std::string line; std::getline(log, line);) {
+    const std::string log = tw_test::ReadHelperLog();
+    // The set-up's end, no bar: a planted fault must not be caught by it.
+    if (!tw_test::IsHelperLogOf(log)) End("the log is not this run's own helper's");
+    std::istringstream lines(log);
+    for (std::string line; std::getline(lines, line);) {
       const size_t at = line.find("Leaf micromaps: ");
       uint32_t meshes = 0;
       uint32_t failures = 0;

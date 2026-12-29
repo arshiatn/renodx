@@ -31,6 +31,7 @@
 #include "./output_bindings.hpp"
 #include "./pass_timing.hpp"
 #include "./screen_space_shadows.hpp"
+#include "./ssr_nvidia.hpp"
 
 // The ground's light for the half see-through things that borrow it (borrowed_light.hpp, their draws: borrowed_draws.hpp): one pass
 // (borrowed_ground.cs_5_0.hlsl) at the frame's first such draw, behind the last of the ground's own light, as RTX Remix lays its see-through things on
@@ -91,6 +92,7 @@ constexpr uint32_t REFLECTED_LOBE = 16;
 constexpr uint32_t ENVIRONMENT = 32;
 constexpr uint32_t REFLECTION_OCCLUSION = 64;
 constexpr uint32_t PLAIN_SKIN = 128;
+constexpr uint32_t FILTERED_SKY = 256;
 constexpr UINT ENVIRONMENT_VIEW = 5;       // ssr_environment.hlsli's cube and map, its two buffers
 constexpr UINT ENVIRONMENT_CONSTANTS = 2;
 constexpr UINT SUN_CONSTANTS = 4;
@@ -135,7 +137,8 @@ struct Ground {
 // What the game's reflection pass read (shaders/ssr00_0x66006BEA.ps_5_0.hlsl), until the next present.
 struct ReflectionPass {
   bool drawn = false;
-  std::array<ComPtr<ID3D11ShaderResourceView>, 2> environment;  // its cube, the map's colours from above
+  std::array<ComPtr<ID3D11ShaderResourceView>, 2> environment;  // its cube (`filtered_sky`: ssr_nvidia.hpp's in its place), the map's colours from above
+  bool filtered_sky = false;
   ComPtr<ID3D11ShaderResourceView> occlusion;                   // the environment's own one (rt_reflection.hlsli t46)
 };
 
@@ -289,7 +292,8 @@ inline Loan Lend(ID3D11DeviceContext* native) {
       .ground_flags = (frame.bounce.constants != nullptr ? internal::BOUNCE : 0u) | (frame.reflection_whole ? internal::REFLECTED_WHOLE : 0u)
                       | (frame.torches_shine ? internal::TORCHES_SHINE : 0u) | (frame.reflection != nullptr ? internal::REFLECTED : 0u)
                       | (frame.reflection_lobe ? internal::REFLECTED_LOBE : 0u) | (internal::reflection_pass.drawn ? internal::ENVIRONMENT : 0u)
-                      | (internal::reflection_pass.occlusion ? internal::REFLECTION_OCCLUSION : 0u) | (ground.shadowless ? internal::PLAIN_SKIN : 0u),
+                      | (internal::reflection_pass.occlusion ? internal::REFLECTION_OCCLUSION : 0u) | (ground.shadowless ? internal::PLAIN_SKIN : 0u)
+                      | (internal::reflection_pass.filtered_sky ? internal::FILTERED_SKY : 0u),
       .asks_blue_noise = (frame.ray_reconstruction ? 0u : 1u),
       .reflection_occlusion = frame.reflection_occlusion,
       .eye = {frame.eye[0], frame.eye[1], frame.eye[2], 1.f},
@@ -349,6 +353,12 @@ inline void OnGroundLight(ID3D11DeviceContext* native) {
   internal::ReflectionPass read = {.drawn = true};
   native->PSGetShaderResources(4, static_cast<UINT>(read.environment.size()), read.environment[0].GetAddressOf());
   native->PSGetShaderResources(46, 1, read.occlusion.GetAddressOf());
+  ComPtr<ID3D11ShaderResourceView> rays;
+  native->PSGetShaderResources(47, 1, rays.GetAddressOf());
+  if (ID3D11ShaderResourceView* const sky = ssr_nvidia::SkyOfDraw(); sky != nullptr && !rays) {  // rt_reflection.hlsli RtFilteredSky
+    read.environment[0] = sky;
+    read.filtered_sky = true;
+  }
   std::array<ComPtr<ID3D11Buffer>, 2> games;  // lighting_VS_PS, parameters
   native->PSGetConstantBuffers(1, static_cast<UINT>(games.size()), games[0].GetAddressOf());
   for (size_t index = 0; index < games.size(); ++index) {
