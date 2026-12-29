@@ -1,0 +1,784 @@
+// Attila's forward shaders whose light is ours to give (forward_rows.h), on the card, each its own program with made-up inputs (R-3372,
+// bars L0 and L4). forward_light.exe <folder of the programs, HASH.cso> [plant]. Every SOLID and BLENDED row, 128 x 128 pixels in 64 flat tiles:
+// (a) what surface_export.hpp's build writes, read back by forward_surface.hlsli's sums = the same registers cut out of the game's own
+//     program (the program up to the record's token, then `mov o0, value; ret`: no line of the build under test), within 1 step;
+//     the alpha = the game's own SV_Target0.w, the depth = SV_Position.z bit for bit;
+// (b) the game's target byte for byte the same;
+// (c) the triangle's normal within 0.1 degrees of the tile's, 1500 m from the origin;
+// (d) refused records 0, (e) rows not run 0, each named; a row with under 200 drawn pixels counts as not run;
+// (f) the table is the one TABLE_SUM names: (a) cuts the program at the record's own place, so a wrong place would pass it.
+// The leaves have no target: only their record is held against the program (its checksum).
+// L4, every SOLID row, with its fog and without: lit x v + dark x (1 - v) (late_combine.ps_5_0.hlsl) = the game's own program with v of
+// its sun, the fog in front keeping its own, v 0, 1/4, 1/2 and 1, within 1e-5 (of the light, where that is above 1). `dark` is the build
+// late_light.hpp draws with t49 = 1, made by the add-on's own hook while the game creates the shader; the surface it writes is (a)'s.
+// L3, every SOLID row: drawn with the game's lighting less its ambient cube (rt_scene.hpp WithoutAmbientCube's constants) the pair loses
+// what PatchAmbient, the ground's patch at the cube's read, takes away, and that is the diffuse colour without the metal's share x the
+// cube at the row's normal x the fog's share, within 1e-5, in both draws. Then late_combine.ps_5_0.hlsl itself on that pair: without an
+// answer the game's own light again (within the written colours' steps), with one the rays' light in the cube's place.
+// L7: without the switch the fading rigid material's shaders alone take part.
+// Plants, each must turn the run red: 1 the normal's register one too high, 2 the normal's token one instruction early, 3 the two
+// normals exchanged by the reader, 4 a record with another row's checksum, 5 the fog's share left out (wiring), 6 the rows of the
+// triangle's normal of a view half as wide (wiring), 7 the fog's sun shadowed too, 8 the dark draw without its t49 (wiring), 10 the
+// thing's fog left out of what the mix adds (wiring), 11 the cube's two sides exchanged, 12 the lighting taken from another slot (wiring).
+
+#include <windows.h>
+
+#include <d3d11.h>
+#include <d3d11shader.h>
+#include <d3dcompiler.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <format>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <numbers>
+#include <span>
+#include <string>
+#include <tuple>
+#include <vector>
+
+#include "../../src/games/twattila/late_light.hpp"
+#include "../../src/games/twattila/screen_space_shadows.hpp"
+#include "../../src/games/twattila/surface_export.hpp"
+#include "../tw_forward_surface.hpp"
+#include "../tw_particle_history/mock_reshade.hpp"
+
+// What an add-on names itself (utils/settings.hpp).
+extern "C" __declspec(dllexport) constexpr const char* NAME = "RenoDX Forward Light Test";
+// ReShade's part: the module it looks for by its first two exports, and the add-on's log lines.
+extern "C" __declspec(dllexport) bool ReShadeRegisterAddon(void*, uint32_t) { return true; }
+extern "C" __declspec(dllexport) void ReShadeUnregisterAddon(void*) {}
+extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { std::printf("  log: %s\n", message); }
+
+namespace {
+
+using Microsoft::WRL::ComPtr;
+namespace se = twattila::surface_export;
+namespace fr = twattila::forward_rows;
+
+constexpr UINT SIDE = 128;
+constexpr UINT TILES = 8;
+constexpr UINT TILE = SIDE / TILES;
+constexpr size_t PIXELS = size_t{SIDE} * SIDE;
+constexpr std::array<float, 3> EYE = {1060.66f, 40.f, 1060.66f};
+constexpr float FOCAL = 1.7f;  // clip x and y = FOCAL x the view's
+constexpr float NEAR_PLANE = 0.5f;
+// forward_rows.h as it was held against the shaders' own pictures on the CPU: DF98CBDF's lighting, fed with nothing but a solid row's
+// recorded values, gave that row's picture (240 rows; 96FA7D8D by hand). Another table: hold it again, then its sum here.
+constexpr uint32_t TABLE_SUM = 0xD34EF46Bu;
+using Float4 = std::array<float, 4>;
+
+ComPtr<ID3D11Device> device;
+ComPtr<ID3D11DeviceContext> context;
+int plant = 0;
+
+uint32_t Hash(uint32_t value) {
+  value = (value ^ (value >> 16)) * 0x45D9F3Bu;
+  value = (value ^ (value >> 16)) * 0x45D9F3Bu;
+  return value ^ (value >> 16);
+}
+float Random(uint32_t seed) { return static_cast<float>(Hash(seed) & 0xFFFFFFu) / 16777216.f; }
+
+[[noreturn]] void Stop(const std::string& what) {
+  std::printf("FAIL %s\n", what.c_str());
+  std::exit(1);
+}
+void Require(HRESULT result, const char* what) {
+  if (FAILED(result)) Stop(std::format("{}: 0x{:08X}", what, static_cast<uint32_t>(result)));
+}
+
+struct Target {
+  ComPtr<ID3D11Texture2D> texture;
+  ComPtr<ID3D11Texture2D> staging;
+  ComPtr<ID3D11RenderTargetView> view;
+};
+Target MakeTarget(DXGI_FORMAT format) {
+  Target target;
+  D3D11_TEXTURE2D_DESC desc = {.Width = SIDE, .Height = SIDE, .MipLevels = 1, .ArraySize = 1, .Format = format, .SampleDesc = {.Count = 1}, .BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE};
+  Require(device->CreateTexture2D(&desc, nullptr, target.texture.GetAddressOf()), "a target");
+  Require(device->CreateRenderTargetView(target.texture.Get(), nullptr, target.view.GetAddressOf()), "a target's view");
+  desc.Usage = D3D11_USAGE_STAGING;
+  desc.BindFlags = 0;
+  desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  Require(device->CreateTexture2D(&desc, nullptr, target.staging.GetAddressOf()), "a staging texture");
+  return target;
+}
+template <typename T>
+std::vector<T> Read(const Target& target) {
+  context->CopyResource(target.staging.Get(), target.texture.Get());
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  Require(context->Map(target.staging.Get(), 0, D3D11_MAP_READ, 0, &mapped), "a read back");
+  std::vector<T> values(PIXELS);
+  for (UINT row = 0; row < SIDE; ++row) std::memcpy(values.data() + size_t{row} * SIDE, static_cast<const uint8_t*>(mapped.pData) + size_t{row} * mapped.RowPitch, SIDE * sizeof(T));
+  context->Unmap(target.staging.Get(), 0);
+  return values;
+}
+
+ComPtr<ID3D11Buffer> MakeBuffer(std::span<const float> values, UINT bind, UINT stride = 0) {
+  const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(values.size_bytes()), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = bind,
+                                  .MiscFlags = (stride != 0 ? UINT{D3D11_RESOURCE_MISC_BUFFER_STRUCTURED} : 0u), .StructureByteStride = stride};
+  const D3D11_SUBRESOURCE_DATA data = {.pSysMem = values.data()};
+  ComPtr<ID3D11Buffer> buffer;
+  Require(device->CreateBuffer(&desc, &data, buffer.GetAddressOf()), "a buffer");
+  return buffer;
+}
+
+// A picture of noise, one for each kind the shaders read: smooth enough that a value moves over a tile, never flat.
+ComPtr<ID3D11ShaderResourceView> Noise(D3D_SRV_DIMENSION dimension) {
+  static std::map<D3D_SRV_DIMENSION, ComPtr<ID3D11ShaderResourceView>> made;
+  auto& view = made[dimension];
+  if (view) return view;
+  constexpr UINT EDGE = 32;
+  constexpr UINT MIPS = 6;
+  const UINT slices = (dimension == D3D_SRV_DIMENSION_TEXTURECUBE ? 6 : (dimension == D3D_SRV_DIMENSION_TEXTURE2DARRAY || dimension == D3D_SRV_DIMENSION_TEXTURECUBEARRAY ? 6 : 1));
+  std::vector<std::vector<float>> texels;
+  std::vector<D3D11_SUBRESOURCE_DATA> data;
+  for (UINT slice = 0; slice < slices; ++slice) {
+    for (UINT mip = 0; mip < MIPS; ++mip) {
+      const UINT edge = EDGE >> mip;
+      auto& level = texels.emplace_back(size_t{edge} * edge * 4);
+      for (size_t at = 0; at < level.size(); ++at) level[at] = 0.15f + (0.8f * Random(static_cast<uint32_t>(at) + (mip * 7919u) + (slice * 104729u) + 1u));
+    }
+  }
+  for (size_t at = 0; at < texels.size(); ++at) data.push_back({.pSysMem = texels[at].data(), .SysMemPitch = static_cast<UINT>((EDGE >> (at % MIPS)) * sizeof(Float4))});
+  if (dimension == D3D_SRV_DIMENSION_TEXTURE3D) Stop("a volume texture is read, the test has none");
+  const D3D11_TEXTURE2D_DESC desc = {.Width = EDGE, .Height = EDGE, .MipLevels = MIPS, .ArraySize = slices, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {.Count = 1},
+                                     .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE,
+                                     .MiscFlags = (dimension == D3D_SRV_DIMENSION_TEXTURECUBE ? UINT{D3D11_RESOURCE_MISC_TEXTURECUBE} : 0u)};
+  ComPtr<ID3D11Texture2D> texture;
+  Require(device->CreateTexture2D(&desc, data.data(), texture.GetAddressOf()), "a noise texture");
+  Require(device->CreateShaderResourceView(texture.Get(), nullptr, view.GetAddressOf()), "its view");
+  return view;
+}
+ComPtr<ID3D11ShaderResourceView> ShadowMap() {
+  static ComPtr<ID3D11ShaderResourceView> view;
+  if (view) return view;
+  std::vector<float> texels(32 * 32);
+  for (size_t at = 0; at < texels.size(); ++at) texels[at] = Random(static_cast<uint32_t>(at) + 55u);
+  const D3D11_SUBRESOURCE_DATA data = {.pSysMem = texels.data(), .SysMemPitch = 32 * sizeof(float)};
+  const D3D11_TEXTURE2D_DESC desc = {.Width = 32, .Height = 32, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_TYPELESS, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+  const D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {.Format = DXGI_FORMAT_R32_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MipLevels = 1}};
+  ComPtr<ID3D11Texture2D> texture;
+  Require(device->CreateTexture2D(&desc, &data, texture.GetAddressOf()), "the shadow map");
+  Require(device->CreateShaderResourceView(texture.Get(), &view_desc, view.GetAddressOf()), "its view");
+  return view;
+}
+
+// A tile's plane: through a point on its middle ray, its normal at most 60 degrees off the view's axis.
+struct Plane {
+  std::array<double, 3> normal = {};
+  double along = 0.;  // normal . (point - eye)
+};
+Plane TilePlane(UINT tile) {
+  const double angle = 2. * std::numbers::pi * Random(tile + 900u);
+  const double tilt = 1.0 * Random(tile + 1900u);
+  Plane plane = {.normal = {std::sin(tilt) * std::cos(angle), std::sin(tilt) * std::sin(angle), -std::cos(tilt)}};
+  const double far_away = 2.5 + (12. * Random(tile + 2900u));
+  const std::array<double, 2> middle = {((tile % TILES) + 0.5) / TILES, ((tile / TILES) + 0.5) / TILES};
+  const std::array<double, 3> way = {((middle[0] * 2.) - 1.) / FOCAL, (1. - (middle[1] * 2.)) / FOCAL, 1.};
+  plane.along = far_away * ((plane.normal[0] * way[0]) + (plane.normal[1] * way[1]) + (plane.normal[2] * way[2]));
+  return plane;
+}
+
+// The tiles' corners: the place from the eye in xyz, a number in w.
+ComPtr<ID3D11ShaderResourceView> corners;
+void MakeCorners() {
+  std::vector<float> values;
+  for (UINT tile = 0; tile < TILES * TILES; ++tile) {
+    const Plane plane = TilePlane(tile);
+    constexpr std::array<std::array<UINT, 2>, 6> CORNERS = {{{0, 0}, {1, 0}, {0, 1}, {1, 0}, {1, 1}, {0, 1}}};
+    for (const auto& corner : CORNERS) {
+      const double x = static_cast<double>((tile % TILES) + corner[0]) / TILES;
+      const double y = static_cast<double>((tile / TILES) + corner[1]) / TILES;
+      const std::array<double, 3> way = {((x * 2.) - 1.) / FOCAL, (1. - (y * 2.)) / FOCAL, 1.};
+      const double depth = plane.along / ((plane.normal[0] * way[0]) + (plane.normal[1] * way[1]) + (plane.normal[2] * way[2]));
+      for (const double part : way) values.push_back(static_cast<float>(part * depth));
+      values.push_back(static_cast<float>((tile * 4) + corner[0] + (2 * corner[1])));
+    }
+  }
+  const auto buffer = MakeBuffer(values, D3D11_BIND_SHADER_RESOURCE, sizeof(Float4));
+  Require(device->CreateShaderResourceView(buffer.Get(), nullptr, corners.GetAddressOf()), "the corners' view");
+}
+
+// The vertex shader whose output is this pixel shader's input: its place input the world position, the rest noise by corner. Two inputs
+// can share a register (a texture coordinate and a whole number): the compiler packs only outputs of one interpolation together, so both
+// are marked. Null: an input the test does not make, or one the compiler laid elsewhere than the pixel shader reads it.
+ComPtr<ID3D11VertexShader> VertexShader(ID3D11ShaderReflection* reflection, const fr::Row& row) {
+  D3D11_SHADER_DESC desc = {};
+  reflection->GetDesc(&desc);
+  std::vector<D3D11_SIGNATURE_PARAMETER_DESC> inputs(desc.InputParameters);
+  for (UINT at = 0; at < inputs.size(); ++at) Require(reflection->GetInputParameterDesc(at, &inputs[at]), "an input");
+  std::string outputs;
+  std::string code;
+  for (size_t at = 0; at < inputs.size(); ++at) {
+    const D3D11_SIGNATURE_PARAMETER_DESC& input = inputs[at];
+    if (input.SystemValueType == D3D_NAME_POSITION) continue;
+    if (input.SystemValueType != D3D_NAME_UNDEFINED) return nullptr;
+    const bool whole_number = std::ranges::any_of(inputs, [&](const auto& other) { return other.Register == input.Register && other.ComponentType != D3D_REGISTER_COMPONENT_FLOAT32; });
+    const std::string type = std::format("{}{}", (input.ComponentType == D3D_REGISTER_COMPONENT_UINT32 ? "uint" : (input.ComponentType == D3D_REGISTER_COMPONENT_SINT32 ? "int" : "float")), std::popcount(static_cast<uint32_t>(input.Mask)));
+    const std::string name = std::format("v{}_{}", input.Register, at);
+    outputs += std::format("  {}{} {} : {}{};\n", (whole_number ? "nointerpolation " : ""), type, name, input.SemanticName, input.SemanticIndex);
+    code += (input.Register == row.place && (input.Mask & 1) != 0) ? std::format("  drawn.{} = ({})float4(corner.xyz + float3({}, {}, {}), 1.f);\n", name, type, EYE[0], EYE[1], EYE[2])
+                                                                   : std::format("  drawn.{} = ({})Noise(uint(corner.w), {}u);\n", name, type, at);
+  }
+  static std::map<std::string, ComPtr<ID3D11VertexShader>> made;
+  auto& shader = made[outputs + code];
+  if (shader) return shader;
+  const std::string source = std::format(R"(StructuredBuffer<float4> corners : register(t0);
+struct Drawn {{
+  float4 position : SV_Position;
+{}}};
+float Part(uint value) {{ value = (value ^ (value >> 16)) * 0x45D9F3Bu; value = (value ^ (value >> 16)) * 0x45D9F3Bu; return float((value ^ (value >> 16)) & 0xFFFFFFu) / 16777216.f; }}
+// Near one value a tile, so that no texture coordinate jumps and a normal stays a direction.
+float4 Noise(uint corner, uint input) {{
+  const uint tile = (corner >> 2) * 4u;
+  float4 value;
+  [unroll] for (uint part = 0; part < 4; ++part) value[part] = 0.2f + 0.7f * Part(tile * 64u + input * 4u + part + 1u) + 0.1f * Part(corner * 977u + input * 4u + part + 77u);
+  return value;
+}}
+Drawn main(uint id : SV_VertexID) {{
+  const float4 corner = corners[id];
+  Drawn drawn;
+  drawn.position = float4(corner.xy * {}, corner.z - {}, corner.z);
+{}  return drawn;
+}}
+)", outputs, FOCAL, NEAR_PLANE, code);
+  ComPtr<ID3DBlob> compiled;
+  ComPtr<ID3DBlob> errors;
+  if (FAILED(D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, compiled.GetAddressOf(), errors.GetAddressOf()))) {
+    Stop(std::format("a vertex shader: {}\n{}", (errors ? static_cast<const char*>(errors->GetBufferPointer()) : ""), source));
+  }
+  ComPtr<ID3D11ShaderReflection> packed;
+  Require(D3DReflect(compiled->GetBufferPointer(), compiled->GetBufferSize(), IID_PPV_ARGS(packed.GetAddressOf())), "a vertex shader's reflection");
+  packed->GetDesc(&desc);
+  for (const auto& input : inputs) {
+    bool placed = false;
+    for (UINT at = 0; at < desc.OutputParameters; ++at) {
+      D3D11_SIGNATURE_PARAMETER_DESC output = {};
+      Require(packed->GetOutputParameterDesc(at, &output), "an output");
+      placed = placed || (_stricmp(output.SemanticName, input.SemanticName) == 0 && output.SemanticIndex == input.SemanticIndex && output.Register == input.Register && output.Mask == input.Mask);
+    }
+    if (!placed) {
+      std::printf("  %08X: %s%u is not where the pixel shader reads it\n", row.hash, input.SemanticName, input.SemanticIndex);
+      return nullptr;
+    }
+  }
+  Require(device->CreateVertexShader(compiled->GetBufferPointer(), compiled->GetBufferSize(), nullptr, shader.GetAddressOf()), "a vertex shader");
+  return shader;
+}
+
+ComPtr<ID3D11PixelShader> PixelShader(std::span<const uint8_t> code) {
+  ComPtr<ID3D11PixelShader> shader;
+  if (code.empty() || FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, shader.GetAddressOf()))) return nullptr;
+  return shader;
+}
+
+// The game's program cut at `value`'s token, its register handed out. No part of the build under test.
+std::vector<uint8_t> CutAt(std::span<const uint8_t> code, const fr::Value& value) {
+  twattila::dxbc::Program program = twattila::dxbc::Read(code);
+  program.tokens.resize(value.token);
+  program.tokens.insert(program.tokens.end(), {54u | (5u << 24), 2u | (0xFu << 4) | (2u << 12) | (1u << 20), 0u, 2u | (1u << 2) | (uint32_t{value.swizzle} << 4) | (1u << 20), value.reg, 62u | (1u << 24)});
+  program.tokens[1] = static_cast<uint32_t>(program.tokens.size());
+  return twattila::dxbc::Write(code, program);
+}
+
+// late_light.hpp's dark build of a row, as the add-on makes it while the game creates the shader (screen_space_shadows KeepWholeLight).
+std::vector<uint8_t> DarkBuild(const std::vector<uint8_t>& code, uint32_t hash) {
+  mock::Device game_device;
+  reshade::api::shader_desc shader = {};
+  shader.code = code.data();
+  shader.code_size = code.size();
+  const reshade::api::pipeline_subobject subobject = {reshade::api::pipeline_subobject_type::pixel_shader, 1, &shader};
+  twattila::screen_space_shadows::internal::OnCreatePipeline(&game_device, {0}, 1, &subobject);
+  const auto made = twattila::screen_space_shadows::WholeLight(hash);
+  return {made.begin(), made.end()};
+}
+
+// `sun`: so much of the sun's colour (lighting_VS_PS's second row). Without `fog` the two numbers that bring it are 0, without `cube` the
+// ambient cube's six colours.
+void Bind(ID3D11ShaderReflection* reflection, float sun = 1.f, bool fog = true, bool cube = true) {
+  D3D11_SHADER_DESC desc = {};
+  reflection->GetDesc(&desc);
+  static std::map<std::tuple<UINT, UINT, float, bool, bool, bool>, ComPtr<ID3D11Buffer>> buffers;
+  static ComPtr<ID3D11SamplerState> smooth;
+  static ComPtr<ID3D11SamplerState> compared;
+  if (!smooth) {
+    D3D11_SAMPLER_DESC sampler = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_WRAP, .AddressV = D3D11_TEXTURE_ADDRESS_WRAP, .AddressW = D3D11_TEXTURE_ADDRESS_WRAP, .MaxLOD = D3D11_FLOAT32_MAX};
+    Require(device->CreateSamplerState(&sampler, smooth.GetAddressOf()), "a sampler");
+    sampler.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
+    sampler.ComparisonFunc = D3D11_COMPARISON_LESS_EQUAL;
+    Require(device->CreateSamplerState(&sampler, compared.GetAddressOf()), "a comparing sampler");
+  }
+  for (UINT at = 0; at < desc.BoundResources; ++at) {
+    D3D11_SHADER_INPUT_BIND_DESC bound = {};
+    reflection->GetResourceBindingDesc(at, &bound);
+    if (bound.Type == D3D_SIT_CBUFFER) {
+      D3D11_SHADER_BUFFER_DESC size = {};
+      reflection->GetConstantBufferByName(bound.Name)->GetDesc(&size);
+      const UINT rows = (size.Size + 15) / 16;
+      const bool light = std::string_view(bound.Name) == "lighting_VS_PS";
+      const bool no_fog = std::string_view(bound.Name) == "fog_VS_PS" && !fog;
+      auto& buffer = buffers[{bound.BindPoint, rows, (light ? sun : -1.f), light, no_fog, light && !cube}];
+      if (!buffer) {
+        std::vector<float> values(size_t{rows} * 4);
+        for (size_t value = 0; value < values.size(); ++value) values[value] = 0.05f + (0.9f * Random(static_cast<uint32_t>(value) + (bound.BindPoint * 4096u) + 31u));
+        if (bound.BindPoint == 0) {
+          // The eye, and the camera's rectangle wide open (cb0[34]).
+          std::ranges::copy(EYE, values.begin());
+          if (rows > 34) std::ranges::copy(std::array{-1e9f, -1e9f, 1e9f, 1e9f}, values.begin() + 136);
+          // The view's depth axis (cb0[3]), of all the rows read by 96FA7D8D alone: turned round it is that shader's normal, so its parts
+          // are above 0 as the other normals'.
+          if (rows > 3) {
+            for (size_t axis = 12; axis < 15; ++axis) values[axis] = -values[axis];
+          }
+        }
+        if (light) {
+          // The way of the sun's light, against the made-up normals, whose parts are above 0.
+          for (size_t axis = 1; axis < 4; ++axis) values[axis] = -values[axis];
+          for (size_t channel = 4; channel < 7; ++channel) values[channel] *= sun;
+          if (!cube) std::ranges::fill(std::span(values).subspan(8, 24), 0.f);
+        }
+        if (no_fog) values[5] = values[8] = 0.f;
+        buffer = MakeBuffer(values, D3D11_BIND_CONSTANT_BUFFER);
+      }
+      context->PSSetConstantBuffers(bound.BindPoint, 1, buffer.GetAddressOf());
+    } else if (bound.Type == D3D_SIT_SAMPLER) {
+      const auto& sampler = ((bound.uFlags & D3D_SIF_COMPARISON_SAMPLER) != 0 ? compared : smooth);
+      for (UINT slot = 0; slot < bound.BindCount; ++slot) context->PSSetSamplers(bound.BindPoint + slot, 1, sampler.GetAddressOf());
+    } else if (bound.Type == D3D_SIT_TEXTURE) {
+      const bool depth = std::string_view(bound.Name).find("shadow") != std::string_view::npos && bound.Dimension == D3D_SRV_DIMENSION_TEXTURE2D;
+      const auto view = (depth ? ShadowMap() : Noise(bound.Dimension));
+      for (UINT slot = 0; slot < bound.BindCount; ++slot) context->PSSetShaderResources(bound.BindPoint + slot, 1, view.GetAddressOf());
+    } else {
+      Stop(std::format("{} has a kind of input the test does not make ({})", bound.Name, static_cast<int>(bound.Type)));
+    }
+  }
+}
+
+// The lighting `Bind` made last, as the add-on finds it at a solid draw: by the shader's slot.
+std::vector<float> Lighting(uint32_t shader) {
+  ComPtr<ID3D11Buffer> bound;
+  context->PSGetConstantBuffers(se::LightingSlot(shader), 1, bound.GetAddressOf());
+  if (!bound) return {};
+  D3D11_BUFFER_DESC desc = {};
+  bound->GetDesc(&desc);
+  desc.Usage = D3D11_USAGE_STAGING;
+  desc.BindFlags = 0;
+  desc.MiscFlags = 0;
+  desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  ComPtr<ID3D11Buffer> copy;
+  Require(device->CreateBuffer(&desc, nullptr, copy.GetAddressOf()), "a buffer to read");
+  context->CopyResource(copy.Get(), bound.Get());
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  Require(context->Map(copy.Get(), 0, D3D11_MAP_READ, 0, &mapped), "a buffer's bytes");
+  std::vector<float> values(desc.ByteWidth / sizeof(float));
+  std::memcpy(values.data(), mapped.pData, desc.ByteWidth);
+  context->Unmap(copy.Get(), 0);
+  return values;
+}
+
+template <typename T>
+ComPtr<ID3D11ShaderResourceView> Texture(DXGI_FORMAT format, UINT width, UINT height, std::span<const T> texels) {
+  const D3D11_TEXTURE2D_DESC desc = {.Width = width, .Height = height, .MipLevels = 1, .ArraySize = 1, .Format = format, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+  const D3D11_SUBRESOURCE_DATA data = {.pSysMem = texels.data(), .SysMemPitch = static_cast<UINT>(width * sizeof(T))};
+  ComPtr<ID3D11Texture2D> texture;
+  ComPtr<ID3D11ShaderResourceView> view;
+  Require(device->CreateTexture2D(&desc, &data, texture.GetAddressOf()), "a texture");
+  Require(device->CreateShaderResourceView(texture.Get(), nullptr, view.GetAddressOf()), "a texture's view");
+  return view;
+}
+
+// late_combine.ps_5_0.hlsl over a pair, as late_light.hpp's Resolve binds it for a solid group, all of the sun let through.
+std::vector<Float4> Mix(const Target& into, std::span<const Float4> lit, std::span<const Float4> dark, std::span<const std::array<uint32_t, 4>> packed,
+                        std::span<const std::array<uint32_t, 2>> depth, std::span<const float> lighting, const Float4& bounce) {
+  static ComPtr<ID3D11VertexShader> full_screen;
+  static ComPtr<ID3D11PixelShader> combine;
+  if (!combine) {
+    Require(device->CreateVertexShader(__light_bounce_vs.data(), __light_bounce_vs.size(), nullptr, full_screen.GetAddressOf()), "the full-screen shader");
+    Require(device->CreatePixelShader(__late_combine.data(), __late_combine.size(), nullptr, combine.GetAddressOf()), "the mix");
+  }
+  // rt_sun.cs_5_0.hlsl's row: the cube from its fourth texel on, the scale in the second colour's w.
+  std::array<Float4, 9> sun = {};
+  const float scale = (lighting[44] > 0.f ? 1.44f : 1.f);
+  for (size_t side = 0; side < 6; ++side) {
+    const size_t from = 8 + (4 * (plant == 11 ? side ^ 1u : side));
+    sun[3 + side] = {lighting[from], lighting[from + 1], lighting[from + 2], (side == 1 ? scale : 1.f)};
+  }
+  std::vector<std::array<uint32_t, 2>> own(depth.begin(), depth.end());
+  std::vector<float> places(PIXELS);
+  std::vector<Float4> surfaces(PIXELS);
+  for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+    places[pixel] = std::bit_cast<float>(own[pixel][0]);
+    surfaces[pixel] = {0.f, 1.f, 0.f, (own[pixel][0] != 0 ? 1.f : 0.f)};
+    if (plant == 10) own[pixel][1] |= 0xFFFFu;
+  }
+  const auto place = Texture<float>(DXGI_FORMAT_R32_FLOAT, SIDE, SIDE, places);
+  const std::vector<float> all_sun(PIXELS, 1.f);
+  const std::vector<Float4> answered(PIXELS, Float4{0.f, 0.f, 0.f, 1.f});
+  const std::vector<Float4> bounced(PIXELS, bounce);
+  const std::array<ComPtr<ID3D11ShaderResourceView>, 14> views = {
+      Texture<Float4>(DXGI_FORMAT_R32G32B32A32_FLOAT, SIDE, SIDE, lit), nullptr, nullptr, Texture<Float4>(DXGI_FORMAT_R32G32B32A32_FLOAT, SIDE, SIDE, surfaces), place, place,
+      Texture<Float4>(DXGI_FORMAT_R32G32B32A32_FLOAT, SIDE, SIDE, dark), Texture<float>(DXGI_FORMAT_R32_FLOAT, SIDE, SIDE, all_sun),
+      Texture<Float4>(DXGI_FORMAT_R32G32B32A32_FLOAT, SIDE, SIDE, answered), nullptr, Texture<std::array<uint32_t, 4>>(DXGI_FORMAT_R32G32B32A32_UINT, SIDE, SIDE, packed),
+      Texture<std::array<uint32_t, 2>>(DXGI_FORMAT_R32G32_UINT, SIDE, SIDE, own), Texture<Float4>(DXGI_FORMAT_R32G32B32A32_FLOAT, SIDE, SIDE, bounced),
+      Texture<Float4>(DXGI_FORMAT_R32G32B32A32_FLOAT, static_cast<UINT>(sun.size()), 1, sun)};
+  const twattila::late_light::internal::Constants constants = {
+      .flags = twattila::late_light::internal::SOLID | twattila::late_light::internal::BOUNCE | twattila::late_light::internal::NO_AMBIENT, .bounce_strength = 0.75f};
+  std::array<float, sizeof(constants) / sizeof(float)> numbers = {};
+  std::memcpy(numbers.data(), &constants, sizeof(constants));
+  const auto buffer = MakeBuffer(numbers, D3D11_BIND_CONSTANT_BUFFER);
+  ComPtr<ID3D11VertexShader> before;
+  context->VSGetShader(before.GetAddressOf(), nullptr, nullptr);
+  constexpr Float4 MARK = {-7.f, -7.f, -7.f, -7.f};
+  context->ClearRenderTargetView(into.view.Get(), MARK.data());
+  context->OMSetRenderTargets(1, into.view.GetAddressOf(), nullptr);
+  context->VSSetShader(full_screen.Get(), nullptr, 0);
+  context->PSSetShader(combine.Get(), nullptr, 0);
+  context->PSSetConstantBuffers(twattila::late_light::internal::CONSTANTS_SLOT, 1, buffer.GetAddressOf());
+  context->PSSetShaderResources(twattila::late_light::internal::COMBINE_VIEWS_SLOT, static_cast<UINT>(views.size()), views[0].GetAddressOf());
+  context->Draw(3, 0);
+  const std::array<ID3D11ShaderResourceView*, 14> none = {};
+  context->PSSetShaderResources(twattila::late_light::internal::COMBINE_VIEWS_SLOT, static_cast<UINT>(none.size()), none.data());
+  context->VSSetShader(before.Get(), nullptr, 0);
+  return Read<Float4>(into);
+}
+
+double Angle(const std::array<double, 3>& a, const std::array<double, 3>& b) {
+  const std::array<double, 3> across = {(a[1] * b[2]) - (a[2] * b[1]), (a[2] * b[0]) - (a[0] * b[2]), (a[0] * b[1]) - (a[1] * b[0])};
+  const double sine = std::sqrt((across[0] * across[0]) + (across[1] * across[1]) + (across[2] * across[2]));
+  return std::atan2(sine, (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2])) * 180. / std::numbers::pi;
+}
+
+// How far apart in steps of the packed form, over the drawn pixels; and how much the value moves (a flat one proves nothing).
+struct Bar {
+  double apart = 0.;
+  double low = 1e30;
+  double high = -1e30;
+  void Add(double got, double want, double steps) {
+    if (!std::isfinite(want)) return;
+    const double clamped = std::clamp(want, 0., 1.);
+    apart = std::max(apart, std::abs(got - clamped) * steps);
+    low = std::min(low, clamped);
+    high = std::max(high, clamped);
+  }
+};
+
+}  // namespace
+
+int main(int count, char** words) {
+  if (count < 2) Stop("the folder of the programs is missing");
+  plant = (count > 2 ? std::atoi(words[2]) : 0);
+  if (!std::ranges::is_permutation(se::Shaders(), se::FADING_RIGID)) Stop("L7: without the switch other shaders than the fading rigid ones take part");
+  SetEnvironmentVariableA("RENODX_TW_FORWARD_LIGHT", "1");
+  twattila::screen_space_shadows::KeepWholeLight(se::Shaders());
+  constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;
+  Require(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf()), "the card");
+  MakeCorners();
+  const Target game_target = MakeTarget(DXGI_FORMAT_R32G32B32A32_FLOAT);
+  const Target material = MakeTarget(se::FORMATS[se::MATERIAL]);
+  const Target drawn = MakeTarget(se::FORMATS[se::DRAWN]);
+  const Target all_shadow = MakeTarget(DXGI_FORMAT_R8_UNORM);
+  ComPtr<ID3D11ShaderResourceView> all_shadow_view;
+  Require(device->CreateShaderResourceView(all_shadow.texture.Get(), nullptr, all_shadow_view.GetAddressOf()), "the full shadow's view");
+  constexpr Float4 ALL_SHADOW = {1.f, 1.f, 1.f, 1.f};
+  context->ClearRenderTargetView(all_shadow.view.Get(), ALL_SHADOW.data());
+  const D3D11_VIEWPORT viewport = {.Width = SIDE, .Height = SIDE, .MaxDepth = 1.f};
+  const D3D11_RASTERIZER_DESC rasterizer_desc = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
+  ComPtr<ID3D11RasterizerState> rasterizer;
+  Require(device->CreateRasterizerState(&rasterizer_desc, rasterizer.GetAddressOf()), "the rasterizer");
+  // dxbc.hpp FACE_ROWS_SLOT: place = (dot(row.xyz, (pixel.xy, 1))) x the view depth.
+  const float view_width = (plant == 6 ? SIDE / 2.f : static_cast<float>(SIDE));
+  const std::array<float, 12> face_rows = {2.f / (view_width * FOCAL), 0.f, -1.f / FOCAL, 0.f, 0.f, -2.f / (SIDE * FOCAL), 1.f / FOCAL, 0.f, 0.f, 0.f, 1.f, 0.f};
+  const auto face_buffer = MakeBuffer(face_rows, D3D11_BIND_CONSTANT_BUFFER);
+  context->RSSetViewports(1, &viewport);
+  context->RSSetState(rasterizer.Get());
+  context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  context->VSSetShaderResources(0, 1, corners.GetAddressOf());
+
+  uint32_t table_sum = 0x811C9DC5u;  // FNV-1a over each row's numbers
+  for (const fr::Row& row : fr::ROWS) {
+    const auto add = [&](uint32_t value) { table_sum = (table_sum ^ value) * 0x01000193u; };
+    add(row.hash);
+    std::ranges::for_each(row.checksum, add);
+    add(static_cast<uint32_t>(row.row_class));
+    add(row.place);
+    for (const fr::Value& value : {row.normal, row.roughness, row.albedo, row.reflectance, row.specular, row.fog}) add(value.token | (uint32_t{value.reg} << 16) | (uint32_t{value.swizzle} << 24));
+    add(row.alpha);
+    std::ranges::for_each(row.sun, add);
+    add(row.ambient);
+    add(row.environment);
+  }
+  if (table_sum != TABLE_SUM) std::printf("another table (0x%08X) than the one held against the pictures (0x%08X)\n", table_sum, TABLE_SUM);
+
+  std::array<UINT, 3> run = {};
+  UINT refused = 0;
+  UINT not_run = 0;
+  UINT failed = 0;
+  UINT least_sun_lit = UINT_MAX;
+  std::map<std::string, double> worst;
+  std::vector<std::string> flat;
+  for (size_t at = 0; at < fr::ROWS.size(); ++at) {
+    const fr::Row& row = fr::ROWS[at];
+    std::ifstream file(std::format("{}/{:08X}.cso", words[1], row.hash), std::ios::binary);
+    const std::vector<uint8_t> code((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    if (se::FindRow(code) != &row) {
+      ++refused;
+      std::printf("  %08X refused: another program\n", row.hash);
+      continue;
+    }
+    if (row.row_class == fr::RowClass::LEAF) {
+      ++run[2];
+      continue;
+    }
+    fr::Row used = row;
+    if (plant == 1) ++used.normal.reg;
+    if (plant == 2) {
+      size_t before = 2;
+      const auto tokens = twattila::dxbc::Read(code).tokens;
+      for (size_t token = 2; token < row.normal.token; token += twattila::dxbc::Length(tokens, token)) before = token;
+      used.normal.token = static_cast<uint16_t>(before);
+    }
+    if (plant == 4) used.checksum = fr::ROWS[(at + 1) % fr::ROWS.size()].checksum;
+    if (plant == 5) used.fog.token = 0;
+    const std::vector<uint8_t> patched = se::AddTargets(code, used);
+    if (patched.empty()) {
+      ++refused;
+      std::printf("  %08X refused: not patched\n", row.hash);
+      continue;
+    }
+    ComPtr<ID3D11ShaderReflection> reflection;
+    Require(D3DReflect(code.data(), code.size(), IID_PPV_ARGS(reflection.GetAddressOf())), "a reflection");
+    const auto vertex_shader = VertexShader(reflection.Get(), row);
+    const auto game = PixelShader(code);
+    const auto surface = PixelShader(patched);
+    if (!vertex_shader || !game || !surface) {
+      ++not_run;
+      std::printf("  %08X not run: %s\n", row.hash, (!vertex_shader ? "an input" : (!game ? "the game's shader" : "the patched shader")));
+      continue;
+    }
+    Bind(reflection.Get());
+    context->PSSetConstantBuffers(twattila::dxbc::FACE_ROWS_SLOT, 1, face_buffer.GetAddressOf());
+    context->VSSetShader(vertex_shader.Get(), nullptr, 0);
+    const auto draw = [&](ID3D11PixelShader* shader, bool with_surface) {
+      constexpr Float4 NONE = {};
+      constexpr Float4 MARK = {-7.f, -7.f, -7.f, -7.f};
+      context->ClearRenderTargetView(game_target.view.Get(), MARK.data());
+      std::array<ID3D11RenderTargetView*, 3> targets = {game_target.view.Get()};
+      if (with_surface) {
+        targets[1] = material.view.Get();
+        targets[2] = drawn.view.Get();
+        context->ClearRenderTargetView(targets[1], NONE.data());
+        context->ClearRenderTargetView(targets[2], NONE.data());
+      }
+      context->OMSetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), nullptr);
+      context->PSSetShader(shader, nullptr, 0);
+      context->Draw(TILES * TILES * 6, 0);
+      return Read<Float4>(game_target);
+    };
+    const auto wanted = draw(game.Get(), false);
+    const auto got = draw(surface.Get(), true);
+    const auto packed = Read<std::array<uint32_t, 4>>(material);
+    const auto depth = Read<std::array<uint32_t, 2>>(drawn);
+    // The registers at their tokens, by the game's own code; a value the program does not hold: surface_export.hpp's number.
+    const auto cut = [&](const fr::Value& value, float missing) {
+      if (value.token == 0) return std::vector<Float4>(PIXELS, Float4{missing, missing, missing, missing});
+      const auto shader = PixelShader(CutAt(code, value));
+      if (!shader) Stop(std::format("{:08X}: the program cut at {} was refused", row.hash, value.token));
+      return draw(shader.Get(), false);
+    };
+    const auto normal = cut(row.normal, 0.f);
+    const auto roughness = cut(row.roughness, 1.f);
+    const auto albedo = cut(row.albedo, 0.f);
+    const auto reflectance = cut(row.reflectance, 0.f);
+    const auto specular = cut(row.specular, 1.f);
+    const auto fog = cut(row.fog, 0.f);
+
+    const bool same = std::memcmp(wanted.data(), got.data(), wanted.size() * sizeof(Float4)) == 0;
+    std::map<std::string, Bar> bars;
+    double normal_apart = 0.;
+    double triangle_apart = 0.;
+    bool depth_right = true;
+    UINT pixels = 0;
+    for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+      const bool there = wanted[pixel][3] != -7.f;
+      if (there != (depth[pixel][0] != 0)) depth_right = false;
+      if (!there) continue;
+      ++pixels;
+      std::array<uint32_t, 4> texel = packed[pixel];
+      if (plant == 3) std::swap(texel[0], texel[1]);
+      const tw_test::ForwardSurface read = tw_test::UnpackForwardSurface(texel, depth[pixel]);
+      const std::array<double, 3> normal_now = {normal[pixel][0], normal[pixel][1], normal[pixel][2]};
+      if (std::ranges::all_of(normal_now, [](double part) { return std::isfinite(part); }) && std::ranges::any_of(normal_now, [](double part) { return part != 0.; })) {
+        normal_apart = std::max(normal_apart, Angle(read.normal, normal_now));
+      }
+      const UINT x = static_cast<UINT>(pixel % SIDE);
+      const UINT y = static_cast<UINT>(pixel / SIDE);
+      const Plane plane = TilePlane(((y / TILE) * TILES) + (x / TILE));
+      // ddx_coarse and ddy_coarse of a 2 x 2 block, which never lies over a tile's edge.
+      triangle_apart = std::max(triangle_apart, Angle(read.triangle_normal, plane.normal));
+      const double way_x = (((x + 0.5) / SIDE * 2.) - 1.) / FOCAL;
+      const double way_y = (1. - ((y + 0.5) / SIDE * 2.)) / FOCAL;
+      const double view_depth = plane.along / ((plane.normal[0] * way_x) + (plane.normal[1] * way_y) + plane.normal[2]);
+      if (std::abs(read.depth - (1. - (NEAR_PLANE / view_depth))) > 1e-5) depth_right = false;
+      for (size_t part = 0; part < 3; ++part) {
+        bars["albedo"].Add(read.albedo[part], albedo[pixel][part], (part == 2 ? 1023. : 2047.));
+        bars["specular"].Add(read.coded_specular[part], std::pow(std::clamp(double{specular[pixel][part]}, 0., 1.), 1. / 2.2), 255.);
+      }
+      bars["roughness"].Add(read.coded_specular[3], std::pow(std::clamp(double{roughness[pixel][0]}, 0., 1.), 1. / 2.2), 255.);
+      bars["reflectance"].Add(read.reflectance, reflectance[pixel][0], 255.);
+      bars["fog share"].Add(read.fog_share, 1. - std::clamp(double{fog[pixel][0]}, 0., 1.), 65535.);
+      bars["alpha"].Add(read.alpha, wanted[pixel][3], 255.);
+    }
+    bool right = same && depth_right && normal_apart <= 0.01 && triangle_apart <= 0.1;
+    std::string line;
+    if (row.row_class == fr::RowClass::SOLID) {
+      const auto dark_shader = PixelShader(plant == 7 ? twattila::screen_space_shadows::internal::Patch(patched, true, 1, true, false, true) : DarkBuild(code, row.hash));
+      if (!dark_shader) {
+        ++refused;
+        std::printf("  %08X refused: no dark build\n", row.hash);
+        continue;
+      }
+      ID3D11ShaderResourceView* const occlusion = (plant == 8 ? nullptr : all_shadow_view.Get());
+      context->PSSetShaderResources(49, 1, &occlusion);
+      const auto dark_in_fog = draw(dark_shader.Get(), true);
+      const auto dark_packed = Read<std::array<uint32_t, 4>>(material);
+      const auto dark_depth = Read<std::array<uint32_t, 2>>(drawn);
+      constexpr std::array<float, 4> SHARES = {0.f, 0.25f, 0.5f, 1.f};
+      std::array<std::vector<Float4>, SHARES.size()> bare;  // the game's own, no fog, so much sun
+      for (size_t share = 0; share < SHARES.size(); ++share) {
+        Bind(reflection.Get(), SHARES[share], false);
+        bare[share] = draw(game.Get(), false);
+      }
+      const auto dark_bare = draw(dark_shader.Get(), false);
+      const auto left_fog = cut(row.fog, 0.f);
+      const bool no_fog_left = std::ranges::all_of(left_fog, [](const Float4& texel) { return texel[0] == 0.f || texel[0] == -7.f || !std::isfinite(texel[0]); });
+      // L3.
+      Bind(reflection.Get());
+      const auto lighting = Lighting(plant == 12 ? se::FLAT_SOLDIER : row.hash);
+      if (lighting.size() != 48) {
+        ++refused;
+        std::printf("  %08X refused: no lighting where the add-on looks for it\n", row.hash);
+        continue;
+      }
+      Bind(reflection.Get(), 1.f, true, false);
+      const auto lit_without = draw(game.Get(), false);
+      const auto dark_without = draw(dark_shader.Get(), true);
+      Bind(reflection.Get());
+      bool foliage = false;
+      const auto patched_out = PixelShader(twattila::screen_space_shadows::internal::PatchAmbient(code, &foliage));
+      constexpr std::array<Float4, 1> ONE = {Float4{1.f, 1.f, 1.f, 1.f}};
+      const auto one = Texture<Float4>(DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 1, ONE);
+      context->PSSetShaderResources(twattila::screen_space_shadows::internal::AMBIENT_SLOT, 1, one.GetAddressOf());
+      const auto taken_out = (patched_out ? draw(patched_out.Get(), false) : std::vector<Float4>(PIXELS, Float4{1e9f, 1e9f, 1e9f, 1e9f}));
+      constexpr Float4 BOUNCE = {0.6f, 1.1f, 0.3f, 1.f};
+      constexpr Float4 NO_BOUNCE = {5.f, 5.f, 5.f, 0.f};
+      const auto put_back = Mix(game_target, lit_without, dark_without, packed, depth, lighting, NO_BOUNCE);
+      const auto bounced = Mix(game_target, lit_without, dark_without, packed, depth, lighting, BOUNCE);
+      double ambient_apart = 0.;
+      double mix_apart = 0.;
+      double most_ambient = 0.;
+      for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+        if (wanted[pixel][3] == -7.f) continue;
+        std::array<double, 3> way = {normal[pixel][0], normal[pixel][1] * 4., normal[pixel][2]};
+        const double length = std::hypot(way[0], way[1], way[2]);
+        const double own_share = (1. - reflectance[pixel][0]) * (1. - std::clamp(double{fog[pixel][0]}, 0., 1.));
+        for (size_t channel = 0; channel < 3; ++channel) {
+          double cube = 0.;
+          for (size_t axis = 0; axis < 3; ++axis) {
+            const double along = way[axis] / length;
+            cube += along * along * lighting[8 + (8 * axis) + (along < 0. ? 4 : 0) + channel];
+          }
+          const double share = albedo[pixel][channel] * own_share;
+          const double ambient = share * cube * (lighting[44] > 0.f ? 1.44 : 1.);
+          const double whole = wanted[pixel][channel];
+          if (!std::isfinite(whole) || !std::isfinite(ambient)) continue;
+          const double of = std::max(1., std::abs(whole));
+          most_ambient = std::max(most_ambient, ambient);
+          const double apart = std::max({std::abs(whole - lit_without[pixel][channel] - ambient), std::abs(dark_in_fog[pixel][channel] - dark_without[pixel][channel] - ambient),
+                                         std::abs(double{taken_out[pixel][channel]} - lit_without[pixel][channel])}) / of;
+          ambient_apart = std::max(ambient_apart, std::isfinite(apart) ? apart : 1e9);
+          // The written colours have 10 and 8 bits, the normal's directions 16: half a step of each on what is added.
+          const double step = 1.44 * ((0.5 / 1023.) + (0.5 / 255.) + 1e-4) * 1.2;
+          const double mixed = std::max(std::abs(put_back[pixel][channel] - whole),
+                                        std::abs(bounced[pixel][channel] - lit_without[pixel][channel] - (std::clamp(double{albedo[pixel][channel]}, 0., 1.) * own_share * BOUNCE[channel] * 0.75))) / of;
+          if (albedo[pixel][channel] <= 1.f) mix_apart = std::max(mix_apart, std::isfinite(mixed) ? mixed / step : 1e9);
+        }
+      }
+      worst["ambient, of 1"] = std::max(worst["ambient, of 1"], ambient_apart);
+      worst["mix, of what its steps allow"] = std::max(worst["mix, of what its steps allow"], mix_apart);
+      if (ambient_apart > 1e-5) line += std::format(" ambient {:.2e} apart", ambient_apart);
+      if (mix_apart > 1.) line += std::format(" the mix {:.2f} x its steps apart", mix_apart);
+      if (most_ambient < 0.05) line += std::format(" hardly any ambient light ({:.3f})", most_ambient);
+      right = right && ambient_apart <= 1e-5 && mix_apart <= 1. && most_ambient >= 0.05;
+      double light_apart = 0.;
+      UINT sun_lit = 0;
+      UINT other_surface = 0;
+      for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+        if (wanted[pixel][3] == -7.f) continue;
+        if (dark_packed[pixel] != packed[pixel] || dark_depth[pixel] != depth[pixel]) ++other_surface;
+        bool lit = false;
+        for (size_t channel = 0; channel < 3; ++channel) {
+          const double whole = bare.back()[pixel][channel];
+          const double behind_fog = 1. - std::clamp(double{fog[pixel][0]}, 0., 1.);
+          if (!std::isfinite(whole) || !std::isfinite(double{wanted[pixel][channel]})) continue;
+          lit = lit || whole - bare.front()[pixel][channel] > 1e-3;
+          for (size_t share = 0; share < SHARES.size(); ++share) {
+            const double visible = SHARES[share];
+            const double want = bare[share][pixel][channel];
+            const double want_in_fog = wanted[pixel][channel] - (behind_fog * (whole - want));
+            const double got_bare = (whole * visible) + (dark_bare[pixel][channel] * (1. - visible));
+            const double got_in_fog = (wanted[pixel][channel] * visible) + (dark_in_fog[pixel][channel] * (1. - visible));
+            const double apart = std::max(std::abs(got_bare - want), std::abs(got_in_fog - want_in_fog)) / std::max(1., std::abs(whole));
+            light_apart = std::max(light_apart, std::isfinite(apart) ? apart : 1e9);
+          }
+        }
+        sun_lit += (lit ? 1u : 0u);
+      }
+      ID3D11ShaderResourceView* const none = nullptr;
+      context->PSSetShaderResources(49, 1, &none);
+      worst["light, of 1"] = std::max(worst["light, of 1"], light_apart);
+      least_sun_lit = std::min(least_sun_lit, sun_lit);
+      if (light_apart > 1e-5) line += std::format(" light {:.2e} apart", light_apart);
+      if (sun_lit < 200) line += std::format(" the sun reaches {} pixels alone", sun_lit);
+      if (!no_fog_left) line += " fog where none should be";
+      // A value may round the other way in another build of the program.
+      if (other_surface * 1000 > pixels) line += std::format(" the dark draw's surface differs at {} pixels", other_surface);
+      right = right && light_apart <= 1e-5 && sun_lit >= 200 && no_fog_left && other_surface * 1000 <= pixels;
+    }
+    for (const auto& [name, bar] : bars) {
+      right = right && bar.apart <= 1.;
+      worst[name] = std::max(worst[name], bar.apart);
+      if (bar.apart > 1.) line += std::format(" {} {:.2f} steps", name, bar.apart);
+      if (pixels >= 200 && bar.high - bar.low < 0.01) flat.push_back(std::format("{:08X} {}", row.hash, name));
+    }
+    worst["normal, degrees"] = std::max(worst["normal, degrees"], normal_apart);
+    worst["triangle's normal, degrees"] = std::max(worst["triangle's normal, degrees"], triangle_apart);
+    if (pixels < 200) {
+      ++not_run;
+      std::printf("  %08X not run: %u pixels drawn\n", row.hash, pixels);
+      continue;
+    }
+    ++run[static_cast<size_t>(row.row_class)];
+    if (!right) {
+      ++failed;
+      std::printf("  %08X wrong: target %s, depth %s, normal %.4f, triangle %.4f degrees%s\n", row.hash, (same ? "same" : "DIFFERS"), (depth_right ? "right" : "WRONG"), normal_apart, triangle_apart, line.c_str());
+    }
+  }
+  for (const auto& [name, apart] : worst) std::printf("worst %s: %.4f\n", name.c_str(), apart);
+  std::printf("flat over the picture (proves only its place): %zu\n", flat.size());
+  for (const auto& name : flat) std::printf("  flat %s\n", name.c_str());
+  std::printf("rows: solid %u of 241, blended %u of 123, leaves %u of 40 (the record alone); refused %u, not run %u, wrong %u\n", run[0], run[1], run[2], refused, not_run, failed);
+  const bool passed = run[0] == 241 && run[1] == 123 && run[2] == 40 && refused == 0 && not_run == 0 && failed == 0 && table_sum == TABLE_SUM;
+  std::printf("the sun reaches at least %u pixels of a solid row\n", least_sun_lit);
+  std::printf("%s L0 L3 L4\n", (passed ? "PASS" : "FAIL"));
+  return (passed ? 0 : 1);
+}

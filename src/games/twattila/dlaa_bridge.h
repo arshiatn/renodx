@@ -75,7 +75,10 @@ namespace twattila::dlaa_bridge {
 // (rr_last_guides).
 // v97 to v99: no block has them (other branches' numbers).
 // v100 (R-2402): the HUD's own opacity for frame generation, at the block's end (fg_hud_alpha).
-constexpr uint32_t VERSION = 100;
+// v111 (R-3372): the bounced light on the solid late surfaces, its two textures in and one out, at the block's end (rt_late_material).
+// v112 (no bytes, R-3372): a late request may ask that light also where Ray Reconstruction does not run, and gets it with a denoiser of its
+// own behind it. An older helper would answer with the noise as it is: refused.
+constexpr uint32_t VERSION = 112;
 constexpr uint32_t RT_PLACES_VERSION = 83;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t SET_EXCHANGE_VERSION = 82;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_WATER_LOBE_VERSION = 79;  // its own landing's number; a later one moves VERSION alone
@@ -88,6 +91,7 @@ constexpr uint32_t MOVING_VERSION = 94;  // its own landing's number; a later on
 constexpr uint32_t FG_HUD_ALPHA_VERSION = 100;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_FOG_MARCH_VERSION = 90;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RR_LAST_GUIDES_VERSION = 96;  // its own landing's number; a later one moves VERSION alone
+constexpr uint32_t RT_LATE_BOUNCE_VERSION = 111;  // its own landing's number; a later one moves VERSION alone
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -1561,6 +1565,15 @@ struct Shared {
   uint64_t fg_hud_alpha = 0;
   uint32_t fg_hud_alpha_written = 0;
   uint32_t fg_hud_alpha_end = 0;  // 0 (the block ends on 8 bytes)
+  // RT_LATE_BOUNCE_VERSION: the light that bounces onto the solid late surfaces, by the paths of the same frame's Light Bounce request
+  // started from them. All three of the late textures' size, or 0: none. The add-on's draws write the first two (surface_export.hpp
+  // Target, read by forward_surface.hlsli), and the add-on clears the third before each request that asks. Raw where that Light Bounce
+  // request had RT_PATH_RECONSTRUCTED, else through a REBLUR of that layer's own (v112); no answer while there is no room for it.
+  uint64_t rt_late_material = 0;  // R32G32B32A32_UINT
+  uint64_t rt_late_drawn = 0;     // R32G32B32A32_UINT, xy written
+  uint64_t rt_late_bounce = 0;    // R16G16B16A16_FLOAT: rgb as rt_bounce's, w 1: traced in this request (0: no answer)
+  uint32_t rt_late_bounced = 0;   // this late request asks it (RT_LATE_SOLID's alone)
+  uint32_t rt_late_bounce_fill = 0;
 };
 constexpr uint32_t RT_PLACES_NONE = 0xFFFFFFFFu;
 // The places' textures in turn, so that last frame's need no copy [NV: RTX Remix rtx_resources.h:346, :525, :531-532: the world positions in
@@ -1634,7 +1647,7 @@ struct PlacesTurn {
 };
 constexpr uint32_t RT_NO_BODY = 0xFFFFFFFFu;
 constexpr uint32_t RT_LATE_WATER = 0;
-constexpr uint32_t RT_LATE_SOLID = 1;  // ropes, nets, sail edges (R-2321)
+constexpr uint32_t RT_LATE_SOLID = 1;  // what fades (R-2321)
 constexpr uint32_t RT_LATE_LAYERS = 2;
 constexpr uint32_t RT_NO_CORNERS = 0xFFFFFFFFu;
 // SHaRC's default scene scale: RTX Remix's voxelSize 0.02 [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:113], the guide's
@@ -1643,7 +1656,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 100) return sizeof(Shared);
+  if (version >= 111) return sizeof(Shared);
+  if (version >= FG_HUD_ALPHA_VERSION) return offsetof(Shared, rt_late_material);
   if (version >= 96) return offsetof(Shared, fg_hud_alpha);
   if (version >= MOVING_VERSION) return offsetof(Shared, rr_last_camera);  // v95: no bytes
   if (version >= RT_BOUNCE_STRENGTH_VERSION) return offsetof(Shared, rt_moving_surface_count);
@@ -1770,7 +1784,9 @@ static_assert(SharedBytes(MOVING_VERSION) == offsetof(Shared, rt_moving_values) 
               "v96 starts right after v94's block in both builds");
 static_assert(SharedBytes(96) == offsetof(Shared, rr_last_guides_fill) + sizeof(uint32_t),
               "v100 starts right after v96's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, fg_hud_alpha_end) + sizeof(uint32_t),
+static_assert(SharedBytes(FG_HUD_ALPHA_VERSION) == offsetof(Shared, fg_hud_alpha_end) + sizeof(uint32_t),
+              "v111 starts right after v100's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, rt_late_bounce_fill) + sizeof(uint32_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.

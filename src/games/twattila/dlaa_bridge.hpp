@@ -202,6 +202,7 @@ struct LateRequest {
   std::array<uint32_t, 2> size = {};
   std::array<float, 16> inverse_view_projection = {};
   uint32_t layer = RT_LATE_WATER;
+  bool bounced = false;  // the bounce on them too (Shared::rt_late_bounced), into `rt_late_bounce`
 };
 
 // A reflections request (v8, rt_scene.hpp at the game's reflection pass): the render size, RT_REFLECTIONS and / or
@@ -301,6 +302,7 @@ struct PrepareOptions {
   bool fsr_masks = false;  // `bridge.fsr_masks` (Shared::fsr_masks), with FSR
   // Late light's (Shared::rt_late_depth and the three after it), with ray tracing: `bridge.rt_late_*`.
   bool late_light = false;
+  bool late_bounce = false;  // with `late_light`: `bridge.rt_late_material`, `rt_late_drawn` and `rt_late_bounce` (Shared::rt_late_material)
   bool water_lobe = false;  // `bridge.rt_water_lobe` (Far Water From Waves), with ray tracing
   // `bridge.rt_volume_light` and the three after it (torch light for smoke), with ray tracing: the store's cells across and down
   // and its slices (VolumeCells; 0: none).
@@ -567,6 +569,11 @@ struct Bridge {
   DrawnTexture rt_late_surface;
   Texture rt_late_visibility;
   Texture rt_late_tint;
+  // PrepareOptions::late_bounce's (v111 fields): what the solid late surfaces are made of, by their own draws, the light that bounces
+  // onto them by the helper. Empty where they could not be made.
+  DrawnTexture rt_late_material;
+  DrawnTexture rt_late_drawn;
+  Texture rt_late_bounce;
   DrawnTexture rt_water_lobe;  // PrepareOptions::water_lobe's (v79); empty where it could not be made
   // Ray Reconstruction's optional inputs (v25), the bits of `rr_extra` that asked for them.
   std::array<Texture, RR_EXTRA_INPUTS> rr_extra_textures;
@@ -1310,6 +1317,9 @@ struct SharedSet {
   uint64_t rt_late_surface = 0;
   uint64_t rt_late_visibility = 0;
   uint64_t rt_late_tint = 0;
+  uint64_t rt_late_material = 0;
+  uint64_t rt_late_drawn = 0;
+  uint64_t rt_late_bounce = 0;
   uint64_t rt_water_lobe = 0;
   uint64_t fg_frame = 0;
   uint64_t fg_hudless = 0;
@@ -1392,6 +1402,9 @@ inline void Publish(const SharedSet& set, std::span<const uint64_t> transferred 
   shared.rt_late_surface = set.rt_late_surface;
   shared.rt_late_visibility = set.rt_late_visibility;
   shared.rt_late_tint = set.rt_late_tint;
+  shared.rt_late_material = set.rt_late_material;
+  shared.rt_late_drawn = set.rt_late_drawn;
+  shared.rt_late_bounce = set.rt_late_bounce;
   shared.rt_water_lobe = set.rt_water_lobe;
   shared.fg_frame = set.fg_frame;
   shared.fg_hudless = set.fg_hudless;
@@ -1520,7 +1533,8 @@ inline auto SetTextures() {
                                         &bridge.rr_extra_textures[1], &bridge.rr_extra_textures[2], &bridge.fsr_masks[0], &bridge.fsr_masks[1],
                                         &bridge.dlss_exposure_texture, &bridge.fg_motion, &bridge.fg_haze, &bridge.fg_hud_alpha,
                                         &bridge.rt_late_depth, &bridge.rt_late_surface,
-                                        &bridge.rt_late_visibility, &bridge.rt_late_tint, &bridge.rt_water_lobe});
+                                        &bridge.rt_late_visibility, &bridge.rt_late_tint, &bridge.rt_water_lobe,
+                                        &bridge.rt_late_material, &bridge.rt_late_drawn, &bridge.rt_late_bounce});
 }
 
 // The bridge's device is going away (OnDestroyDevice checks that it is): the shared objects with it (the helper reopens the
@@ -1588,6 +1602,9 @@ inline void Release(bool tell_helper = false) {
   bridge.rt_late_surface = {};
   bridge.rt_late_visibility = {};
   bridge.rt_late_tint = {};
+  bridge.rt_late_material = {};
+  bridge.rt_late_drawn = {};
+  bridge.rt_late_bounce = {};
   bridge.rt_water_lobe = {};
   bridge.rr_extra_textures = {};
   bridge.dlss_exposure_texture = {};
@@ -1728,6 +1745,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   options.fog_smoke = options.fog_smoke && ray_tracing;
   options.fsr_masks = options.fsr_masks && upscaler == UPSCALER_FSR;
   options.late_light = options.late_light && ray_tracing;
+  options.late_bounce = options.late_bounce && options.late_light;
   options.bounce = (options.bounce || RecorderAsked()) && ray_tracing;
   options.light_mask = (options.light_mask || RecorderAsked()) && ray_tracing;
   options.tint = (options.tint || RecorderAsked()) && ray_tracing;
@@ -1872,6 +1890,9 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.rt_late_surface = {};
     bridge.rt_late_visibility = {};
     bridge.rt_late_tint = {};
+    bridge.rt_late_material = {};
+    bridge.rt_late_drawn = {};
+    bridge.rt_late_bounce = {};
     bridge.rt_water_lobe = {};
     bridge.rr_extra_textures = {};
     bridge.dlss_exposure_texture = {};
@@ -1928,6 +1949,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                {last.dlss_exposure_texture, &shared.dlss_exposure_texture},
                {last.rt_late_depth, &shared.rt_late_depth},
                {last.rt_late_surface, &shared.rt_late_surface},
+               {last.rt_late_material, &shared.rt_late_material},
+               {last.rt_late_drawn, &shared.rt_late_drawn},
                {last.rt_water_lobe, &shared.rt_water_lobe},
                {last.fg_frame, &shared.fg_frame},
                {last.fg_hudless, &shared.fg_hudless},
@@ -1973,7 +1996,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     // What an exchange of the size alone keeps, the last evaluation's answers among it: without them the next trace would light the
     // torches and the sun as without Ray Reconstruction for one frame.
     auto lasting = std::tie(bridge.output, bridge.rt_vertices, bridge.rt_sun, bridge.rt_environment, bridge.rt_smoke_map, bridge.rt_smoke_views,
-                            bridge.dlss_exposure_texture, bridge.rt_late_depth, bridge.rt_late_surface, bridge.rt_water_lobe, bridge.fg_haze, bridge.fg_hud_alpha,
+                            bridge.dlss_exposure_texture, bridge.rt_late_depth, bridge.rt_late_surface, bridge.rt_late_material, bridge.rt_late_drawn,
+                            bridge.rt_water_lobe, bridge.fg_haze, bridge.fg_hud_alpha,
                             bridge.fg_frame, bridge.fg_frame_rtv, bridge.fg_hudless, bridge.fg_hudless_rtv, bridge.reconstructing, bridge.reconstruction_answered);
     {
       const auto kept = std::apply([](const auto&... each) { return std::make_tuple(each...); }, lasting);
@@ -2371,6 +2395,15 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
            && (texture->rtv || SUCCEEDED(answer = device->CreateRenderTargetView(texture->texture.Get(), nullptr, texture->rtv.GetAddressOf()))
                || not_made(format_name(format) + " as a render target", answer));
   };
+  // The helper closes only what the block names.
+  const auto let_handles_go = [&](std::initializer_list<uint64_t*> handles) {
+    for (uint64_t* const handle : handles) {
+      if (*handle == 0) continue;
+      internal::CloseInHelper(std::span(handle, 1));
+      transferred_count = std::remove(transferred.begin(), transferred.begin() + transferred_count, *handle) - transferred.begin();
+      *handle = 0;
+    }
+  };
   if (options.late_light) {
     if (!make_drawn(DXGI_FORMAT_R32_FLOAT, &bridge.rt_late_depth, &shared.rt_late_depth)
         || !make_drawn(DXGI_FORMAT_R16G16B16A16_SNORM, &bridge.rt_late_surface, &shared.rt_late_surface)
@@ -2380,15 +2413,19 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
       bridge.rt_late_surface = {};
       bridge.rt_late_visibility = {};
       bridge.rt_late_tint = {};
-      // The helper closes only what the block names.
-      for (uint64_t* const handle : {&shared.rt_late_depth, &shared.rt_late_surface, &shared.rt_late_visibility, &shared.rt_late_tint}) {
-        if (*handle == 0) continue;
-        internal::CloseInHelper(std::span(handle, 1));
-        transferred_count = std::remove(transferred.begin(), transferred.begin() + transferred_count, *handle) - transferred.begin();
-        *handle = 0;
-      }
+      let_handles_go({&shared.rt_late_depth, &shared.rt_late_surface, &shared.rt_late_visibility, &shared.rt_late_tint});
       renodx::utils::log::w("[Total War] DLAA: late light's textures could not be made: the water keeps the game's sun light.", unmade);
     }
+  }
+  if (options.late_bounce
+      && !(bridge.rt_late_tint.texture && make_drawn(DXGI_FORMAT_R32G32B32A32_UINT, &bridge.rt_late_material, &shared.rt_late_material)
+           && make_drawn(DXGI_FORMAT_R32G32B32A32_UINT, &bridge.rt_late_drawn, &shared.rt_late_drawn)
+           && make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.rt_late_bounce, &shared.rt_late_bounce))) {
+    bridge.rt_late_material = {};
+    bridge.rt_late_drawn = {};
+    bridge.rt_late_bounce = {};
+    let_handles_go({&shared.rt_late_material, &shared.rt_late_drawn, &shared.rt_late_bounce});
+    renodx::utils::log::w("[Total War] DLAA: the bounce on what the game draws solid late could not be made: it keeps the game's ambient light.", unmade);
   }
   if (options.water_lobe) {
     const size_t transferred_before = transferred_count;
@@ -3106,7 +3143,8 @@ inline bool TraceDi(ID3D11DeviceContext* context, const DiRequest& request) {
 }
 
 // The sun on the late surfaces drawn into `bridge.rt_late_depth` / `rt_late_surface`, in the helper into `rt_late_visibility` /
-// `rt_late_tint`, which the game's GPU then waits for; false: no answer in this frame.
+// `rt_late_tint`, which the game's GPU then waits for; false: no answer in this frame. Where the request asks the bounce, the add-on
+// has cleared `rt_late_bounce` before it.
 inline bool TraceLate(ID3D11DeviceContext* context, const LateRequest& request) {
   if (!bridge.ray_tracing || !bridge.rt_late_tint.texture) return false;
   return internal::Request(context, TRACE_LATE, [&](Shared* shared) {
@@ -3117,6 +3155,7 @@ inline bool TraceLate(ID3D11DeviceContext* context, const LateRequest& request) 
     shared->rt_height = request.size[1];
     std::ranges::copy(request.inverse_view_projection, shared->rt_late_unproject);
     shared->rt_late_layer = request.layer;
+    shared->rt_late_bounced = (request.bounced && bridge.rt_late_bounce.texture) ? 1u : 0u;
   });
 }
 

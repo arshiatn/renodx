@@ -2028,6 +2028,7 @@ struct Runtime {
   uint64_t fog_march_frame = UINT64_MAX;    // the frame whose trace counts and asked for the fog march
   uint64_t bounced_frame = UINT64_MAX;    // the frame the Light Bounce was traced (a texel each `bounce_scale` pixels)
   UINT bounce_scale = 1;
+  float bounce_strength = 0.f;            // what its draw puts it on with (torch_pair::SunDraw::strength)
   std::array<UINT, 2> bounce_size = {};   // its texels (a keep needs the same with the same scale: TraceLightBounce)
   std::vector<std::array<float, 4>> bounced_lights;  // the lights whose own light it holds (lights_in_bounce 1), else none
   bool bounced_plain = false;             // it holds no light that the game draws itself in a missed frame: no paths' sky, not those lights'
@@ -2447,6 +2448,16 @@ inline bool ReconstructionExpected(const Settings& settings) {
 // The Denoiser at NRD is asked (RT_NRD) while Ray Reconstruction denoises nothing: a set's first traced frame under RR
 // asks no NRD: its sun is hard, its ambient keeps the built-in history.
 inline bool NrdAsked(const Settings& settings) { return settings.nrd && !ReconstructionExpected(settings); }
+
+// Whether this frame's paths can start once more from the solid things the game draws after them (late_light.hpp): never while the
+// paths' sky and the game's ambient light would both be on them (a held bounce, TraceLightBounce). Raw under Ray Reconstruction, which
+// cleans the finished picture; under every other denoiser the helper gives that layer a REBLUR of its own [NV: RTXPT 303b408
+// Sample.cpp:3598-3633]. Not in the frames in which the one hands over to the other: that denoiser would be made for them alone. Under the lock.
+inline bool LateBounceNow() {
+  const auto& bridge = dlaa_bridge::bridge;
+  return runtime.bounced_frame == runtime.frame && runtime.settings.path_tracing && runtime.path_ambient_on == runtime.paths_replace
+         && (bridge.reconstructing ? !bridge.nrd_ask_bounce : !ReconstructionExpected(runtime.settings));
+}
 
 // The sun's soft shadows at Built-in: SIGMA too, without history (the helper decides, rt_d3d12.hpp), so the trace reads the guides for it.
 // `reconstructed`: Ray Reconstruction denoises the frame.
@@ -8142,6 +8153,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   PublishAmbientReplaced();
   runtime.bounce_scale = scale;
   runtime.bounce_size = {width, height};
+  runtime.bounce_strength = draw.strength;
   if (held != nullptr) {
     *held = hold && (!resolved || from_history);
     if (*held && resolved) {

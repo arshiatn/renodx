@@ -358,7 +358,7 @@ if (-not (Test-Path "$sharc\include\SharcCommon.h")) {
     "SHaRC 1.8.3 could not be fetched ($_)"
   }
 }
-Remove-Item "$out\rt_path_sharc*.h", "$out\rt_sharc_*.h", "$out\rt_reflect*_sharc*.h" -ErrorAction SilentlyContinue
+Remove-Item "$out\rt_path_sharc*.h", "$out\rt_sharc_*.h", "$out\rt_reflect*_sharc*.h", "$out\rt_late_path*.h" -ErrorAction SilentlyContinue
 if (Test-Path "$sharc\include\SharcCommon.h") {
   $sharc_version = (Select-String -Path "$sharc\include\SharcCommon.h" -Pattern '#define SHARC_VERSION_(MAJOR|MINOR|BUILD)\s+(\d+)' |
                     ForEach-Object { $_.Matches[0].Groups[2].Value }) -join '.'
@@ -390,6 +390,7 @@ if (Test-Path "$sharc\include\SharcCommon.h") {
                       @('rt_path.cs_6_5', 'SHARC_QUERY=1 REFLECT_RESERVOIR BACK_FACING_COSINE=0.05f', 'rt_reflect_reservoir_graze_sharc', 'RT_REFLECT_RESERVOIR_GRAZE_SHARC'))
   foreach ($sharc_shader in $sharc_reflect + @(@('rt_path.cs_6_5', 'SHARC_QUERY=1', 'rt_path_sharc', 'RT_PATH_SHARC'), @('rt_path.cs_6_5', 'SHARC_QUERY=1 PATH_ONE_SAMPLE', 'rt_path_sharc_one', 'RT_PATH_SHARC_ONE'),
                               @('rt_path.cs_6_5', 'SHARC_QUERY=1 PATH_ONE_SAMPLE GI_RTXDI', 'rt_path_sharc_gi', 'RT_PATH_SHARC_GI'),
+                              @('rt_late_path', 'SHARC_QUERY=1 LATE_SURFACE', 'rt_late_path_sharc', 'RT_LATE_PATH_SHARC'),
                               @('rt_sharc_update', 'SHARC_UPDATE=1 SHARC_PROPAGATION_DEPTH=2', 'rt_sharc_update', 'RT_SHARC_UPDATE'),
                               @('rt_sharc_update', "SHARC_UPDATE=1 $sharc_depth_3", 'rt_sharc_update_d3r2', 'RT_SHARC_UPDATE_D3R2'),
                               @('rt_sharc_resolve', '', 'rt_sharc_resolve', 'RT_SHARC_RESOLVE'))) {
@@ -553,6 +554,9 @@ foreach ($build in @(@('', @()), @('_nearest', @('-D', 'NRD_AO_HIT_DISTANCE'))))
   Dxc -nologo -T cs_6_5 -E main -O3 -D LATE_SURFACE @own -Fh "$out\rt_late_sun$($build[0]).h" -Vn "RT_LATE_SUN$($build[0].ToUpper())" "$PSScriptRoot\rt_late_sun.hlsl"
   Dxc -nologo -T cs_6_9 -E main -O3 -D LATE_SURFACE -D OPACITY_MICROMAPS @own -Fh "$out\rt_late_sun$($build[0])_omm.h" -Vn "RT_LATE_SUN$($build[0].ToUpper())_OMM" "$PSScriptRoot\rt_late_sun.hlsl"
 }
+# The Light Bounce's paths from the solid ones of those surfaces (bridge v111); their SHaRC build stands with the ground's above.
+DxcHits -nologo -T cs_6_5 -E main -O3 @regir -D LATE_SURFACE -Fh "$out\rt_late_path.h" -Vn RT_LATE_PATH "$PSScriptRoot\rt_late_path.hlsl"
+DxcHits -nologo -T cs_6_9 -E main -O3 @regir -D LATE_SURFACE -D OPACITY_MICROMAPS -Fh "$out\rt_late_path_omm.h" -Vn RT_LATE_PATH_OMM "$PSScriptRoot\rt_late_path.hlsl"
 foreach ($shader in @(@('rt_scene_data', 'RT_SCENE_DATA'), @('rt_compact', 'RT_COMPACT'), @('rt_place', 'RT_PLACE'), @('rt_kept_boxes', 'RT_KEPT_BOXES'), @('rt_smoke_boxes', 'RT_SMOKE_BOXES'),
                       @('rt_omm_uvs', 'RT_OMM_UVS'), @('rt_omm_mask', 'RT_OMM_MASK'), @('rt_sway', 'RT_SWAY'), @('rt_probe', 'RT_PROBE'))) {
   $counts = if ($env:RENODX_TW_RECORDER_BUILD -and $shader[0] -eq 'rt_compact') { @('-D', 'COUNT_CUTS') } else { @() }
@@ -673,7 +677,7 @@ $nrd_defines = @()
 $nrd_signals = @('SUN', 'AMBIENT', 'BOUNCE', 'REFLECT', 'REFLECT_OCCLUSION')
 foreach ($signal in $nrd_signals) { Remove-Item "$out\rt_nrd_front_$signal.h", "$out\rt_nrd_finish_$signal.h" -ErrorAction SilentlyContinue }
 Remove-Item "$out\rt_di_confidence_*.h" -ErrorAction SilentlyContinue
-Remove-Item "$out\rt_nrd_front_PAIR.h", "$out\rt_nrd_finish_PAIR.h", "$out\rt_nrd_front_SUN_AMBIENT.h", "$out\rt_nrd_front_LATE_SUN.h", "$out\rt_nrd_front_LATE_SUN_SOLID.h", "$out\rt_nrd_finish_SUN_VIEW_Z.h", "$out\rt_nrd_finish_AMBIENT_VIEW_Z.h" -ErrorAction SilentlyContinue
+Remove-Item "$out\rt_nrd_front_PAIR.h", "$out\rt_nrd_finish_PAIR.h", "$out\rt_nrd_front_SUN_AMBIENT.h", "$out\rt_nrd_front_LATE_SUN.h", "$out\rt_nrd_front_LATE_SUN_SOLID.h", "$out\rt_nrd_front_LATE_BOUNCE.h", "$out\rt_nrd_finish_SUN_VIEW_Z.h", "$out\rt_nrd_finish_AMBIENT_VIEW_Z.h" -ErrorAction SilentlyContinue
 if (Test-Path "$nrd\_Bin\NRD.lib") {
   "NRD: $nrd"
   $nrd_include = @("-imsvc$nrd\Include")
@@ -715,6 +719,13 @@ if (Test-Path "$nrd\_Bin\NRD.lib") {
       DxcSharc rt_path.cs_6_5 "rt_path_sharc$($rays[0])_nrd" "RT_PATH_SHARC$($rays[0].ToUpper())_NRD" -D SHARC_QUERY=1 -D NRD_HIT_CLAMP @own @regir
     }
   }
+  # The late surfaces' paths for a REBLUR of their own (rt_d3d12.hpp nrd_late_bounce_), and its front.
+  DxcHits -nologo -T cs_6_5 -E main -O3 @regir -D LATE_SURFACE -D NRD_HIT_CLAMP -Fh "$out\rt_late_path_nrd.h" -Vn RT_LATE_PATH_NRD "$PSScriptRoot\rt_late_path.hlsl"
+  DxcHits -nologo -T cs_6_9 -E main -O3 @regir -D LATE_SURFACE -D NRD_HIT_CLAMP -D OPACITY_MICROMAPS -Fh "$out\rt_late_path_nrd_omm.h" -Vn RT_LATE_PATH_NRD_OMM "$PSScriptRoot\rt_late_path.hlsl"
+  if (Test-Path "$sharc\include\SharcCommon.h") {
+    DxcSharc rt_late_path "rt_late_path_sharc_nrd" "RT_LATE_PATH_SHARC_NRD" -D SHARC_QUERY=1 -D LATE_SURFACE -D NRD_HIT_CLAMP @regir
+  }
+  Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D NRD_FRONT_LATE_BOUNCE -D LATE_SURFACE -Fh "$out\rt_nrd_front_LATE_BOUNCE.h" -Vn RT_NRD_FRONT_LATE_BOUNCE "$PSScriptRoot\rt_nrd_front.hlsl"
   # R-876 (rt_d3d12.hpp): the front for SIGMA and the AO REBLUR at once, and their finishes with the sky from the front's
   # view depth (the plain ones above: RENODX_TW_TEST_NRD_OLD_FRONT / _OLD_FINISH).
   Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D NRD_FRONT_SUN -D NRD_FRONT_AMBIENT -Fh "$out\rt_nrd_front_SUN_AMBIENT.h" -Vn RT_NRD_FRONT_SUN_AMBIENT "$PSScriptRoot\rt_nrd_front.hlsl"

@@ -611,7 +611,7 @@ inline ID3D11ShaderResourceView* Dimmed() {
   return (internal::runtime.dimmed && internal::runtime.computed_frame == internal::runtime.frame) ? internal::runtime.objects.dimmed_srv.Get() : nullptr;
 }
 
-// The smoke on a surface the game draws after the sun draws (late light's battle water and ropes): `depth`, its own, of their size.
+// The smoke on a surface the game draws after the sun draws (late light's battle water and what fades): `depth`, its own, of their size.
 // 1 - what this frame's map lets through to it, for its light after the rays' denoiser as the ground's [NVIDIA: the same slides,
 // "Step 4: Sample from PSM", at the surface that is lit]. Null as Dimmed: the rays bring the smoke, or there is none.
 inline ID3D11ShaderResourceView* OnSurface(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth) {
@@ -627,7 +627,7 @@ inline ID3D11ShaderResourceView* OnSurface(ID3D11DeviceContext* native, ID3D11Sh
     if (objects.late_again.Waits(runtime.frame)) return nullptr;
     if (!internal::MakeShade(objects.device.Get(), objects.width, objects.height, std::addressof(objects.late_uav), std::addressof(objects.late_srv))) {
       if (objects.late_again.Failed(runtime.frame)) {
-        renodx::utils::log::w("[Total War] Smoke shadows: could not create the light for water and ropes; none there until it can.");
+        renodx::utils::log::w("[Total War] Smoke shadows: could not create the light for water and fading things; none there until it can.");
       }
       return nullptr;
     }

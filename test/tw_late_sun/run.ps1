@@ -37,11 +37,22 @@ if ($Rows.Count -eq 0) {
     'case=turns places=1 nrd=1 write=1', 'case=turns places=1 nrd=1', 'case=turns places=1 nrd=1 depth=untold', 'case=turns places=1 nrd=1 depth=1', 'case=turns places=1 nrd=1 depth=1 fault=depth',
     # The same for the unified path tracing's denoiser.
     'case=turns places=1 nrd=1 pair=1 write=1', 'case=turns places=1 nrd=1 pair=1', 'case=turns places=1 nrd=1 pair=1 depth=untold', 'case=turns places=1 nrd=1 pair=1 depth=1', 'case=turns places=1 nrd=1 pair=1 depth=1 fault=depth',
+    # The light that bounces onto a solid late surface.
+    'case=bounce route=rr', 'case=bounce route=rr sharc=1', 'case=bounce route=rr reflect=1', 'case=bounce route=rr bed=1', 'case=bounce route=rr bed=1 reuse=1',
+    'case=bounce route=rr slope=1', 'case=bounce route=rr bed=1 fault=bed',
+    # The same light behind that surface's own denoiser, and its planted faults.
+    'case=bounce route=nrd', 'case=bounce route=nrd sharc=1', 'case=bounce route=nrd bed=1', 'case=bounce route=nrd bed=1 move=1', 'case=bounce route=nrd slope=1',
+    'case=bounce route=nrd view=2560', 'case=bounce route=nrd stripes=1', 'case=bounce route=nrd start=apart', 'case=bounce route=nrd idle=1', 'case=bounce route=nrd room=1',
+    'case=bounce route=nrd move=1', 'case=bounce route=nrd skew=1', 'case=bounce route=nrd away=1',
+    'case=bounce route=builtin', 'case=bounce route=builtin bed=1', 'case=bounce route=amd bed=1',
+    'case=bounce route=nrd fault=raw', 'case=bounce route=nrd bed=1 fault=bed', 'case=bounce route=nrd bed=1 move=1 fault=motion',
+    'case=bounce route=nrd start=apart fault=lost', 'case=bounce route=nrd idle=1 fault=idle',
     'case=hard route=rr far=1 fault=rows', 'case=hard route=rr fault=blocks', 'case=soft route=nrd bed=1 fault=bed', 'case=soft route=nrd bed=1 move=1 fault=motion', 'case=soft route=nrd bed=1 move=1 depth=1 fault=depth',
     'case=soft route=nrd bed=1 fault=turn', 'case=soft route=builtin bed=1 fault=turn', 'case=soft route=nrd idle=1 fault=idle', 'case=soft route=nrd start=apart fault=lost')
 }
 # Each planted fault's own check (tests.cpp).
 $soft = "FAIL: the late surface's soft shadow is the ground's own at its place"
+$bounced = "FAIL: the light on the late surface is a G-buffer surface's of the same place, triangle, normal and colour"
 $caught = @{
   own_ground = 'FAIL: the planted fault, told by the textures and by the picture'
   own_water = 'FAIL: the planted fault, told by the textures and by the picture'
@@ -54,6 +65,11 @@ $caught = @{
   turn = $soft
   lost = $soft
   idle = "FAIL: the late light's memory goes 600 frames after its last request and comes back with the next"
+  bounce_raw = $bounced
+  bounce_bed = $bounced
+  bounce_motion = $bounced
+  bounce_lost = "FAIL: the late surface's cleaned light is the G-buffer surface's own at its place"
+  bounce_idle = 'FAIL: the denoiser made at its first request'
 }
 $failed = @()
 $bytes = @{}  # inputs=start's and inputs=exchange's
@@ -64,7 +80,7 @@ foreach ($row in $Rows) {
   if ($row -match 'inputs=(\w+)') { $bytes[$Matches[1]] = "$(@($lines) -match '^INPUTS ')" }
   if ($row -match 'fault=(\w*)') {
     # A fault's run must fail by its own check: no ticket, no helper, a set-up's check or the time limit shows nothing.
-    $line = $caught[$(if ($row -like 'case=turns*fault=depth*') { 'depth_turns' } else { $Matches[1] })]
+    $line = $caught[$(if ($row -like 'case=turns*fault=depth*') { 'depth_turns' } elseif ($row -like 'case=bounce*') { "bounce_$($Matches[1])" } else { $Matches[1] })]
     if ($LASTEXITCODE -eq 0 -or -not $line -or -not @($lines | Where-Object { "$_".StartsWith($line) }).Count) { $failed += "$row (NOT PROVEN: '$line' missing)" }
   } elseif ($LASTEXITCODE -ne 0) {
     $failed += $row

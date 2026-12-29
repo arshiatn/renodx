@@ -8,7 +8,8 @@ import sys
 CLANG = "C:/Program Files/LLVM/bin/clang-cl.exe"
 TARGETS = ("i686-pc-windows-msvc", "x86_64-pc-windows-msvc")
 FAULTS = [
-    ("v100's block read as v96's", "  if (version >= 100) return sizeof(Shared);\n", ""),
+  ("v111's block read as v100's", "  if (version >= 111) return sizeof(Shared);\n", ""),
+  ("v100's block read as v96's", "  if (version >= FG_HUD_ALPHA_VERSION) return offsetof(Shared, rt_late_material);\n", ""),
   ("v96's block read as v94's", "  if (version >= 96) return offsetof(Shared, fg_hud_alpha);\n", ""),
   ("v94's block read as v91's", "  if (version >= MOVING_VERSION) return offsetof(Shared, rr_last_camera);  // v95: no bytes\n", ""),
   ("v91's block read as v90's", "  if (version >= RT_BOUNCE_STRENGTH_VERSION) return offsetof(Shared, rt_moving_surface_count);\n", ""),
@@ -56,6 +57,7 @@ FAULTS = [
   ("a field after v94's without a version", "  uint64_t rt_moving_values = 0;\n", "  uint64_t rt_moving_values = 0;\n  uint64_t rt_new = 0;\n"),
   ("a field after v96's without a version", "  uint32_t rr_last_guides_fill = 0;\n", "  uint32_t rr_last_guides_fill = 0;\n  uint64_t rt_new = 0;\n"),
   ("a field after v100's without a version", "  uint32_t fg_hud_alpha_end = 0;  // 0 (the block ends on 8 bytes)\n", "  uint32_t fg_hud_alpha_end = 0;\n  uint64_t rt_new = 0;\n"),
+  ("a field after v111's without a version", "  uint32_t rt_late_bounce_fill = 0;\n", "  uint32_t rt_late_bounce_fill = 0;\n  uint64_t rt_new = 0;\n"),
   ("a field after v87's without a version", "  uint64_t rt_volume_torches[2] = {};\n", "  uint64_t rt_volume_torches[2] = {};\n  uint64_t rt_new = 0;\n"),
   ("a field after v89's without a version", "  float rt_smoke_brightness = 0.f;", "  uint64_t rt_new = 0;\n  float rt_smoke_brightness = 0.f;"),
   ("a field after the fog march's without a version", "  uint32_t rt_air_fill = 0;\n", "  uint32_t rt_air_fill = 0;\n  uint64_t rt_new = 0;\n"),

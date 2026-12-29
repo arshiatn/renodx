@@ -1599,8 +1599,8 @@ constexpr auto SCENE_LATE_DRAWS = WithTwins<3>(std::array<uint32_t, 12>{
     0x0124E91B, 0x02EAFEAD, 0x03B081BA, 0x18E61789, 0x274B8CD1, 0x5775146F, 0x6A1F6AEE, 0x9BA9C52B, 0x9BC45B7A, 0xAFA39BBE,
     0xB3283044, 0xD5428B97});
 // Drawn into the lit scene after the fog and no see-through layer over a solid surface, so in Ray Reconstruction's picture
-// before particles too (anti_aliasing.hpp InstallColorBefore): the sky's clouds and sun, and the overlay with the ropes, nets and sail
-// edges [OURS: their own draw DF98CBDF writes the scene's depth (298 of 298 recorded), so for Ray Reconstruction they are the
+// before particles too (anti_aliasing.hpp InstallColorBefore): the sky's clouds and sun, and the overlay with what fades
+// [OURS: their own draw DF98CBDF writes the scene's depth (298 of 298 recorded), so for Ray Reconstruction they are the
 // first surface, and the picture has to be of the surface its depth is of; dxvk-remix's see-through layers leave the depth
 // alone]. One build each in every pack. Left out: the battle's border 12040768, the fire arcs F4604756, the deployment
 // border 2EF41A96 and the particles.
@@ -2758,6 +2758,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     aa_settings.late_guides = true;
     // The water's own sun shadow (late_light.hpp): its textures in the bridge.
     aa_settings.late_light = rt_settings.shadows_only;
+    aa_settings.late_bounce = rt_settings.light_bounce && rt_settings.path_tracing && twattila::surface_export::Asked();
     aa_settings.bounce_textures = rt_settings.light_bounce || rt_settings.reflections;
     aa_settings.light_mask = rt_settings.local_lights;
     aa_settings.tint = rt_settings.coloured_shadows;
@@ -5464,7 +5465,7 @@ bool AttachAddon() {
                                                     reshade::api::device_api::d3d12, reshade::api::device_api::opengl,
                                                     reshade::api::device_api::vulkan};
     renodx::mods::shader::ignored_device_apis = renodx::mods::swapchain::ignored_device_apis;
-    // Ropes and nets are Ray Reconstruction's surface where they are drawn.
+    // What fades is Ray Reconstruction's surface where it is drawn.
     twattila::anti_aliasing::surface_guides_shader = __aa_rr_surface_guides;
     twattila::anti_aliasing::depth_change_shader = __aa_dlaa_prepare_depth;
   }
@@ -5965,7 +5966,8 @@ bool AttachAddon() {
   }
   if constexpr (ATTILA64) {
     // The battle's waters take the sun's shadow on their own surface (R-2409): after all else that binds for their draws.
-    if (twattila::late_light::SolidAsked()) twattila::screen_space_shadows::KeepWholeLight(twattila::late_light::SOLID_PIXEL_SHADERS);
+    // Then the solid things of its forward passes (R-3372), behind their switch.
+    if (twattila::surface_export::Asked()) twattila::screen_space_shadows::KeepWholeLight(twattila::surface_export::Shaders());
     twattila::late_light::Install({
         .frame = [] {
           const auto& bridge = twattila::dlaa_bridge::bridge;
@@ -5973,6 +5975,7 @@ bool AttachAddon() {
           const std::shared_lock lock(runtime.mutex);
           // As the forward passes at t49 (rt_scene.hpp OnShadowReaderDraw).
           auto* const smoked = twattila::smoke_map::Dimmed();
+          const bool bounced = twattila::rt_scene::internal::LateBounceNow();
           return twattila::late_light::Frame{
               .number = runtime.frame,
               .shadows_only = twattila::rt_scene::internal::active.load(std::memory_order_relaxed) && runtime.settings.shadows_only,
@@ -5982,10 +5985,18 @@ bool AttachAddon() {
               .tint = runtime.settings.coloured_shadows ? bridge.rt_tint.srv.Get() : nullptr,
               .render_size = {runtime.positions.size[0], runtime.positions.size[1]},
               .camera = {runtime.positions.camera[0], runtime.positions.camera[1], runtime.positions.camera[2]},
+              .clip_to_eye = (runtime.eye[3] != 0.f ? runtime.positions.inverse_view_projection : std::array<float, 16>{}),
+              .ambient_replaced = twattila::rt_scene::internal::PathsReplaceAmbientNow(),
+              .bounce_strength = runtime.bounce_strength,
+              .sun = bridge.rt_sun.srv.Get(),
               .textures = {.depth_target = bridge.rt_late_depth.rtv.Get(), .depth = bridge.rt_late_depth.srv.Get(),
                            .surface_target = bridge.rt_late_surface.rtv.Get(), .surface = bridge.rt_late_surface.srv.Get(),
                            .visibility = bridge.rt_late_visibility.srv.Get(), .tint = bridge.rt_late_tint.srv.Get(),
-                           .tint_target = bridge.rt_late_tint.uav.Get(), .width = bridge.width, .height = bridge.height}};
+                           .tint_target = bridge.rt_late_tint.uav.Get(), .bounce = (bounced ? bridge.rt_late_bounce.srv.Get() : nullptr),
+                           .bounce_target = bridge.rt_late_bounce.uav.Get(),
+                           .solid_surface = {{{.target = bridge.rt_late_material.rtv.Get(), .view = bridge.rt_late_material.srv.Get()},
+                                              {.target = bridge.rt_late_drawn.rtv.Get(), .view = bridge.rt_late_drawn.srv.Get()}}},
+                           .width = bridge.width, .height = bridge.height}};
         },
         .whole_light = twattila::screen_space_shadows::WholeLight,
         .waves = twattila::water_builds::DrawnWaves,
@@ -6000,20 +6011,26 @@ bool AttachAddon() {
             request = {.frame = runtime.frame,
                        .size = {runtime.positions.size[0], runtime.positions.size[1]},
                        .inverse_view_projection = runtime.positions.inverse_view_projection,
-                       .layer = layer};
-            denoised = twattila::rt_scene::internal::NrdAsked(runtime.settings);
+                       .layer = layer,
+                       .bounced = layer == twattila::dlaa_bridge::RT_LATE_SOLID && twattila::rt_scene::internal::LateBounceNow()};
+            // Their movement for the denoisers behind this request: the sun's at NRD, the bounced light's wherever Ray Reconstruction does not run.
+            denoised = twattila::rt_scene::internal::NrdAsked(runtime.settings) || (request.bounced && !twattila::dlaa_bridge::bridge.reconstructing);
           }
           if (denoised) twattila::anti_aliasing::WriteLateGuides(native, layer == twattila::dlaa_bridge::RT_LATE_WATER);
           return twattila::dlaa_bridge::TraceLate(native, request);
         },
         .restore_bindings = twattila::object_motion::internal::RestoreBindings,
         .smoke = twattila::smoke_map::OnSurface,
+        .without_ambient = [](ID3D11DeviceContext* native, ID3D11Buffer* lighting) {
+          const std::unique_lock lock(twattila::rt_scene::internal::runtime.mutex);
+          return twattila::rt_scene::internal::WithoutAmbientCube(native, lighting);
+        },
     });
     reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(OnLateLightBind);
     reshade::register_event<reshade::addon_event::destroy_device>(twattila::late_light::OnDestroyDevice);
   }
   if constexpr (ATTILA64) {
-    // Ropes, nets, sail edges and parts of soldiers (208 builds, ps30_alpha_overlay*) write depth after the reflection pass, into a picture of their
+    // What fades (208 builds, ps30_alpha_overlay*: missiles, soldiers, siege engines) writes depth after the reflection pass, into a picture of their
     // own that this one draw then lays over the scene (the sky writes the clear's 1, the campaign's shroud its own copy of the depth).
     renodx::utils::command_action::Register(
         twattila::anti_aliasing::OnLateDepthDraw, {.shader_hash = 0x897B04AF, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});

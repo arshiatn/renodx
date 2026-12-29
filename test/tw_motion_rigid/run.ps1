@@ -5,7 +5,7 @@
 # runs each fault's one part as a CONTROL, in a process of its own, with that one fault put in (--planted <name>).
 # The GPU run holds a shared ticket of tools/tw's GPU lock (-Cost an exclusive one: timed draws, ruling V37); -NoLock:
 # the caller holds the lock already. -Parts: only these (tests.cpp main, "word,old").
-# Below 3 GB of free RAM it stops (peak: 2.0 GB, WARP, 12-22).
+# A run waits in the lock's queue until 3 GB of RAM are free (peak: 2.0 GB, WARP, 12-22); with -NoLock it stops below that.
 # -Step build: the exes alone (through the build queue), run: what is built. -Cost (ruling V34): only V27's cost arm, the part
 # "cost" in this exe (the in-draw motion in R32G32_FLOAT) and with half_motion planted (R16G16_FLOAT): untimed numbers, not a gate;
 # for numbers to keep, run it in a quiet window (no agents).
@@ -100,9 +100,11 @@ $Controls = @(
   @{ Name = 'numbers_gone_unasked'; Part = 'numbers'; Scene = 'NVIDIA''s functions missing'; From = '!by_primitive_id && gone != nullptr && '; To = '!by_primitive_id && !PLANTED(numbers_gone_unasked) && gone != nullptr && ' },
   @{ Name = 'numbers_vertex_first'; Part = 'numbers'; Scene = 'SV_PrimitiveID while NVIDIA''s shader has no answer'; From = 'if (state.shaders.soldiers->primitive_id_first && !own_number'; To = 'if (!PLANTED(numbers_vertex_first) && state.shaders.soldiers->primitive_id_first && !own_number' },
   @{ Name = 'numbers_first_unsaid'; Part = 'numbers'; Scene = 'SV_PrimitiveID while NVIDIA''s shader has no answer'; From = "        own_number = true;`n"; To = "        if (!PLANTED(numbers_first_unsaid)) own_number = true;`n" },
-  @{ Name = 'surface_wrong_normal'; Part = 'surface'; File = 'surface_export.hpp'; From = '  move(NORMAL, 0x7, swizzled(TEMP, shader->normal_first, shader->normal_first + 1, shader->normal_first + 2, shader->normal_first), shader->normal);'; To = "  const uint32_t first_normal = (PLANTED(surface_tdd_sm4_first) ? 0u : shader->normal_first);`n  move(NORMAL, 0x7, swizzled(TEMP, first_normal, first_normal + 1, first_normal + 2, first_normal), (PLANTED(surface_wrong_normal) ? shader->albedo : shader->normal));" },
-  @{ Name = 'surface_tdd_sm5_early'; Part = 'surface'; File = 'surface_export.hpp'; From = 'static_cast<std::ptrdiff_t>(shader->token)'; To = 'static_cast<std::ptrdiff_t>(shader->token - ((PLANTED(surface_tdd_sm5_early) && shader->token == 1281) || (PLANTED(surface_tdd_sm41_early) && shader->token == 1267) ? 7u : 0u))' },
-  @{ Name = 'surface_tdd_sm41_early'; Part = 'surface'; With = 'surface_tdd_sm5_early' },
+  @{ Name = 'surface_wrong_normal'; Part = 'surface'; File = 'surface_export.hpp'; From = "  keep(row.normal, dx::Into(normal, 0x7), 0.f);`n"; To = "  forward_rows::Value normal_at = (PLANTED(surface_wrong_normal) ? row.albedo : row.normal);`n  if ((PLANTED(surface_tdd_sm5_early) && row.hash == 0x6C661E5D) || (PLANTED(surface_tdd_sm41_early) && row.hash == 0x4EEF7085)) normal_at.token -= 7;`n  if (PLANTED(surface_tdd_sm4_first) && row.hash == 0x6C704B8B) normal_at.swizzle = 0xE4;`n  keep(normal_at, dx::Into(normal, 0x7), 0.f);`n" },
+  @{ Name = 'portrait_in_the_table'; Part = 'portrait'; File = 'surface_export.hpp'; From = "  const auto row = std::ranges::find(forward_rows::ROWS, checksum, &forward_rows::Row::checksum);`n"; To = "  constexpr std::array<uint32_t, 4> PORTRAIT = {0x7E91B051, 0x6C8F22E4, 0x313ADD1D, 0xC7244898};`n  if (PLANTED(portrait_in_the_table) && checksum == PORTRAIT) {`n    static const forward_rows::Row in_the_table = [&] {`n      auto own = *std::ranges::find(forward_rows::ROWS, std::array<uint32_t, 4>{0x52A37DE7, 0x5B06CCF2, 0x7DB3CFAE, 0xC8BA2618}, &forward_rows::Row::checksum);`n      own.checksum = PORTRAIT;`n      return own;`n    }();`n    return &in_the_table;`n  }`n  const auto row = std::ranges::find(forward_rows::ROWS, checksum, &forward_rows::Row::checksum);`n" },
+  @{ Name = 'portrait_switch_unasked'; Part = 'portrait'; File = 'surface_export.hpp'; From = '(Asked() || '; To = '(PLANTED(portrait_switch_unasked) || Asked() || ' },
+  @{ Name = 'surface_tdd_sm5_early'; Part = 'surface'; With = 'surface_wrong_normal' },
+  @{ Name = 'surface_tdd_sm41_early'; Part = 'surface'; With = 'surface_wrong_normal' },
   @{ Name = 'surface_tdd_sm4_first'; Part = 'surface'; With = 'surface_wrong_normal' },
   @{ Name = 'surface_not_cleared'; Part = 'surface'; From = 'native->ClearRenderTargetView(depth.Get(), NOT_DRAWN.data());'; To = 'if (!PLANTED(surface_not_cleared)) native->ClearRenderTargetView(depth.Get(), NOT_DRAWN.data());' },
   @{ Name = 'motion_not_cleared'; Part = 'surface'; From = '  internal::ClearMotion(native.Get(), &objects);'; To = '  if (!PLANTED(motion_not_cleared)) internal::ClearMotion(native.Get(), &objects);' },
@@ -218,8 +220,10 @@ if ($Step -ne 'run') {
   }
 }
 if ($Step -eq 'build') { return }
-$free = [int](Get-Counter '\Memory\Available MBytes').CounterSamples[0].CookedValue
-if ($free -lt 3072) { throw "only $free MB free RAM (3072 needed)" }
+if ($NoLock) {
+  $free = [int](Get-Counter '\Memory\Available MBytes').CounterSamples[0].CookedValue
+  if ($free -lt 3072) { throw "only $free MB free RAM (3072 needed)" }
+}
 $dump = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso'
 if ($Cost -or $SeaTake -or $CardsTake -or $Base) {
   $record = $null

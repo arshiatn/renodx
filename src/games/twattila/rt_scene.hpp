@@ -1871,6 +1871,39 @@ inline ComPtr<ID3D11ShaderResourceView> MakeOnes(ID3D11Device* device) {
   return view;
 }
 
+// The game's lighting constants without its ambient cube: a copy made once a frame. Null: not made. Under the lock.
+inline ID3D11Buffer* WithoutAmbientCube(ID3D11DeviceContext* native, ID3D11Buffer* game_lighting) {
+  auto& objects = runtime.objects;
+  if (game_lighting == nullptr || !objects.device) return nullptr;
+  D3D11_BUFFER_DESC desc = {};
+  game_lighting->GetDesc(&desc);
+  constexpr UINT CUBE_BYTES = 96;  // six float3 registers
+  const UINT cube_offset = ambient_cube * 4;
+  if (desc.ByteWidth < cube_offset + CUBE_BYTES) return nullptr;
+  if (objects.ambient_lighting_bytes != desc.ByteWidth) {
+    objects.ambient_lighting.Reset();
+    objects.ambient_lighting_bytes = 0;
+    const D3D11_BUFFER_DESC copy = {.ByteWidth = desc.ByteWidth, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    if (FAILED(objects.device->CreateBuffer(&copy, nullptr, objects.ambient_lighting.GetAddressOf()))) return nullptr;
+    objects.ambient_lighting_bytes = desc.ByteWidth;
+    runtime.ambient_off_frame = UINT64_MAX;
+  }
+  if (!objects.no_ambient) {
+    constexpr std::array<float, CUBE_BYTES / 4> ZEROS = {};
+    const D3D11_BUFFER_DESC zeros = {.ByteWidth = CUBE_BYTES, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    const D3D11_SUBRESOURCE_DATA data = {.pSysMem = ZEROS.data()};
+    if (FAILED(objects.device->CreateBuffer(&zeros, &data, objects.no_ambient.GetAddressOf()))) return nullptr;
+  }
+  if (runtime.ambient_off_frame != runtime.frame || runtime.ambient_off_source.Get() != game_lighting) {
+    native->CopyResource(objects.ambient_lighting.Get(), game_lighting);
+    const D3D11_BOX cube = {.left = 0, .top = 0, .front = 0, .right = CUBE_BYTES, .bottom = 1, .back = 1};
+    native->CopySubresourceRegion(objects.ambient_lighting.Get(), 0, cube_offset, 0, 0, objects.no_ambient.Get(), 0, &cube);
+    runtime.ambient_off_frame = runtime.frame;
+    runtime.ambient_off_source = game_lighting;
+  }
+  return objects.ambient_lighting.Get();
+}
+
 // objects.ambient_off made once; false: not made. Under the lock.
 inline bool MakeOpenAmbient() {
   auto& objects = runtime.objects;
@@ -1924,33 +1957,9 @@ constexpr auto OnPathAmbientDraw = []<typename T, typename Context>(Context& com
   }
   ComPtr<ID3D11Buffer> game_lighting;
   native->PSGetConstantBuffers(draw.lighting_slot, 1, game_lighting.GetAddressOf());
-  if (!game_lighting) return {};
-  D3D11_BUFFER_DESC desc = {};
-  game_lighting->GetDesc(&desc);
-  constexpr UINT CUBE_BYTES = 96;  // six float3 registers
-  const UINT cube_offset = internal::ambient_cube * 4;
-  if (desc.ByteWidth < cube_offset + CUBE_BYTES) return {};
-  if (objects.ambient_lighting_bytes != desc.ByteWidth) {
-    objects.ambient_lighting.Reset();
-    objects.ambient_lighting_bytes = 0;
-    const D3D11_BUFFER_DESC copy = {.ByteWidth = desc.ByteWidth, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-    if (FAILED(objects.device->CreateBuffer(&copy, nullptr, objects.ambient_lighting.GetAddressOf()))) return {};
-    objects.ambient_lighting_bytes = desc.ByteWidth;
-  }
-  if (!objects.no_ambient) {
-    constexpr std::array<float, CUBE_BYTES / 4> ZEROS = {};
-    const D3D11_BUFFER_DESC zeros = {.ByteWidth = CUBE_BYTES, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-    const D3D11_SUBRESOURCE_DATA data = {.pSysMem = ZEROS.data()};
-    if (FAILED(objects.device->CreateBuffer(&zeros, &data, objects.no_ambient.GetAddressOf()))) return {};
-  }
-  if (runtime.ambient_off_frame != runtime.frame || runtime.ambient_off_source != game_lighting) {
-    native->CopyResource(objects.ambient_lighting.Get(), game_lighting.Get());
-    const D3D11_BOX cube = {.left = 0, .top = 0, .front = 0, .right = CUBE_BYTES, .bottom = 1, .back = 1};
-    native->CopySubresourceRegion(objects.ambient_lighting.Get(), 0, cube_offset, 0, 0, objects.no_ambient.Get(), 0, &cube);
-    runtime.ambient_off_frame = runtime.frame;
-    runtime.ambient_off_source = game_lighting;
-  }
-  native->PSSetConstantBuffers(draw.lighting_slot, 1, objects.ambient_lighting.GetAddressOf());
+  ID3D11Buffer* const no_cube = internal::WithoutAmbientCube(native, game_lighting.Get());
+  if (no_cube == nullptr) return {};
+  native->PSSetConstantBuffers(draw.lighting_slot, 1, &no_cube);
   runtime.ambient_game_lighting = std::move(game_lighting);
   runtime.ambient_slot = draw.lighting_slot;
   return {.finalize_callback = [](Context& post, const void*) {

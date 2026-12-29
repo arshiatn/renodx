@@ -7,7 +7,7 @@
 // motion, the normal, the roughness and the two colours of the surface seen in it. The depth stays the mirror's.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/App/SceneRenderer.cpp:1645-1668 (which inputs), Shaders/DLSSRRInputFormattingPass.hlsl
 // :19-20 (the two colours, unpacked, linear).
-// A pixel's mark, the add-on's normals' alpha: -2 what was drawn over the surface since (glass, smoke, ropes), -1 water, 0 and above a
+// A pixel's mark, the add-on's normals' alpha: -2 what was drawn over the surface since (glass, smoke, what fades), -1 water, 0 and above a
 // surface of the game's G-buffer. The last shows the paths' record.
 // Water with its own record of this frame (minus the stamp, rt_pt_water.hlsl) keeps its motion, normal, depth and hit distance: what it
 // mirrors joins the two colours and the roughness as one layer more, by the light each layer brings.

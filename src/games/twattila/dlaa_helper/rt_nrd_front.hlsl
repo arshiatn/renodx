@@ -17,6 +17,9 @@
 // rays' mean compressed hit distance, half of it left by rt_path.hlsli ReflectPixel in the specular occlusion. NRD_FRONT_PAIR
 // (REBLUR_DIFFUSE_SPECULAR, R-2412): the torches' raw pair (rt_di_shade.hlsl DI_PAIR) and the paths' light and hit distance
 // joined in the denoiser's own two inputs, one denoiser for both [NV: RTXDI FullSample fdbd9b3 ShadingHelpers.hlsli:125-205].
+// NRD_FRONT_LATE_BOUNCE with LATE_SURFACE (REBLUR on the light that bounces onto the solid late surfaces, rt_late_path.hlsl): their
+// light and hit distance packed in place, sky's depth where none stands [NV: RTXPT 303b408 Sample.cpp:3598-3633 and
+// PostProcess.hlsl:120-236, one denoiser a layer of surfaces, each with that layer's depth and normal].
 // Build (build.ps1, with NRD's Shaders folder): dxc -T cs_6_5 -D NRD_FRONT_<signal> -Vn RT_NRD_FRONT_<signal>.
 #include "./rt_scene.hlsli"
 #include "NRD.hlsli"
@@ -62,7 +65,12 @@ cbuffer Pair : register(b2) {  // behind the request's own words (rt_d3d12.hpp)
 bool GuidesHeld() { return (pair_flags & PAIR_GUIDES) != 0u; }
 #endif
 
-#if defined(NRD_FRONT_SUN) && defined(LATE_SURFACE)
+#if defined(NRD_FRONT_LATE_BOUNCE)
+#include "./rt_late_bounce.hlsli"
+RWTexture2D<float> view_z : register(u188);
+RWTexture2D<unorm float4> normal_roughness : register(u189);
+RWTexture2D<float4> signal : register(u190);  // in: light, a the mean compressed hit distance; out: packed
+#elif defined(NRD_FRONT_SUN) && defined(LATE_SURFACE)
 // The late surfaces' own SIGMA (rt_late_sun.hlsl) [NV: RTXPT Sample.cpp:3598-3633, one denoiser a layer]; without one: the sky's.
 #include "./rt_late_surface.hlsli"
 RWTexture2D<float2> sun_rays : register(u135);
@@ -321,14 +329,20 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float depth = dot(float4(position.xyz, 1.f), view_projection[3]);
 #endif
   view_z[id.xy] = depth;
-#if defined(LATE_SURFACE)
+#if defined(NRD_FRONT_LATE_BOUNCE)
+  static const float4 guide_texel = 0.f;  // behind a rope the guides hold the ground
+#elif defined(LATE_SURFACE)
   // The add-on writes the water into the guides before its request, with NRD's history alone; behind a rope they hold the ground.
   const float4 guide_texel = (late_layer != LATE_SOLID && GuidesHeld()) ? guide_normals[pixel] : 0.f;
 #else
   const float4 guide_texel = GuidesHeld() ? guide_normals[pixel] : 0.f;
 #endif
   const float3 guide = guide_texel.xyz;
-#if defined(LATE_SURFACE)
+#if defined(CONTROL_LATE_GROUND_NORMAL)  // tests: the ground's behind it, which must fail the bars
+  const float3 normal = SurfaceNormal(pixel, positions[pixel]);
+#elif defined(NRD_FRONT_LATE_BOUNCE)
+  const float3 normal = LateBounceNormal(UnpackForwardSurface(late_material[pixel], late_drawn[pixel]), late);
+#elif defined(LATE_SURFACE)
   const float3 normal = NrdNormal(guide, late.normal, sun[uint2(1, 0)].xyz - position.xyz);
 #elif defined(NRD_FRONT_SUN) || defined(NRD_FRONT_AMBIENT)
   const float3 normal = NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz);
@@ -398,6 +412,8 @@ void main(uint3 id : SV_DispatchThreadID) {
 #else
   signal[packed_id] = REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(bounce[packed_id].rgb, bounce_hit, true);
 #endif
+#elif defined(NRD_FRONT_LATE_BOUNCE)
+  signal[id.xy] = REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(signal[id.xy].rgb, signal[id.xy].a, true);
 #elif defined(NRD_FRONT_AMBIENT)
   // With NRD Hit Distance AO (rt_trace_ao_hit, the default where the add-on sets the bit) NRD's own, each ray's compressed
   // hit distance averaged [NV: NRD 8f54396 NRD.hlsli:28-41, README.md:333-373]; without it twice rt_trace's open share (a

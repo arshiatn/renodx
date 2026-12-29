@@ -40,6 +40,7 @@
 #include "./frame_history.hpp"
 #include "./light_bounce.hpp"
 #include "./pass_timing.hpp"
+#include "./surface_export.hpp"
 #include "./view_share.hpp"
 
 // Screen-space shadows (Experimental): Bend Studio's screen-space shadows (Apache 2.0, Copyright 2023 Sony Interactive
@@ -2072,7 +2073,10 @@ inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipelin
     if (std::ranges::find(runtime.twin_hashes, hash) != runtime.twin_hashes.end()) {
       if (const auto [twin, first] = runtime.whole_light_twins.try_emplace(hash); first) {
         const auto reads = runtime.sun_reads.find(hash);
-        twin->second = Patch(code, true, sun_colour_register, true, true, true, 0u, (reads != runtime.sun_reads.end() ? reads->second : std::span<const SunRead>()));
+        const auto* row = surface_export::ExportRow(code);
+        const auto with_surface = (row != nullptr ? surface_export::AddTargets(code, *row) : std::vector<uint8_t>{});
+        twin->second = Patch((with_surface.empty() ? code : std::span<const uint8_t>(with_surface)), true, sun_colour_register, true, true, true, 0u,
+                             (reads != runtime.sun_reads.end() ? reads->second : std::span<const SunRead>()));
       }
     }
     const bool forward = std::ranges::find(runtime.forward_hashes, hash) != runtime.forward_hashes.end();
@@ -2753,7 +2757,7 @@ inline void PatchSunAsGame(std::span<const uint32_t> skins) {
 
 // The forward shaders `hashes` also built with the shadow on the whole of the sun's light (Patch's end_site and shadowless), beside
 // what the game gets (its own bytes for one that PatchForwardShadows does not patch), under its rule of SetForwardSunReads where it
-// has one: late_light.hpp's draw in full shadow.
+// has one: late_light.hpp's draw in full shadow. A solid thing's writes its surface too (surface_export.hpp).
 inline void KeepWholeLight(std::span<const uint32_t> hashes) {
   const std::unique_lock lock(internal::runtime.mutex);
   internal::runtime.twin_hashes.insert(internal::runtime.twin_hashes.end(), hashes.begin(), hashes.end());
