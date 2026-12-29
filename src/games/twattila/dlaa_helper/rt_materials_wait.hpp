@@ -17,7 +17,7 @@ class MaterialsWait {
   // refused allocation [NV: rtx_geometry_initializer.cpp:218].
   static constexpr uint32_t PT_AWAY = 60;
   // Traces behind ReSTIR PT's answer in which they still wait: ReSTIR GI's memory goes in the third (rt_d3d12.hpp ExpireHistory), and the card's
-  // number lags behind the GPU [NV: dxvk-remix rtx_utils.h:50 kMaxFramesInFlight; PairRoom::LEAVING_FRAMES].
+  // number lags behind the GPU [NV: dxvk-remix rtx_utils.h:50 kMaxFramesInFlight; SceneWait::LEAVING_FRAMES].
   static constexpr uint32_t LEAVING = 4;
 
   // ReSTIR PT at a trace's start.

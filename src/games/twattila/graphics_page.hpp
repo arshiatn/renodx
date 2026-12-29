@@ -1650,7 +1650,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
             .section = section,
             .tooltip = "Torches, fires and lamps light the world by rays, NVIDIA's way (RTXDI): all of them, with soft shadows.\n"
                        "Cleaned by DLSS Ray Reconstruction, else by NVIDIA's NRD, which loses some of their light and needs\n"
-                       "much more video memory. Corners near torches are lighter; a little grain can show where many fires burn.\n"
+                       "much more video memory. If the game stutters then, lower the render scale.\n"
+                       "Corners near torches are lighter; a little grain can show where many fires burn.\n"
                        "Off: the game lights them itself, without shadows.\n"
                        "Not tested on AMD and Intel cards yet."
                        + part_of_unified,
@@ -1659,17 +1660,11 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
             .is_visible = more_lights,
         });
         // ReSTIR PT, which brings its own torches, says so itself.
-        const auto stands_in = [&](const char* text, rt_scene::TorchStandIn why) {
-          page.Add(Note(text, section, MORE_TINT, [b, rays, torches_work, unified_on, why] {
-            return rays() && b.rt->local_lights != 0.f && torches_work() && !unified_on() && rt_scene::TorchStandInNow() == why;
-          }));
-        };
-        stands_in("Path-Traced Torch Light needs more free video memory: lower the render scale. It starts by itself once there is room.\n"
-                  "The mod's older torch shadows stand in.",
-                  rt_scene::TorchStandIn::NO_ROOM);
-        stands_in("Path-Traced Torch Light can not run without DLSS Ray Reconstruction on this graphics card (Log Details says why).\n"
-                  "The mod's older torch shadows stand in.",
-                  rt_scene::TorchStandIn::NEVER);
+        page.Add(Note("Path-Traced Torch Light can not run without DLSS Ray Reconstruction here (Log Details says why): lower the render scale to try again.\n"
+                      "The mod's older torch shadows stand in.",
+                      section, MORE_TINT, [b, rays, torches_work, unified_on] {
+                        return rays() && b.rt->local_lights != 0.f && torches_work() && !unified_on() && rt_scene::TorchesStandIn();
+                      }));
         page.Add(new Setting{
             .key = "RayTracedKeepLastScene",
             .binding = &b.rt->keep_last_scene,

@@ -59,6 +59,7 @@ struct World {
   int new_battle_at = 0;      // a new battle that the helper sees with the same scene object (kept frames 1)
   int brings_after = 0;       // traces after its return in which the add-on has no surface yet
   bool torches = false;       // by night: some are sent, and the whole mode takes their memory in its first trace
+  int64_t torches_first = 0;  // by night in the hybrid: NVIDIA's NRD for them and their memory, made unasked in the first trace, behind the look
   bool ground = false;        // a battle: the levels come behind the first materials
   int64_t ground_before = 0;  // what they would take at the side of the last battle's budget, if it still chose (GroundSize in the loading screen)
   int64_t last_scene = 0;     // last frame's scene, from the second trace on: it goes in the trace after it was asked back, or under the lower floor, and comes back (DecideLastScene)
@@ -236,8 +237,10 @@ Played Play(const World& world, int late) {
     const int64_t asked_first = ASKED - (tw_wait_mutant == 22 ? GROUND.back() : std::min(ground, GROUND.back())) + (((steps * 2) + HEAP - 1) / HEAP * HEAP)
                                 + ((on || tw_wait_mutant == 46) ? 0 : VALUES);
     last_asked_first = asked_first;
+    const int64_t torches_room = ((trace == 1 && paths_room == 0 && tw_wait_mutant != 64) ? world.torches_first : 0);
     const auto lacks_first = [&] {
-      return left() < asked_first + paths_room && (tw_wait_mutant == 43 || left() + scene_goes() < asked_first + paths_room);
+      const int64_t needed = asked_first + paths_room + torches_room;
+      return left() < needed && (tw_wait_mutant == 43 || left() + scene_goes() < needed);
     };
     const bool waited = wait.Waits();
     bool paths_first = paths_room != 0 && (!played.materials || tw_wait_mutant == 38);
@@ -563,6 +566,12 @@ void Cells() {
   Cell("the same, Ray Reconstruction answers from the second trace on",
        {.free = ALL_BUT_TORCHES, .paths = SMALL, .asked = FROM_SECOND, .expected = FIRST, .made_at = 40, .torches = true}, {.materials = false, .paths = true});
   Cell("by night, room for all three", {.free = ALL_BUT_TORCHES + 10, .paths = SMALL, .torches = true}, BothFrom(2));
+  // In the hybrid nothing waits for them, but the first look counts them: they come behind it, unasked.
+  constexpr int64_t NIGHT = 1004 + TORCHES;
+  Cell("the hybrid by night, room for all but NRD's for the torches and their memory",
+       {.free = ASKED + NIGHT - 10, .frame = {{1, NIGHT}}, .asked = NOT_EVER, .torches_first = NIGHT}, {});
+  Cell("the hybrid by night, room for all of it", {.free = ASKED + NIGHT, .frame = {{1, NIGHT}}, .asked = NOT_EVER, .torches_first = NIGHT},
+       {.materials = true, .returned_most = 0, .materials_by = 1, .waited_most = 0, .lowest_least = 0});
   // The first trace of the Light Bounce alone counts the torches' memory, which never comes there; or another program goes.
   Cell("by night, the Light Bounce alone",
        {.free = ASKED + SMALL + 700, .paths = SMALL, .asked = NOT_EVER, .expected = ALWAYS, .alone = ALWAYS, .made_at = 500, .torches = true, .textures = 4000},
@@ -624,6 +633,7 @@ int main() {
       {53, "WIRING: a new battle does not ask for the refused materials again"},
       {54, "WIRING: a cut-out built in a new battle's first traces, before the add-on knows that they are asked again, never fades"},
       {55, "a cut-out built between the wait's end and the first materials never fades"},
+      {64, "WIRING: in the hybrid the first ones do not count NRD's for the torches and their memory"},
   };
   for (const auto& [number, what] : FAULTS) {
     tw_wait_mutant = number;
