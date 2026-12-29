@@ -3477,7 +3477,8 @@ int AgainCell(Scene* scene, const std::filesystem::path& shaders, std::string_vi
         want.surface = true;
         const helper::HitReadAnswer& got = answers[ray++];
         const bool out = got.hit[0] == 1 && got.entry_surface == 0;
-        const std::string differs = out ? "" : scene->Differs(want, got, false, scene->asks_materials);
+        // The frame's own values are its first writer's (rt_material_table.hpp): the fence's, once it is drawn.
+        const std::string differs = out ? "" : scene->Differs(want, got, false, scene->asks_materials && draws.front().mesh != &fence_mesh);
         right += (!out && differs.empty()) ? 1u : 0u;
         bare += out ? 1u : 0u;
         if (!differs.empty() && strange++ < 12) std::printf("  frame %u: %s\n", scene->frame, differs.c_str());

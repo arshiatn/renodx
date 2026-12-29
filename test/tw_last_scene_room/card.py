@@ -14,9 +14,11 @@ C++ counts in frames, are counted in frames; the second frame's repeats are free
          earliest, then 120, 240, 480 (RTX Remix a437ee8 rtx_geometry_initializer.cpp:190-224), at most 30 later than that; the page says so
          in every trace of the wait. With that law 7 sets are begun in 4,000 traces (bar: under 10), 4 to 6 in the 1,060 played.
          Fault: a set given back for its memory waits for nothing.
- limit   Room for 49,152 clusters at most. From frame 160 30,000 are there: a larger room ahead of need is refused, once, and the set goes. Ten frames later
-         17,000 more come that nothing stands in for: the room jumps to its most, with none to spare, so that nothing ends the count of that refusal
-         any more. Then the set comes back within 100 traces, stands to the end, and the page says nothing from there on. It comes whole, so it is
+ limit   Room for 49,152 clusters at most. From frame 160 30,000 are there: a larger room ahead of need is refused and the set goes. Its memory's end has the
+         room asked for once more (rt_d3d12.hpp EndClusterWaits), and that is refused too: with one refusal alone the room is there before the jump and
+         no count is left to forget. 20 frames behind the first 17,000 more come that nothing stands in for: the room jumps to its most, with none to
+         spare, so that nothing ends the count of the second refusal any more. Then the set comes back within 100 traces, stands to the end, and the
+         page says nothing from there on. It comes whole, so it is
          kept at most 5 traces behind its begin; with a heap a trace it was the number of its heaps and more, 7 to 11.
          Fault: that refusal is never forgotten, though no larger room can be asked for.
          (Until 12-29 the 45,000 were there from the start: the refused room was given later in the opening and its count ended, the fault had nothing to show.)
@@ -77,8 +79,8 @@ TORCHES = 'HARNESS_DI=1 HARNESS_LIGHT_STRESS=26 HARNESS_SCENE_FLAGS=65536'  # 65
 BASE = f'{TORCHES} RENODX_TW_TEST_TORCH_PICKER=rtxdi'  # with that word NEE-AT never runs
 GRASS = f'{BASE} HARNESS_DRAWN_GRASS=4 RENODX_TW_LAB_LAST=grass'
 # 1,445,000 triangles in captures: 17,000 clusters of the 45,000.
-CLUSTERS = (f'{BASE} RENODX_TW_TEST_ROOM_OPENING=20 HARNESS_QUAD_STRESS=28000 HARNESS_QUAD_JUMP=160 HARNESS_CAPTURE_RAMP=1445000 HARNESS_CAPTURE_JUMP=170 '
-            f'RENODX_TW_TEST_CLUSTER_LIMIT={LIMIT} RENODX_TW_TEST_ROOM=32768,1')
+CLUSTERS = (f'{BASE} RENODX_TW_TEST_ROOM_OPENING=20 HARNESS_QUAD_STRESS=28000 HARNESS_QUAD_JUMP=160 HARNESS_CAPTURE_RAMP=1445000 HARNESS_CAPTURE_JUMP=180 '
+            f'RENODX_TW_TEST_CLUSTER_LIMIT={LIMIT} RENODX_TW_TEST_ROOM=32768,2')
 ROW = f'{BASE} RENODX_TW_LAB_LAST=row'
 ROWS = (('first', 90, f'{BASE} HARNESS_DRAWN_GRASS=2 RENODX_TW_D3D12_DEBUG=1'),
         ('limit', 320, CLUSTERS), ('limit_fault', 320, f'{CLUSTERS} RENODX_TW_LAB_LAST_FAULT=limit'),
@@ -334,7 +336,7 @@ def judge_limit(log, traces):
     said = log.pages(kept[0], last).count(1) if kept else 0
     behind = kept[0] - max((trace for trace in log.begun if trace <= kept[0]), default=0) if kept else 0
     ahead = 'clusters ahead of need' in log.text
-    return {'set-up': (refusals == [str(LIMIT)] and ahead and bool(full) and bool(crowded) and last in crowded, f'rooms refused {refusals}, ahead of need {ahead}, at the most from {full[:1]}, crowd at the limit from {crowded[:1]}'),
+    return {'set-up': (refusals == [str(LIMIT)] * 2 and ahead and bool(full) and bool(crowded) and last in crowded, f'rooms refused {refusals}, ahead of need {ahead}, at the most from {full[:1]}, crowd at the limit from {crowded[:1]}'),
             'set': (bool(kept) and kept[0] <= full[0] + 100 and log.traces[last]['kept'] == 2 and not [trace for trace in log.left if trace > kept[0]],
                     f'kept at {log.kept}, given back at {log.left}'),
             'soon': (bool(kept) and behind <= SOON, f'kept {behind} traces behind its begin'),
@@ -564,7 +566,7 @@ def made_up_first(name, fault, worker=4):
         row = not (kind == 'row' and first and first + 3 <= trace <= first + 7)
         if kind == 'limit' and trace in (3, 4, 5):
             if trace == 3:
-                lines.append(f'[TW ray tracing] No memory for a room of {LIMIT} clusters ahead of need: 32768 stay, asked again in 60 frames.')
+                lines += [f'[TW ray tracing] No memory for a room of {LIMIT} clusters ahead of need: 32768 stay, asked again in 60 frames.'] * 2
             else:
                 room += 8192
         short = kind == 'limit' and trace >= 3 and (room < LIMIT or fault)
