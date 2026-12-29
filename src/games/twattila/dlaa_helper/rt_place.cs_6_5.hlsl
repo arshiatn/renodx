@@ -25,6 +25,7 @@
 #include "./rt_kept_view.hlsli"
 #include "./rt_sway.hlsli"
 #include "./rt_fade_word.hlsli"
+#include "./rt_place_key.hlsli"
 #if defined(BODIES)
 // Which of last frame's placed things each one is (rt_body_map.h).
 #include "./rt_body_map.hlsli"
@@ -61,7 +62,7 @@ ByteAddressBuffer rows_streamed : register(t7);  // the placed draws' rows, 16 b
 ByteAddressBuffer table : register(t8);
 RWByteAddressBuffer instances_written : register(u6);  // D3D12_RAYTRACING_INSTANCE_DESC, 64 bytes each
 RWStructuredBuffer<float4> build_rows : register(u7);  // three per record
-// Two per record: the smallest corner of the mesh in its own space, w 1 (0: no box known), and the largest (rt_kept_boxes).
+// Two per record: the smallest corner of the mesh in its own space, w 1 (0: no box known), and the largest, w its triangles (rt_kept_boxes).
 StructuredBuffer<float4> kept_boxes : register(t18);
 // The counters (written, the last dispatch's written and CPU instances, this one's CPU instances), then the dedupe
 // table (a key each, 0 empty).
@@ -196,29 +197,6 @@ static const float MOVED_CELL_METRES = 1.f;
 // the scene one by one as the camera panned past it).
 bool MovedByNeighbours() {
   return recent_frames > KEPT_LONG_FRAMES && (sway_flags & PLACE_OWN_MOTION) == 0u;
-}
-
-// A desc's key: its record and its place in centimetres; grass's across only, in 10 cm cells (its blades' shrink with the
-// camera's distance lifts it: a moving camera made a new key at each placement, its kept copy stayed beside the new one,
-// twice the grass in the shadows and in every ray's TLAS until it stopped, ATN's debug33).
-// 64 bits, as the keys NVIDIA's hash grid stores and compares [NV: SHaRC HashGridCommon.h:179-197, :268-285]; there the cell
-// itself, here two hashes of 32 of it (record and place take 92 bits). With one hash, 5 of 150,000 things at places by chance shared
-// another's key and were left out of the rays, and things of one mesh at one height more often: the first hash gives up to half of such
-// cells a twin a few hundred cells away, the two together none.
-uint2 CellKey(uint record, int3 cell) {
-  uint key = record * 0x9E3779B1u;
-  key = (key ^ asuint(cell.x)) * 0x85EBCA77u;
-  key = (key ^ asuint(cell.y)) * 0xC2B2AE3Du;
-  key = (key ^ asuint(cell.z)) * 0x27D4EB2Fu;
-  uint check = (record ^ 0x165667B1u) * 0x27D4EB2Fu;
-  check = (check ^ (check >> 15) ^ asuint(cell.x)) * 0x9E3779B1u;
-  check = (check ^ (check >> 15) ^ asuint(cell.y)) * 0x85EBCA77u;
-  check = (check ^ (check >> 15) ^ asuint(cell.z)) * 0xC2B2AE3Du;
-  return uint2(key ^ (key >> 15), check ^ (check >> 15)) | 1u;
-}
-
-uint2 PlaceKey(uint record, float3 position, bool grass) {
-  return CellKey(record, grass ? int3(floor(float3(position.x, 0.f, position.z) * 10.f)) : int3(floor(position * 100.f)));
 }
 
 // Past the records' 24 bits: never a PlaceKey's record.

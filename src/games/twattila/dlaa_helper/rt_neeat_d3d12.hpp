@@ -145,6 +145,9 @@ class Neeat12 {
   }
   // The lights its buffers have room for, NeeatSettings::light_room; the torches' without buffers.
   [[nodiscard]] uint32_t LightRoom() const { return light_room_; }
+  // Of the frame's list, by their registers (NeeatResource): u1 the lights, u2 their extra records, u6 and u7 the two maps. Written while
+  // Record's `record_fires` runs.
+  [[nodiscard]] ID3D12Resource* ListBuffer(size_t slot) const { return resources_[slot].resource.Get(); }
   // The row of NEEAT_LIST_SIZES its buffers stand at: the one every reader of a frame's lists goes by. Low without buffers.
   [[nodiscard]] uint32_t ListSize() const { return list_size_; }
 

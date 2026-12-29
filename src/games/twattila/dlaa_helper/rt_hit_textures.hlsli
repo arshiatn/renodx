@@ -25,14 +25,17 @@ Texture2D<float4> hit_texture_views[] : register(t0, space11);
 // [RX opaque_surface_material_interaction.slangh:470-497]. The policy's levels go by a texture's longer side (Remix), a read's
 // by its area (RTXPT, ReadHitTexture): the difference, half the sides' ratio, is taken off here, so that a long texture holds
 // the mip its reads ask for [OURS: each rule is NVIDIA's, neither has the other's beside it; without it a 4 : 1 texture stays a
-// mip coarser than its reads].
+// mip coarser than its reads]. HIT_TEXTURES_UNCOUNTED: the light list's reads are no picture's (rt_fire_inputs.hlsli); counted, their finest
+// level would call for every burning wall's largest mips.
 static void CountHitTexture(uint id, float unit_level) {
+#if !defined(HIT_TEXTURES_UNCOUNTED)
   const uint size = hit_texture_table[id].size;  // 0: nothing there yet
   const float2 sides = max(float2(size & 0xFFFFu, size >> 16u), 1.f);
   const float reference_level = unit_level - (0.5f * abs(log2(sides.x / sides.y))) + float(HIT_TEXTURE_REFERENCE_SIZE_LOG2);
   const uint level = uint(clamp(reference_level, 0.f, float(HIT_TEXTURE_FEEDBACK_LEVELS - 1u)));
   uint before;
   InterlockedAdd(hit_texture_feedback[(id * HIT_TEXTURE_FEEDBACK_LEVELS) + level], 1u, before);
+#endif
 }
 
 // Where texture `id` lies, the game's texture's size and mips, and what a unit level takes to be a level of what the card holds of it.

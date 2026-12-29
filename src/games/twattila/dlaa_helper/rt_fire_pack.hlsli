@@ -12,6 +12,7 @@
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_FIRE_PACK_HLSLI_
 
 #include "PathTracer/Config.h"
+#define Luminance NeeatNvidiaLuminance  // as rt_neeat.hlsli: rt_scene.hlsli has one
 #include "Libraries/NEE-AT/NEEATConfig.h"
 #if defined(FIRE_PACK_RTXDI)
 // [NV: PolymorphicLightRTXDI.hlsli:20-31, the list of types that file configures.]
@@ -28,6 +29,7 @@
 #endif
 #include "PathTracer/Lighting/PolymorphicLight.h"
 #include "PathTracer/Lighting/PolymorphicLight.hlsli"
+#undef Luminance
 // NVIDIA's headers leave this on row_major: back to the compiler's default for the includer's own matrices.
 #pragma pack_matrix(column_major)
 

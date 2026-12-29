@@ -397,6 +397,7 @@
 #if defined(RENODX_RTXDI_DI) && __has_include("rt_neeat_first_3_2.h") && __has_include("Libraries/NEE-AT/NEEATBaker.hlsli") && __has_include(<nvsdk_ngx.h>)
 #include "./ngx_mode.hpp"
 #include "./rt_neeat_d3d12.hpp"
+#include "./rt_fire_d3d12.hpp"
 #include "rt_neeat_first_3_1.h"
 #include "rt_neeat_first_3_1_omm.h"
 #include "rt_neeat_first_3_1_parts.h"
@@ -1877,6 +1878,13 @@ class RtScene12 {
          .OffsetInDescriptorsFromTableStart = NEEAT_READ},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = NEEAT_END - NEEAT_WRITTEN, .BaseShaderRegister = 0, .RegisterSpace = 2,
          .OffsetInDescriptorsFromTableStart = NEEAT_WRITTEN},
+        // The burning meshes' (rt_fire_lights.hlsl): t0, t1, u0 to u17 and b0 of space 3.
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = FIRE_WRITTEN - FIRE_VIEWS, .BaseShaderRegister = 0, .RegisterSpace = 3,
+         .OffsetInDescriptorsFromTableStart = FIRE_VIEWS},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = FIRE_CONSTANTS - FIRE_WRITTEN, .BaseShaderRegister = 0, .RegisterSpace = 3,
+         .OffsetInDescriptorsFromTableStart = FIRE_WRITTEN},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_CBV, .NumDescriptors = 1, .BaseShaderRegister = 0, .RegisterSpace = 3,
+         .OffsetInDescriptorsFromTableStart = FIRE_CONSTANTS},
         // Late light (R-2409): the surfaces t25 and t26, its outputs and its denoisers' inputs u133-u143.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 2, .BaseShaderRegister = 25, .OffsetInDescriptorsFromTableStart = LATE_DEPTH},
         // What the solid ones of them are made of: t90, t91.
@@ -13683,9 +13691,13 @@ class RtScene12 {
     NEEAT_READ,
     NEEAT_WRITTEN = NEEAT_READ + 8,
     NEEAT_END = NEEAT_WRITTEN + 4,
+    // Space 3, the burning meshes' (FireLights12::WriteViews): t0, t1, u0 to u17, b0; null until one burns.
+    FIRE_VIEWS = NEEAT_END,
+    FIRE_WRITTEN = FIRE_VIEWS + 2,
+    FIRE_CONSTANTS = FIRE_WRITTEN + 18,
     // u133-u135: the late surfaces' visibility, tint and rays (rt_late_sun.hlsl). u136-u139 their SIGMA's inputs (as NRD_SUN_*'s four),
     // u140-u143 the solid layer's.
-    LATE_VISIBILITY = NEEAT_END,
+    LATE_VISIBILITY = FIRE_CONSTANTS + 1,
     LATE_TINT,
     LATE_RAYS,
     LATE_VIEW_Z,
@@ -13791,9 +13803,9 @@ class RtScene12 {
   static_assert(TRANSFER_VERTICES * 4 == 1u << D3D12_REQ_BUFFER_RESOURCE_TEXEL_COUNT_2_TO_EXP);
   // The main root signature's descriptor ranges (its table; RENODX_RECORDER's use_ranges_ keeps a copy).
 #if defined(RENODX_PT_REUSE_TESTS)
-  static constexpr size_t TABLE_RANGES = 51;
+  static constexpr size_t TABLE_RANGES = 54;
 #else
-  static constexpr size_t TABLE_RANGES = 49;
+  static constexpr size_t TABLE_RANGES = 52;
 #endif
 #if defined(RENODX_REFERENCE)
   static constexpr UINT TABLES = 2;  // the live table, the reference's frozen one
@@ -15141,10 +15153,33 @@ class RtScene12 {
                             nvidia::PolymorphicLightInfoEx::empty());
       }
     }
-    if (const uint32_t size = NeeatListSizeNow(shared, version, frame); made && !neeat_.Holds(width, height, size)) {
+    // Burning Walls (RENODX_TW_BURNING_WALLS=1): with a lamp in the list whose fire the game hung on a mesh, room for the burning meshes'
+    // triangles behind the torches. Their data is the scene's that this list has just placed, and its hits' materials.
+    static const bool burning_walls = [] {
+      std::array<char, 4> value = {};
+      return GetEnvironmentVariableA("RENODX_TW_BURNING_WALLS", value.data(), static_cast<DWORD>(value.size())) != 0 && value[0] == '1';
+    }();
+    fire_blocks_ = {};
+    FireBlocks fires = {};
+    if (burning_walls && made && !fires_refused_ && placed_recorded_ && hit_materials_.Made()
+        && std::ranges::any_of(SentLights(shared, version), [](const dlaa_bridge::RtLight& light) { return (light.kind & dlaa_bridge::RT_LIGHT_OF_FIRE) != 0; })) {
+      if (fires_.MakePipelines([this](std::span<const unsigned char> code, ComPtr<ID3D12PipelineState>* state) { return MakePso(code.data(), code.size(), state); })) {
+        fires = fires_.Blocks(static_cast<size_t>(slot - slots_.data()), &slow_report_);
+      } else {
+        fires_refused_ = true;
+      }
+    }
+    const uint32_t light_room = NeeatLightRoom(neeat_.LightRoom(), MAX_LISTED_TORCHES + fires.triangles + fires.clusters);
+    if (const uint32_t size = NeeatListSizeNow(shared, version, frame); made && (!neeat_.Holds(width, height, size) || light_room != neeat_.LightRoom())) {
       // Their views are written over the old ones: no list on the GPU may still read those.
       if (!WaitFor(own_value_)) return false;
-      made = neeat_.MakeResources(device_.Get(), width, height, size, MAX_LISTED_TORCHES, &neeat_bytes_);
+      made = neeat_.MakeResources(device_.Get(), width, height, size, light_room, &neeat_bytes_);
+      if (!made && light_room != MAX_LISTED_TORCHES) {
+        fires_refused_ = true;
+        fires = {};
+        slow_report_ += std::format("{}[TW ray tracing] fires: no memory for a list of {} lights: their lamps alone.", slow_report_.empty() ? "" : "\n", light_room);
+        made = neeat_.MakeResources(device_.Get(), width, height, size, MAX_LISTED_TORCHES, &neeat_bytes_);
+      }
 #if defined(RENODX_RECORDER)
       if (size != 0) made = made && !TestRefusesLists("memory");
 #endif
@@ -15161,6 +15196,15 @@ class RtScene12 {
       neeat_refused_pixels_[0] = uint64_t{width} * height;
       slow_report_ += std::format("{}[TW ray tracing] NEE-AT: no memory for its lists at {} x {}: RTXDI's passes pick the torches.",
                                   slow_report_.empty() ? "" : "\n", width, height);
+    }
+    if (made && fires.triangles != 0
+        && fires_.MakeBuffers(device_.Get(), fires, placed_capacity_, placed_capacity_ * 2, [this](ComPtr<ID3D12Resource>* buffer, uint64_t bytes) { return GrowBuffer(buffer, bytes); },
+                              [this](uint64_t bytes, D3D12_HEAP_TYPE heap, unsigned char** data) {
+                                ComPtr<ID3D12Resource> buffer = Buffer(bytes, heap, D3D12_RESOURCE_FLAG_NONE, heap == D3D12_HEAP_TYPE_UPLOAD ? D3D12_RESOURCE_STATE_GENERIC_READ : D3D12_RESOURCE_STATE_COPY_DEST);
+                                if (buffer && FAILED(buffer->Map(0, nullptr, reinterpret_cast<void**>(data)))) buffer.Reset();
+                                return buffer;
+                              })) {
+      fire_blocks_ = fires;
     }
     return made;
   }
@@ -15198,8 +15242,10 @@ class RtScene12 {
   // The frame's NEE-AT lists from the add-on's whole list, which KeepListedLights kept for this trace, in the trace's list: its
   // inputs with this list's bindings, then NVIDIA's passes, which leave theirs. Into b3 the firefly filter's threshold (not the
   // light cache's paths': none run in this list, the Light Bounce's request has theirs). The
-  // build that picks with them in the DI request.
-  ID3D12PipelineState* RecordNeeat(ID3D12GraphicsCommandList4* list, const dlaa_bridge::Shared& shared, uint32_t version, uint32_t frame, Slot* slot) {
+  // build that picks with them in the DI request. The burning meshes' lights go in between: `scene_instances` the scene's descs,
+  // `bind_scene()` the trace's own bindings again.
+  ID3D12PipelineState* RecordNeeat(ID3D12GraphicsCommandList4* list, const dlaa_bridge::Shared& shared, uint32_t version, uint32_t frame, Slot* slot, uint32_t scene_instances,
+                                   const auto& bind_scene) {
     // The torches from this frame's eye, as KeepListedLights sends them.
     const std::span<const dlaa_bridge::RtLight> sent = SentLights(shared, version);
     auto* lights = reinterpret_cast<nvidia::PolymorphicLightInfo*>(slot->neeat_data + Neeat12::LIGHTS_OFFSET);
@@ -15241,6 +15287,8 @@ class RtScene12 {
                       .width = shared.rt_width,
                       .height = shared.rt_height,
                       .torches = listed_lights_,
+                      .fire_triangles = fire_blocks_.triangles,
+                      .fire_clusters = fire_blocks_.clusters,
                       .camera = ((eye_[3] != 0.f) ? std::array<float, 3>{} : CameraOf(shared.rt_view_projection).value_or(std::array<float, 3>{})),
                       .middle_grey = MiddleGrey(shared, version)};
     std::memcpy(view.view_projection.data(), rows.data(), sizeof(rows));
@@ -15261,7 +15309,21 @@ class RtScene12 {
     if (motion != nullptr) list->ResourceBarrier(1, &motion_read);
     D3D12_GPU_DESCRIPTOR_HANDLE table = descriptors_->GetGPUDescriptorHandleForHeapStart();
     table.ptr += uint64_t{NEEAT_PASS_VIEWS} * descriptor_size_;
-    neeat_.Record(list, lists, table, slot->neeat.Get(), [] {});
+    fires_.NextTrace();
+    const bool fires = lists.control.TriangleLightCount != 0;
+    const FireLights12::View fire_view = {.slot = static_cast<size_t>(slot - slots_.data()), .instances = scene_instances, .place_entries = placed_capacity_ * 2,
+                                          .past_valid = lists.control.LastFrameTemporalFeedbackAvailable != 0, .boxes = kept_boxes_.Get()};
+    if (fires) fires_.WriteViews(device_.Get(), [this](UINT index) { return Descriptor(FIRE_VIEWS + index); }, fire_view, neeat_);
+    neeat_.Record(list, lists, table, slot->neeat.Get(), [&] {
+      Mark(list, L"fires");
+      bind_scene();
+      list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, placed_instances_[placed_last_]->GetGPUVirtualAddress());
+      list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_INDICES, build_rows_->GetGPUVirtualAddress());
+      list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DESCS, placed_state_->GetGPUVirtualAddress());
+      fires_.Record(list, fire_view, listed_lights_, [&](bool begin) { hit_materials_.EntriesWritten(list, begin); });
+      Mark(list, L"NEE-AT lists");
+    });
+    fires_frame_ = (fires ? frame : UINT32_MAX);
     neeat_frame_ = frame;
     const NeeatPickCounts& picks = NEEAT_PICKS[view.dlss_mode];
     neeat_picks_ = picks;
@@ -19143,7 +19205,8 @@ class RtScene12 {
         if (slot >= HIT_MATERIALS && slot < HIT_MATERIALS + HitMaterialData::DESCRIPTORS) continue;  // the live ones (HitMaterialData::MakeViews)
         const bool written_slot = (slot >= SRV_COUNT && slot < LIGHT) || slot == BOUNCE || (slot >= CACHE_KEYS && slot < RENDER_MOTION)
                                   || (slot >= SMOKE_LIGHT_WRITTEN && slot < PT_NEIGHBOUR_PAIRS)
-                                  || (slot >= UNUSED_U113 && (slot < NEEAT_READ || slot >= NEEAT_WRITTEN) && slot != TERMINATOR_LIFT
+                                  || (slot >= UNUSED_U113 && (slot < NEEAT_READ || slot >= NEEAT_WRITTEN) && (slot < FIRE_VIEWS || slot >= FIRE_WRITTEN)
+                                      && slot != FIRE_CONSTANTS && slot != TERMINATOR_LIFT
                                       && (slot < SCENE_PIECES || slot >= SCENE_PIECES + ScenePieces::VIEWS));
         if (written_slot) {
           device_->CreateUnorderedAccessView(nullptr, nullptr, &null_written, Descriptor(DESCRIPTOR_COUNT + slot));
@@ -26107,6 +26170,9 @@ class RtScene12 {
       instance_descs = written->GetGPUVirtualAddress();
       tlas_instances = place_end;
       placed_last_ = 1 - placed_last_;
+#if defined(RENODX_NEEAT)
+      fires_frame_ = UINT32_MAX;  // new entries, without the fires' lights
+#endif
 #if defined(RENODX_RECORDER)
       if (drop_.on) instance_descs = drop_.instances->GetGPUVirtualAddress();
       drop_.applied = drop_.on;
@@ -27620,7 +27686,7 @@ class RtScene12 {
 #if defined(RENODX_NEEAT)
     ID3D12PipelineState* neeat_first = nullptr;  // the DI request's pass, in place of RTXDI's four
     if (di && neeat) {
-      neeat_first = RecordNeeat(list, shared, version, frame, slot);
+      neeat_first = RecordNeeat(list, shared, version, frame, slot, tlas_instances, bind_own);
       bind_own();
     }
 #endif
@@ -34339,6 +34405,13 @@ class RtScene12 {
   std::array<ComPtr<ID3D12PipelineState>, 3> neeat_first_pipelines_;
   ComPtr<ID3D12PipelineState> neeat_inputs_pipeline_;
   Neeat12 neeat_;
+  // The burning meshes' lights in its list: this frame's room for them (0: none), the last frame whose list has them while the hits'
+  // entries still name them, whether the card refused them (no more tries).
+  FireLights12 fires_{SLOTS};
+  static_assert(FIRE_WRITTEN - FIRE_VIEWS == FireLights12::READ_VIEWS && FIRE_CONSTANTS - FIRE_WRITTEN == FireLights12::WRITTEN_VIEWS);
+  FireBlocks fire_blocks_ = {};
+  uint32_t fires_frame_ = UINT32_MAX;
+  bool fires_refused_ = false;
   uint64_t neeat_bytes_ = 0;
   uint32_t neeat_frame_ = UINT32_MAX;
   uint32_t neeat_wanted_frame_ = UINT32_MAX;
