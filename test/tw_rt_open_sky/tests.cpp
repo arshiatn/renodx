@@ -3890,7 +3890,7 @@ int main(int argc, char** argv) {
   // normal) and from 100 m (the drawn place and normal), the sun 10 and 60 degrees over it and behind it. Alone: lit on at least
   // 99 % of it. Under a fold of the middle record 1 m off, on the sun's side: THIN_TRANSMITTANCE all over, no step over 1 % at a
   // cluster's edge. CONTROL a sheet's own record passed within 3 m, as the row did: the step must show; CONTROL the start on the
-  // camera's side: the sheet must shade itself with the sun behind it. Under SIGMA (its build, with the guides) whole cloth and
+  // camera's side: the sheet must shade itself with the sun 10 degrees behind it. Under SIGMA (its build, with the guides) whole cloth and
   // cloth with holes turned from the sun take its ray, a solid takes none; CONTROL without the question for cloth: none does.
   // SC1: the table of what stands between the ground and the sun: cloth lets its share through (every hit, in any order), a
   // leaf and a solid block. CONTROL: cloth built opaque. Under SIGMA (NRD_SUN, R-2916) the distance is the lowest thing's too;
@@ -4349,13 +4349,14 @@ int main(int argc, char** argv) {
             std::printf("SC3 %5.0f m, sun %4.0f degrees, %s: lit %.4f %.4f %.4f of the clusters, light %.4f to %.4f, step at an edge %.4f %s\n", distance, sun,
                         fold ? "a fold" : "alone ", shown.lit[0], shown.lit[1], shown.lit[2], shown.least, shown.most, shown.step, right(shown) ? "ok" : "WRONG");
             if (fold && std::abs(sun) == 60.0) passed_caught += (look(&own_passed, view, false).step > 0.01) ? 1 : 0;  // at 10 degrees the fold is 5.8 m along the ray
-            if (!fold && !drawn && sun < 0.0) side_caught += right(look(&camera_side, view, false)) ? 0 : 1;
+            // At 60 degrees the quarter pixel along the sun (0.22 down) takes that start under the sheet again (0.1 under + 0.25 up): no fault to see.
+            if (!fold && !drawn && sun == -10.0) side_caught += right(look(&camera_side, view, false)) ? 0 : 1;
           }
         }
       }
-      std::printf("%s 5 SC3 cloth shades itself as every surface: %zu of 16 looks wrong; CONTROL its own record passed: a step in %zu of 4; CONTROL the start on the camera's side: %zu of 2 wrong\n",
-                  (wrong == 0 && passed_caught == 4 && side_caught == 2) ? "PASS" : "FAIL", wrong, passed_caught, side_caught);
-      if (wrong != 0 || passed_caught != 4 || side_caught != 2) ++failures;
+      std::printf("%s 5 SC3 cloth shades itself as every surface: %zu of 16 looks wrong; CONTROL its own record passed: a step in %zu of 4; CONTROL the start on the camera's side: %zu of 1 wrong\n",
+                  (wrong == 0 && passed_caught == 4 && side_caught == 1) ? "PASS" : "FAIL", wrong, passed_caught, side_caught);
+      if (wrong != 0 || passed_caught != 4 || side_caught != 1) ++failures;
       const Look turned_away = {.distance = 20.0, .drawn = false, .sun = -60.0, .fold = false, .flags = {RECORD_THIN, RECORD_THIN | RECORD_MASKED | RECORD_GRASS, 0u}};
       const Shown asked = look(&sigma, turned_away, true);
       const Shown unasked = look(&sigma_unasked, turned_away, true);
