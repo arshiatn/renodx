@@ -665,8 +665,12 @@ struct Index {
           const std::string twin = SeasonTwin(file.leaf_picture, season);
           const auto* found = packs.Search(twin, file.entry.pack);
           if (found == nullptr || leaves.contains(twin)) continue;
-          if (const auto picture = Picture::Parse(packs.ReadFile(*found))) {
-            leaves.emplace(twin, Content{.hash = picture->Hash(0), .size = picture->Size(0), .mips = picture->mips, .format = picture->format});
+          try {
+            if (const auto picture = Picture::Parse(packs.ReadFile(*found))) {
+              leaves.emplace(twin, Content{.hash = picture->Hash(0), .size = picture->Size(0), .mips = picture->mips, .format = picture->format});
+            }
+          } catch (const std::exception&) {
+            ++refused;
           }
         }
       }

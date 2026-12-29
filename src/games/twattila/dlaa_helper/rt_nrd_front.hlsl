@@ -312,7 +312,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   if ((pair_flags & PAIR_MIRRORS) != 0u) {
     float threshold_mix = 0.f;
     if (mirrored) {
-      // [NV: RTXPT PostProcess.hlsl:82-99, :184-187]
+      // [NV: RTXPT PostProcess.hlsl:82-99, :184-187]. Hers also goes into the roughness and the history's clamp (:190-192); ours into the
+      // threshold alone until pictures of a moving bumpy mirror ask for more [OURS].
       const float3 normal = normalize(pt_psr_normal[pixel].xyz);
       const float turned = PairNeighbourTurn(pixel + int2(-1, 0), normal) + PairNeighbourTurn(pixel + int2(1, 0), normal)
                            + PairNeighbourTurn(pixel + int2(0, -1), normal) + PairNeighbourTurn(pixel + int2(0, 1), normal);

@@ -921,6 +921,7 @@ float3 RefArriving(bool whole, uint index, float3 surface, float3 normal, out fl
 #endif
   return LightArriving(index, surface, normal, direction, light_distance);
 }
+// Lamps alone: the light of burning walls (rt_fire_lights.hlsl) is not in the exact picture, so it is no truth for a test with them.
 #if defined(PATH_REGIR)
 #define REF_WHOLE_COUNT listed_lights
 #define REF_ROUTE_WHOLE TORCH_REGIR

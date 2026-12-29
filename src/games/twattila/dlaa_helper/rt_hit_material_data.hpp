@@ -309,8 +309,7 @@ class HitMaterialData {
     std::memcpy(upload.data + JOBS_OFFSET, tables.surfaces.data(), count * sizeof(dlaa_bridge::RtSurface));
     return {.jobs = upload.buffer->GetGPUVirtualAddress() + JOBS_OFFSET, .constants = {first, count}};
   }
-  // That list did not run: its materials are not on the card.
-  // For them: whether the add-on's buffers that they need are open, and the entries behind the trace's own moving ones.
+  // For the layers: whether the add-on's buffers that they need are open, and the entries behind the trace's own moving ones.
   [[nodiscard]] bool TakesLayers(const dlaa_bridge::Shared& shared) const { return frame_ && room_.entries && shared_[0] && shared_generation_ == shared.rt_values_generation; }
   [[nodiscard]] uint32_t EntriesLeft() const { return MOVING_ENTRIES - moving_entries_; }
   [[nodiscard]] uint32_t FirstEntryLeft() const { return (capacity_ * 2) + moving_entries_; }
