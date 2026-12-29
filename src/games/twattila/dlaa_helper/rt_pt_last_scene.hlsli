@@ -47,7 +47,8 @@ void PtShift(inout RAB_Surface surface, inout RTXDI_PTReservoir path, RTXDI_PTHy
   } else if (path.rcVertexLength == path.pathLength && !RTXDI_ConnectsToNeeLight(path)) {
     // The sky is the point (HybridShiftTraceRays.slang:301-308, branch 1): read again, as the ray that left brought it, no ray.
     const float3 direction = PtSkyVertexDirection(path.translatedWorldPosition, surface);
-    path.radiance = RAB_IsSurfaceValid(surface) ? PtSkyToward(surface, direction) : PtLeavingSky(surface, direction, RAB_SurfaceEvaluateBrdfPdf(surface, direction));
+    path.radiance = PtSkyToward(surface, direction);
+    if (!RAB_IsSurfaceValid(surface)) path.radiance = PtLeavingPart(path.radiance, direction, RAB_SurfaceEvaluateBrdfPdf(surface, direction));
   }
 }
 
