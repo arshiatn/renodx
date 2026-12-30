@@ -3466,6 +3466,8 @@ static bool BouncePtRefused(Scene* scene) {
     const auto asking = [&](std::optional<Words> words) {
       words->di |= bridge_api::RT_DI_UNIFIED_EXPECTED;
       words->restir |= bridge_api::RT_RESTIR_PT_BOUNCE | (quality << bridge_api::RT_RESTIR_UNIFIED_QUALITY_SHIFT) | (1u << bridge_api::RT_RESTIR_UNIFIED_RANGE_SHIFT);
+      // Fast's own answers of two rows at Auto: Water in Bounced Light goes straight (`rows` is of Ultra), Light Reuse in New Areas is on.
+      if (quality == 1u) words->restir = (words->restir & ~bridge_api::RT_RESTIR_WATER_BENT) | bridge_api::RT_RESTIR_PT_FALLBACK;
       return words;
     };
     return frame.trace == asking(rows.trace) && frame.bounce == asking(rows.bounce);
