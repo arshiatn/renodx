@@ -8,6 +8,7 @@
 // 2. The counts of left-out triangles are exact, their example is one of them; the vertices after the pass, UVs, records
 //    and cluster arguments are the model's byte for byte. UVs: a still capture's, and of a draw
 //    those of its first instance where a micromap bake reads them. CONTROLS: what has none counted on from NONE (over other meshes').
+//    Water moves and is no part of anything: its triangles with edges of 1,500 m stand. CONTROL: water taken for a part.
 // 3. The stores as whole lines (R-2364) write what a thread's own three stores do (CONTROL_LANE_POSITION_STORES).
 // 4. A cluster with a garbage triangle, some on vertices good ones use: its own list (the garbage one index three times), its own
 //    corners (one no good triangle uses holds a good one), the arguments of its build; past the room for such builds, or without one good
@@ -342,7 +343,10 @@ constexpr std::array KINDS = {
     Kind{.flags = dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_GRASS | dlaa_bridge::RT_SUN_ONLY, .sun_alone = true},
     // Smoke's flag on a static mesh: a leaves' instance.
     Kind{.flags = dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_SMOKE, .record_flags = RECORD_MASKED | RECORD_SMOKE},
+    Kind{.flags = dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_WATER},
 };
+// Whether an edge over MAX_PART makes a capture's triangle garbage, else one over MAX_EDGE.
+bool IsPart(uint32_t flags) { return (flags & (dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_TERRAIN | dlaa_bridge::RT_WATER)) == dlaa_bridge::RT_DYNAMIC; }
 
 // Soldiers captured as drawn, who may be cut: solid, alpha-tested, alpha-tested taken as solid (no room for its UVs), and one without the flag.
 constexpr uint32_t SOLDIER = dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_UNIT;
@@ -412,7 +416,7 @@ Scene Captures(uint32_t seed, uint32_t triangles, bool shared, bool updated = fa
     if (!shared) {
       for (uint32_t gap = Pick(0, 5); gap != 0; --gap) scene.vertices.push_back(Vertex(0.f, 0.f, 0.f));
       capture.first_vertex = static_cast<uint32_t>(scene.vertices.size());
-      const bool part = (capture.kind.flags & (dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_TERRAIN)) == dlaa_bridge::RT_DYNAMIC;
+      const bool part = IsPart(capture.kind.flags) || (capture.kind.flags & dlaa_bridge::RT_WATER) != 0;
       for (uint32_t triangle = 0; triangle < capture.triangles; ++triangle) {
         const uint32_t garbage = Pick(0, 39);
         for (const Uint4& corner : Triangle(Between(-900.f, 900.f), Between(-900.f, 900.f), part,
@@ -470,7 +474,7 @@ Scene Captures(uint32_t seed, uint32_t triangles, bool shared, bool updated = fa
     const bool marked = updated && (capture.kind.flags & dlaa_bridge::RT_DYNAMIC) != 0 && !capture.kind.sun_alone;
     scene.table.push_back({record, capture.slice | (capture.kind.record_flags << 16), capture.first, capture.kind.flags | (marked ? CAPTURE_UPDATED : 0u)});
     const bool masked = (capture.kind.record_flags & RECORD_MASKED) != 0;
-    const bool rest = (capture.kind.flags & dlaa_bridge::RT_DYNAMIC) != 0 && !capture.kind.sun_alone && !(masked && (capture.kind.flags & dlaa_bridge::RT_GRASS) != 0);
+    const bool rest = (capture.kind.flags & (dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_WATER)) == dlaa_bridge::RT_DYNAMIC && !capture.kind.sun_alone && !(masked && (capture.kind.flags & dlaa_bridge::RT_GRASS) != 0);
     const uint32_t thing = (clustered && rest) ? THINGS[index % THINGS.size()] : 0u;
     scene.table.push_back({(masked ? std::bit_cast<uint32_t>(capture.cutoff) : 0u), thing << 16, 0, 0});
     if (!capture.placed) continue;
@@ -510,7 +514,7 @@ Scene Captures(uint32_t seed, uint32_t triangles, bool shared, bool updated = fa
         if (marked && !GarbageCorner(scene.vertices[first])) std::copy_n(scene.vertices[first].begin(), 3, at.begin());
       } else {
         left_out = ModelTriangle(&scene, {first, first + 1, first + 2},
-                                 (capture.kind.flags & (dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_TERRAIN)) == dlaa_bridge::RT_DYNAMIC, index,
+                                 IsPart(capture.kind.flags), index,
                                  capture.slot + triangle, (capture.uv != NONE) ? capture.uv + (triangle * 3) : NONE,
                                  (capture.kind.flags & dlaa_bridge::RT_DYNAMIC) == 0);
         if (Severs(capture.kind.flags, masked)) {
@@ -926,7 +930,8 @@ struct Planted {
   std::wstring_view file;
   std::string_view from;
   std::string_view to;
-  bool uvs = false;  // seen in the UVs, else in the clusters' arguments
+  bool uvs = false;       // seen in the UVs, else in the clusters' arguments
+  bool vertices = false;  // in the vertices instead
 };
 // The bytes alone are judged and nothing is built from them, so faults that would cost the card in a frame are safe here.
 constexpr std::wstring_view COMPACT_FILE = L"rt_compact.cs_6_5.hlsl";
@@ -952,6 +957,7 @@ constexpr std::array PLANTED = {
 };
 constexpr std::array PLANTED_CAPTURES = {
     Planted{"UVs counted on from none, a moving leaf's", CAPTURES_FILE, "(uvs != NO_UVS)", "(masked)", true},
+    Planted{"water taken for a part", CAPTURES_FILE, "CAPTURE_DYNAMIC | CAPTURE_TERRAIN | CAPTURE_WATER", "CAPTURE_DYNAMIC | CAPTURE_TERRAIN", false, true},
 };
 
 // A left-out triangle's cluster: as it was before the things, and past its thing's end.
@@ -1609,6 +1615,10 @@ int main(int argc, char** argv) {
       Kernels faulty;
       Output wrong;
       if (!compile(helper, {}, &faulty, {&planted, 1}) || !run(faulty, scene, &wrong)) return false;
+      if (planted.vertices) {
+        expect(wrong.vertices != output.vertices, std::string("CONTROL ") + planted.name, "the vertices off the model");
+        continue;
+      }
       expect(planted.uvs ? wrong.uvs != scene.uvs : !ArgumentsRight(scene, wrong.arguments), std::string("CONTROL ") + planted.name,
              planted.uvs ? "the UVs off the model" : "the arguments off the model");
     }

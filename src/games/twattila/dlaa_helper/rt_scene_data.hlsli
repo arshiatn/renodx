@@ -8,7 +8,8 @@
 // three UVs (the vertex texture's w: two halves) into the UV pool, a moving leaf's UVs only for a micromap bake (the rays take what moves
 // from its vertices: rt_scene.hlsli TriangleCorners, TriangleUvs). Garbage triangles (rt_scene.hlsli GarbageTriangle) are left out
 // of the structures and counted with the first capture or draw that had one: a corner that is no number or past MAX_COORDINATE, or an
-// edge past a part's size (MAX_PART: a unit's, grass's or cloth's) or MAX_EDGE. A vertex millions of metres out spread the scene's
+// edge past a part's size (MAX_PART: a unit's, grass's or cloth's) or MAX_EDGE (the ground's; the water's, whose river plane has edges of
+// 684 to 778 m in the recorded frames, its sea up to 2,989). A vertex millions of metres out spread the scene's
 // bounds until every ray met every instance (traces of a second, GPU resets, ATN 2026-10-28).
 // A pass defines SCENE_GROUP, its group's threads, before this file; each thread with a triangle calls WriteTriangle. The captures' then
 // empties a garbage triangle's vertices behind the group's barrier (NaN: StoreEmpty), the compact draws' leaves them and gives the
@@ -35,6 +36,7 @@ RWByteAddressBuffer position_pool_written : register(u0, space1);
 static const uint CAPTURE_TERRAIN = 1u;  // dlaa_bridge.h RT_TERRAIN
 static const uint CAPTURE_DYNAMIC = 2u;  // RT_DYNAMIC
 static const uint CAPTURE_FOLIAGE = 4u;  // RT_FOLIAGE
+static const uint CAPTURE_WATER = 131072u;  // RT_WATER
 static const uint CAPTURE_SEVERED = 1048576u;  // RT_SEVERED: the corners' fourth numbers say what the game cuts off (CutCorners)
 static const float MAX_EDGE = 5000.f;  // what is no part's (rt_scene.hlsli MAX_PART) [OURS OP-280]
 static const uint NO_UVS = 0xFFFFFFFFu;
