@@ -521,7 +521,7 @@ class Picture {
   // A pass of the module (`file`, "" the picture's own units) with `constants` in b6, seen by `now` after `before`: as the helper runs it, the
   // passes that walk paths by ray generation shaders and rt_pt_group_tests.hlsl behind the reuse passes where rt_pt_host.hpp PtPassesOf has it.
   bool Run(const std::string& file, std::vector<std::string> defines, const twattila::dlaa_helper::PtConstants& constants, const PictureCamera& now, const PictureCamera& before) {
-    const std::string temporal_pass = "rt_pt_temporal.hlsl";
+    const bool temporal_pass = file == "rt_pt_temporal.hlsl" || file.ends_with("last_scene.hlsl");  // the test's file around it
     const std::string spatial_pass = "rt_pt_spatial.hlsl";
     const std::string group_pass = "rt_pt_group_tests.hlsl";
     // build.ps1 makes the group's tests once for all the forms of the passes before them: they get no define of a scene, a fault or a form, but those
@@ -539,7 +539,7 @@ class Picture {
     if (!file.empty() && !group_test) {
       defines.insert(defines.end(), module_defines.begin(), module_defines.end());
     }
-    const bool ray_generation = !compute_form && (file == "rt_pt_initial.hlsl" || file == temporal_pass || file == spatial_pass || file == "rt_pt_water.hlsl");
+    const bool ray_generation = !compute_form && (file == "rt_pt_initial.hlsl" || temporal_pass || file == spatial_pass || file == "rt_pt_water.hlsl");
     std::vector<std::string> group_defines;
     if (ray_generation) {
       std::ranges::copy_if(defines, std::back_inserter(group_defines), [](const std::string& define) { return define == STRICT_DEFINE || define == "CONTROL_BOIL_NARROW"; });
@@ -726,7 +726,7 @@ class Picture {
     if (file == "rt_sky_tiles.hlsl") return gpu_->Run(kernel->second, bound, cbuffers, {4, 128, 1});
     if (!gpu_->Run(kernel->second, bound, cbuffers, {groups(PICTURE_WIDTH, kernel->second.group[0]), groups(PICTURE_HEIGHT, kernel->second.group[1]), 1})) return false;
     const twattila::dlaa_helper::PtPasses passes = twattila::dlaa_helper::PtPassesOf(constants.restirPT);
-    if (!ray_generation || !group_tests || !((file == temporal_pass && passes.boiling_filter) || (file == spatial_pass && passes.firefly_test))) return true;
+    if (!ray_generation || !group_tests || !((temporal_pass && passes.boiling_filter) || (file == spatial_pass && passes.firefly_test))) return true;
     if (file == spatial_pass) {
       group_defines.emplace_back("PT_FIREFLIES");
     }

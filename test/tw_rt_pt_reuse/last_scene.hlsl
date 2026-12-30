@@ -81,8 +81,17 @@ void PtNotePath(RTXDI_PTReservoir path) {
   pt_note_there = path.weightSum > 0.f;
 }
 
+// The helper's form of the pass, a ray generation shader, here a function of this file's. As a compute shader this file took driver 595.79's compiler
+// 4 minutes, and with the hits' materials over 20 and 16 GB (12-30).
+#if defined(PT_RAYGEN)
+#define shader(stage) no_entry  // an attribute that dxc does not know and leaves out
+#define RayGen TemporalMain
+#else
 #define main TemporalMain
+#endif
 #include "../../src/games/twattila/dlaa_helper/rt_pt_temporal.hlsl"
+#undef shader
+#undef RayGen
 #undef main
 
 RWStructuredBuffer<float4> picture_rows : register(u204);
@@ -130,6 +139,7 @@ float PtNoteMove(RAB_Surface surface, inout RTXDI_PTReservoir path, bool from_la
   return (jacobian > 0.f) ? RTXDI_Luminance(target) : 0.f;
 }
 
+#if !defined(LAB_KEPT_ALONE)  // last_water.hpp asks the kept paths alone
 // T-2n: the frame's new path `fresh` moved to last frame's scene as the pass asks its way back, kept as that frame would have kept it,
 // loaded and moved to today as a kept path is: again the same path.
 void PtNoteThereAndBack(uint2 pixel, RTXDI_PTReservoir fresh, out float4 rows[2]) {
@@ -180,12 +190,23 @@ void PtNoteThereAndBack(uint2 pixel, RTXDI_PTReservoir fresh, out float4 rows[2]
   rows[1].x = abs(again / before - 1.f);
   rows[1].y = abs(there_factor * factor / here - 1.f);
 }
+#endif
 
+#if defined(PT_RAYGEN)
+[shader("raygeneration")]
+void RayGen() {
+  const uint2 pixel = DispatchRaysIndex().xy;
+#else
 [numthreads(RTXDI_BOILING_FILTER_GROUP_SIZE, RTXDI_BOILING_FILTER_GROUP_SIZE, 1)]
 void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadID) {
+#endif
   // The pass stores where the new path lies.
   const RTXDI_PTReservoir fresh = RTXDI_LoadPTReservoir(g_Const.restirPT.reservoirBuffer, pixel, g_Const.restirPT.bufferIndices.initialPathTracerOutputBufferIndex);
+#if defined(PT_RAYGEN)
+  TemporalMain();
+#else
   TemporalMain(pixel, local_index);
+#endif
   if (any(pixel >= uint2(width, height))) return;
   float4 rows[4] = {{0.f, 0.f, 0.f, 0.f}, {0.f, 0.f, 0.f, 0.f}, {0.f, 0.f, float(pt_note_rays_today), float(pt_note_rays_last)}, {0.f, 0.f, 0.f, 0.f}};
   if (pt_note_there) {
@@ -243,8 +264,10 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
   }
   [unroll]
   for (uint row = 0u; row < 4u; ++row) picture_rows[(pixel.y * width + pixel.x) * 6u + row] = rows[row];
-  float4 fresh_rows[2];
+  float4 fresh_rows[2] = {{0.f, 0.f, 0.f, 0.f}, {0.f, 0.f, 0.f, 0.f}};
+#if !defined(LAB_KEPT_ALONE)
   PtNoteThereAndBack(pixel, fresh, fresh_rows);
+#endif
   picture_rows[(pixel.y * width + pixel.x) * 6u + 4u] = fresh_rows[0];
   picture_rows[(pixel.y * width + pixel.x) * 6u + 5u] = fresh_rows[1];
 }

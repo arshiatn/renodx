@@ -19,8 +19,8 @@
  * To measure a first run: RENODX_TW_SHADER_CACHE = an empty folder, and the program's file under a name that it never had.
  * Ahead of the card one program may take the driver's compiler MOST_SECONDS and MOST_BYTES of memory (12-30: test forms of 3.4 MB kept it busy for
  * 20 minutes with 16 GB): past that it is given up by name (the list's file with .given_up), and the rest of the list goes on. Where that needs
- * its memory back the program ends with PIPELINES_AGAIN and is started once more. RENODX_TW_PIPELINES_AHEAD = a part of a list's line: these alone, without the two limits, to
- * measure them.
+ * its memory back the program ends with PIPELINES_AGAIN and is started once more. RENODX_TW_PIPELINES_AHEAD = a part of a list's line: these alone, without the two
+ * limits, to measure them, or for a second go with the PC's memory free (tw_translate_ahead.ps1).
  * No list, an old list or a missing file: the driver makes it when the test asks, as before, never a wrong result.
  */
 
@@ -287,16 +287,20 @@ class Watch {
     const std::wstring_view part(asked.data(), length);
     limited_ = part == L"1";
     if (!limited_) std::erase_if(*lines, [&](const std::string& line) { return line.find(std::string(part.begin(), part.end())) == std::string::npos; });
-    lines_ = lines->size();
-    std::thread([this] {
-      for (;; Sleep(250)) Look();
-    }).detach();
   }
 
   static uint64_t Bytes() {
     PROCESS_MEMORY_COUNTERS memory = {.cb = sizeof(memory)};
     return (K32GetProcessMemoryInfo(GetCurrentProcess(), &memory, sizeof(memory)) != 0) ? memory.PagefileUsage : 0;
   }
+  // `lines`: how many are left to make.
+  void Start(size_t lines) {
+    lines_ = lines;
+    std::thread([this] {
+      for (;; Sleep(250)) Look();
+    }).detach();
+  }
+  bool Limited() const { return limited_; }
   bool Full() const { return limited_ && Bytes() > MOST_BYTES; }
 
   void Begin(const std::string& line) {
@@ -309,6 +313,12 @@ class Watch {
     if (begun == running_.end()) return;  // given up before
     ++ended_;
     failed_ += made ? 0 : 1;
+    if (made && !limited_) {
+      std::vector<std::string> left = ReadLines(GivenUpPath());
+      std::erase(left, line);
+      std::ofstream file(GivenUpPath(), std::ios::binary | std::ios::trunc);
+      for (const std::string& each : left) file << each << '\n';
+    }
     if (const double seconds = Seconds(begun->second); seconds > TOLD_SECONDS || !limited_) {
       std::printf("ahead: %.0f s, now %.1f GB: %s%s\n", seconds, static_cast<double>(Bytes()) / (1ull << 30), made ? "" : "NOT MADE ", NameOf(line).c_str());
     }
@@ -364,10 +374,13 @@ inline void MakeListed(ID3D12Device5* device) {
   constexpr unsigned MOST_THREADS = 16;
   constexpr uint64_t FREE_BYTES = 3ull << 30;  // left to the PC's other programs
   std::vector<std::string> lines = ReadLines(ListPath());
-  const std::vector<std::string> given_up = ReadLines(GivenUpPath());
-  std::erase_if(lines, [&](const std::string& line) { return std::ranges::find(given_up, line) != given_up.end(); });
   Watch* const watch = MakesPipelinesAhead() ? new Watch(&lines) : nullptr;
+  if (watch == nullptr || watch->Limited()) {
+    const std::vector<std::string> given_up = ReadLines(GivenUpPath());
+    std::erase_if(lines, [&](const std::string& line) { return std::ranges::find(given_up, line) != given_up.end(); });
+  }
   if (lines.empty() && watch == nullptr) return;
+  if (watch != nullptr) watch->Start(lines.size());
   const auto times = [] {
     std::array<ULARGE_INTEGER, 3> all = {};  // idle, kernel (idle in it), user
     std::array<FILETIME, 3> now = {};

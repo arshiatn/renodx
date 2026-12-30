@@ -40,6 +40,14 @@ function Invoke-TranslateAhead {
         $made = Invoke-SideBySide -Runs @{ Exe = $run.Exe; Arguments = $run.Arguments; Note = $run.Note } -Minutes $Minutes -NoTicket
         $told += @($made.Lines | Where-Object { $_ -like 'ahead: *' })
       } while ($made.Code -eq $PIPELINES_AGAIN)
+      # One that was given up gets a go alone, 3 minutes at the most, while the PC has the memory: such a one took 7 GB and 85 s (12-30).
+      foreach ($line in @($made.Lines | Where-Object { $_ -match '^ahead: GIVEN UP.*\(([0-9a-f]{16})\)$' })) {
+        if ((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory -lt 12MB) { break }  # in kB: 12 GB
+        $env:RENODX_TW_PIPELINES_AHEAD = $line -replace '^.*\((\w+)\)$', '$1'
+        $alone = Invoke-SideBySide -Runs @{ Exe = $run.Exe; Arguments = $run.Arguments; Note = $run.Note } -Minutes 3 -NoTicket
+        $env:RENODX_TW_PIPELINES_AHEAD = '1'
+        $told += "ahead: alone: $(@($alone.Lines | Where-Object { $_ -match '^ahead: \d+ s|^stopped' }) -join '; ')"
+      }
       "$($run.Note): $(if ($made.Code -eq $PIPELINES_EXIT) { $told -join '; ' } else { "NO PROGRAMS MADE AHEAD (exit $($made.Code)), the run on the card makes them: $($made.Lines[-1])" })"
     }
   } finally {

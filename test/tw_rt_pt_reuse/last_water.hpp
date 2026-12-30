@@ -95,7 +95,7 @@ class LastSceneWater {
                        .water_bent = bent,
                        .room_defines = room_};
     // LAB_KEPT_WAY_TRACED: the way back is walked. MUTANT_KEEP_AGE: a path's true age, as LastSceneLight's T-1.
-    Form form = {.name = "anew_water", .no_word = true, .module_defines = {"PT_BODY_POINTS=3", "LAB_KEPT_WAY_TRACED", "MUTANT_KEEP_AGE"}, .temporal_pass = "..\\..\\..\\..\\test\\tw_rt_pt_reuse\\last_scene.hlsl", .last_scene = true};
+    Form form = {.name = "anew_water", .no_word = true, .module_defines = {"PT_BODY_POINTS=3", "LAB_KEPT_WAY_TRACED", "LAB_KEPT_ALONE", "MUTANT_KEEP_AGE"}, .temporal_pass = "..\\..\\..\\..\\test\\tw_rt_pt_reuse\\last_scene.hlsl", .last_scene = true};
     if (!fault.empty()) {
       form.module_defines.push_back(fault);
     }
