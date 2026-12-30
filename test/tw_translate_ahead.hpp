@@ -311,7 +311,10 @@ class Device final : public Object<ID3D12Device5, ID3D12Device4, ID3D12Device3, 
     pipelines_ahead::Note(desc->CS, (desc->pRootSignature != nullptr) ? std::string_view(static_cast<RootSignature*>(desc->pRootSignature)->Bytes()) : std::string_view());
     return Made<Pipeline>(iid, pipeline);
   }
-  HRESULT STDMETHODCALLTYPE CreateStateObject(const D3D12_STATE_OBJECT_DESC*, REFIID iid, void** state_object) override { return Made<StateObject>(iid, state_object); }
+  HRESULT STDMETHODCALLTYPE CreateStateObject(const D3D12_STATE_OBJECT_DESC*, REFIID iid, void** state_object) override {
+    pipelines_ahead::Note({}, {});  // D3D12 gives no bytes of a state object to keep: the run on the card makes it
+    return Made<StateObject>(iid, state_object);
+  }
   HRESULT STDMETHODCALLTYPE CreateCommandList(UINT, D3D12_COMMAND_LIST_TYPE, ID3D12CommandAllocator*, ID3D12PipelineState*, REFIID iid, void** list) override { return Made<List>(iid, list); }
   HRESULT STDMETHODCALLTYPE CreateDescriptorHeap(const D3D12_DESCRIPTOR_HEAP_DESC* desc, REFIID iid, void** heap) override { return Made<DescriptorHeap>(iid, heap, *desc); }
   HRESULT STDMETHODCALLTYPE CreateRootSignature(UINT, const void* bytes, SIZE_T size, REFIID iid, void** root) override {

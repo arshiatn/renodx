@@ -428,8 +428,10 @@ class Gpu {
       uint8_t* record = nullptr;
       if (FAILED(kernel->record->Map(0, nullptr, reinterpret_cast<void**>(&record)))) return false;
       HRESULT made = E_FAIL;
+      tw_test::in_driver.Enter();
       kernel->rays = twattila::dlaa_helper::MakeRayGeneration(device_.Get(), kernel->root.Get(),
                                                               {static_cast<const unsigned char*>(object->GetBufferPointer()), object->GetBufferSize()}, L"RayGen", record, &made);
+      tw_test::in_driver.Leave();
       kernel->record->Unmap(0, nullptr);
       if (kernel->rays == nullptr) {
         std::printf("no state object of %s: 0x%08X\n", path.c_str(), static_cast<unsigned>(made));
