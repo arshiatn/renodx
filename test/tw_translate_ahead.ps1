@@ -10,6 +10,7 @@ function Invoke-TranslateAhead {
   param([Parameter(Mandatory)][object[]]$Runs, [Parameter(Mandatory)][string]$Folder, [string[]]$Beside = @(), [int]$AtOnce = 4, [double]$Minutes = 20)
   $AHEAD_EXIT = 77  # tw_translate_ahead.hpp's
   $PIPELINES_EXIT = 79  # tw_pipelines_ahead.hpp's
+  $PIPELINES_AGAIN = 80  # tw_pipelines_ahead.hpp's: it gave a program up and its memory back
   Set-ProgramNames $Runs
   $all = Join-Path $Folder 'ahead'
   $number = 0
@@ -34,8 +35,12 @@ function Invoke-TranslateAhead {
     $env:RENODX_TW_TRANSLATE_AHEAD = $null
     $env:RENODX_TW_PIPELINES_AHEAD = '1'
     foreach ($run in $Runs) {  # one after the other: each takes the cores that are free, and what the one before made is kept
-      $made = Invoke-SideBySide -Runs @{ Exe = $run.Exe; Arguments = $run.Arguments; Note = $run.Note } -Minutes $Minutes -NoTicket
-      "$($run.Note): $(if ($made.Code -eq $PIPELINES_EXIT) { @($made.Lines | Where-Object { $_ -like 'ahead: *' }) -join '; ' } else { "NO PROGRAMS MADE AHEAD (exit $($made.Code)), the run on the card makes them: $($made.Lines[-1])" })"
+      $told = @()
+      do {
+        $made = Invoke-SideBySide -Runs @{ Exe = $run.Exe; Arguments = $run.Arguments; Note = $run.Note } -Minutes $Minutes -NoTicket
+        $told += @($made.Lines | Where-Object { $_ -like 'ahead: *' })
+      } while ($made.Code -eq $PIPELINES_AGAIN)
+      "$($run.Note): $(if ($made.Code -eq $PIPELINES_EXIT) { $told -join '; ' } else { "NO PROGRAMS MADE AHEAD (exit $($made.Code)), the run on the card makes them: $($made.Lines[-1])" })"
     }
   } finally {
     $env:RENODX_TW_PIPELINES_AHEAD = $null

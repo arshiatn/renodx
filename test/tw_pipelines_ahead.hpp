@@ -17,6 +17,10 @@
  * program's file with a name of its own, tw_rt_pt\run.ps1); the run on the card makes the list's anew on the same threads before its first
  * dispatch, and MakeRays holds each to the end.
  * To measure a first run: RENODX_TW_SHADER_CACHE = an empty folder, and the program's file under a name that it never had.
+ * Ahead of the card one program may take the driver's compiler MOST_SECONDS and MOST_BYTES of memory (12-30: test forms of 3.4 MB kept it busy for
+ * 20 minutes with 16 GB): past that it is given up by name (the list's file with .given_up), and the rest of the list goes on. Where that needs
+ * its memory back the program ends with PIPELINES_AGAIN and is started once more. RENODX_TW_PIPELINES_AHEAD = a part of a list's line: these alone, without the two limits, to
+ * measure them.
  * No list, an old list or a missing file: the driver makes it when the test asks, as before, never a wrong result.
  */
 
@@ -35,7 +39,6 @@
 #include <fstream>
 #include <map>
 #include <mutex>
-#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -45,6 +48,7 @@
 
 #include <windows.h>
 #include <d3d12.h>
+#include <psapi.h>
 #include <shellapi.h>
 #include <wrl/client.h>
 
@@ -56,7 +60,8 @@
 
 namespace tw_test {
 
-inline constexpr int PIPELINES_EXIT = 79;  // tw_translate_ahead.ps1's
+inline constexpr int PIPELINES_EXIT = 79;   // tw_translate_ahead.ps1's
+inline constexpr int PIPELINES_AGAIN = 80;  // tw_translate_ahead.ps1's
 
 inline bool MakesPipelinesAhead() {
   static const bool ahead = GetEnvironmentVariableW(L"RENODX_TW_PIPELINES_AHEAD", nullptr, 0) != 0;
@@ -189,8 +194,9 @@ inline HRESULT MakeRays(ID3D12Device5* device, ID3D12RootSignature* root, std::s
 namespace pipelines_ahead {
 
 inline std::mutex notes_mutex;
-inline std::set<std::string> notes;  // a program's line: its shader's file in the store, its root signature in hexadecimal digits, RAYS for a ray generation program
-inline constexpr std::string_view RAYS = " rays";
+inline std::map<std::string, std::string> notes;  // a program's line: its shader's file in the store, its root signature in hexadecimal digits, RAYS or COMPUTE; what it was compiled from
+inline constexpr std::string_view RAYS = "rays";
+inline constexpr std::string_view COMPUTE = "compute";
 inline uint32_t not_noted = 0;
 inline uint32_t made_ahead = 0;
 inline double seconds_ahead = 0.0;
@@ -218,15 +224,31 @@ inline void Note(const D3D12_SHADER_BYTECODE& shader, std::string_view root, boo
     ++not_noted;
     return;
   }
-  std::string line = kept + " ";
+  const size_t name_end = kept.find(' ');
+  std::string line = kept.substr(0, name_end) + " ";
   for (const char byte : root) line += std::format("{:02x}", static_cast<uint8_t>(byte));
-  if (rays) line += RAYS;
-  notes.insert(line);
+  notes.emplace(std::format("{} {}", line, rays ? RAYS : COMPUTE), kept.substr(name_end));
+}
+
+inline std::filesystem::path GivenUpPath() { return ListPath().concat(L".given_up"); }
+
+inline std::vector<std::string> ReadLines(const std::filesystem::path& path) {
+  std::vector<std::string> lines;
+  std::ifstream file(path, std::ios::binary);
+  for (std::string line; std::getline(file, line);) lines.push_back(line);
+  return lines;
 }
 
 inline void WriteList() {
   std::ofstream file(ListPath(), std::ios::binary | std::ios::trunc);
-  for (const std::string& line : notes) file << line << '\n';
+  for (const auto& [line, from] : notes) file << line << from << '\n';
+  DeleteFileW(GivenUpPath().c_str());
+}
+
+// Of a list's line: the shader's file in the store and what it was compiled from.
+inline std::string NameOf(const std::string& line) {
+  const size_t root = line.find(' ') + 1;
+  return std::format("{} ({})", line.substr((std::min)(line.find(' ', root) + 1, line.size())), line.substr(0, 16));
 }
 
 // A line's program from the store, else by the driver and then kept; false: neither.
@@ -234,7 +256,9 @@ inline bool Make(ID3D12Device5* device, const std::string& line) {
   std::istringstream words(line);
   std::string kept;
   std::string digits;
+  std::string kind;
   if (!(words >> kept >> digits)) return false;
+  words >> kind;
   std::string root(digits.size() / 2, '\0');
   for (size_t index = 0; index < root.size(); ++index) {
     uint8_t byte = 0;
@@ -244,7 +268,7 @@ inline bool Make(ID3D12Device5* device, const std::string& line) {
   const auto [shader, shader_size] = shader_cache::ReadKept(shader_cache::Folder() / kept);
   ComPtr<ID3D12RootSignature> signature;
   if (shader.empty() || FAILED(MakeRoot(device, root, &signature))) return false;
-  if (line.ends_with(RAYS)) {
+  if (kind == RAYS) {
     ComPtr<ID3D12StateObject> rays;  // MakeRays holds it
     std::array<uint8_t, D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES> identifier = {};
     return SUCCEEDED(MakeRays(device, signature.Get(), {shader.data(), shader_size}, identifier.data(), &rays));
@@ -253,17 +277,97 @@ inline bool Make(ID3D12Device5* device, const std::string& line) {
   return SUCCEEDED(MakePipeline(device, {.pRootSignature = signature.Get(), .CS = {.pShaderBytecode = shader.data(), .BytecodeLength = shader_size}}, &pipeline));
 }
 
+// Ahead of the card: the programs of `lines` that the driver works on, and which of them it has had too long.
+class Watch {
+ public:
+  // `lines`: with RENODX_TW_PIPELINES_AHEAD other than 1 only those with it stay.
+  explicit Watch(std::vector<std::string>* lines) {
+    std::array<wchar_t, 256> asked = {};
+    const DWORD length = GetEnvironmentVariableW(L"RENODX_TW_PIPELINES_AHEAD", asked.data(), static_cast<DWORD>(asked.size()));
+    const std::wstring_view part(asked.data(), length);
+    limited_ = part == L"1";
+    if (!limited_) std::erase_if(*lines, [&](const std::string& line) { return line.find(std::string(part.begin(), part.end())) == std::string::npos; });
+    lines_ = lines->size();
+    std::thread([this] {
+      for (;; Sleep(250)) Look();
+    }).detach();
+  }
+
+  static uint64_t Bytes() {
+    PROCESS_MEMORY_COUNTERS memory = {.cb = sizeof(memory)};
+    return (K32GetProcessMemoryInfo(GetCurrentProcess(), &memory, sizeof(memory)) != 0) ? memory.PagefileUsage : 0;
+  }
+  bool Full() const { return limited_ && Bytes() > MOST_BYTES; }
+
+  void Begin(const std::string& line) {
+    const std::lock_guard lock(mutex_);
+    running_[line] = std::chrono::steady_clock::now();
+  }
+  void End(const std::string& line, bool made) {
+    const std::lock_guard lock(mutex_);
+    const auto begun = running_.find(line);
+    if (begun == running_.end()) return;  // given up before
+    ++ended_;
+    failed_ += made ? 0 : 1;
+    if (const double seconds = Seconds(begun->second); seconds > TOLD_SECONDS || !limited_) {
+      std::printf("ahead: %.0f s, now %.1f GB: %s%s\n", seconds, static_cast<double>(Bytes()) / (1ull << 30), made ? "" : "NOT MADE ", NameOf(line).c_str());
+    }
+    running_.erase(begun);
+  }
+
+  // The last words; the threads that the driver holds end with the program.
+  [[noreturn]] void Leave(int code) {
+    if (code == PIPELINES_EXIT) {
+      std::printf("ahead: %u programs for the driver, %u of them kept from before, in %.0f s, %u not made; %zu are ray generation programs\n", programs.load(), from_store.load(), in_driver.Seconds(), failed_, held_rays.size());
+      for (const std::string& line : ReadLines(GivenUpPath())) std::printf("ahead: GIVEN UP, too much for the driver's compiler: %s\n", NameOf(line).c_str());
+    }
+    std::fflush(stdout);
+    std::_Exit(code);
+  }
+
+ private:
+  static constexpr double TOLD_SECONDS = 30.0;
+  static constexpr double MOST_SECONDS = 180.0;
+  static constexpr uint64_t MOST_BYTES = 3ull << 30;
+
+  static double Seconds(std::chrono::steady_clock::time_point begun) { return std::chrono::duration<double>(std::chrono::steady_clock::now() - begun).count(); }
+
+  void Look() {
+    const std::lock_guard lock(mutex_);
+    if (running_.empty()) {  // or between two programs: a start more is cheap, what is made is kept
+      if (given_up_ != 0) Leave((ended_ + given_up_ >= lines_) ? PIPELINES_EXIT : PIPELINES_AGAIN);
+      return;
+    }
+    if (!limited_) return;
+    const auto oldest = std::ranges::min_element(running_, {}, [](const auto& program) { return program.second; });
+    const bool too_much = Bytes() > MOST_BYTES * (std::min<size_t>)(running_.size(), 2);  // two share it: no third begins past MOST_BYTES
+    if (!too_much && Seconds(oldest->second) < MOST_SECONDS) return;
+    std::printf("ahead: given up after %.0f s, the driver holds %.1f GB for %zu: %s\n", Seconds(oldest->second), static_cast<double>(Bytes()) / (1ull << 30), running_.size(), NameOf(oldest->first).c_str());
+    std::ofstream(GivenUpPath(), std::ios::binary | std::ios::app) << oldest->first << '\n';
+    running_.erase(oldest);
+    ++given_up_;
+    if (too_much) Leave(PIPELINES_AGAIN);
+  }
+
+  std::mutex mutex_;
+  std::map<std::string, std::chrono::steady_clock::time_point> running_;
+  size_t lines_ = 0;
+  size_t ended_ = 0;
+  size_t given_up_ = 0;
+  uint32_t failed_ = 0;
+  bool limited_ = true;
+};
+
 // Behind the device's making: every program of the list, on as many threads as the PC has cores free, one more only while there is memory.
 // Ahead of the card that is all: the program ends.
 inline void MakeListed(ID3D12Device5* device) {
   constexpr unsigned MOST_THREADS = 16;
   constexpr uint64_t FREE_BYTES = 3ull << 30;  // left to the PC's other programs
-  std::vector<std::string> lines;
-  {
-    std::ifstream file(ListPath(), std::ios::binary);
-    for (std::string line; std::getline(file, line);) lines.push_back(line);
-  }
-  if (lines.empty() && !MakesPipelinesAhead()) return;
+  std::vector<std::string> lines = ReadLines(ListPath());
+  const std::vector<std::string> given_up = ReadLines(GivenUpPath());
+  std::erase_if(lines, [&](const std::string& line) { return std::ranges::find(given_up, line) != given_up.end(); });
+  Watch* const watch = MakesPipelinesAhead() ? new Watch(&lines) : nullptr;
+  if (lines.empty() && watch == nullptr) return;
   const auto times = [] {
     std::array<ULARGE_INTEGER, 3> all = {};  // idle, kernel (idle in it), user
     std::array<FILETIME, 3> now = {};
@@ -278,22 +382,20 @@ inline void MakeListed(ID3D12Device5* device) {
   const double idle = static_cast<double>(after[0].QuadPart - before[0].QuadPart) / (std::max)(busy_and_idle, 1.0);
   const unsigned threads = std::clamp(static_cast<unsigned>(idle * std::thread::hardware_concurrency()), 4u, MOST_THREADS);
   std::atomic_uint32_t running = 0;
-  std::atomic_uint32_t failed = 0;
   InParallel(lines.size(), [&](size_t index) {
     EndIfAsked();
-    if (MakesPipelinesAhead()) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    if (watch != nullptr) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     MEMORYSTATUSEX memory = {.dwLength = sizeof(memory)};
-    while (running != 0 && GlobalMemoryStatusEx(&memory) != 0 && memory.ullAvailPhys < FREE_BYTES) Sleep(100);
+    while (running != 0 && ((GlobalMemoryStatusEx(&memory) != 0 && memory.ullAvailPhys < FREE_BYTES) || (watch != nullptr && watch->Full()))) Sleep(100);
     ++running;
-    if (!Make(device, lines[index])) ++failed;
+    if (watch != nullptr) watch->Begin(lines[index]);
+    const bool made = Make(device, lines[index]);
+    if (watch != nullptr) watch->End(lines[index], made);
     --running;
   }, threads);
   made_ahead = programs;  // two shader files of the store can hold the same bytes
   seconds_ahead = in_driver.Seconds();
-  if (!MakesPipelinesAhead()) return;
-  std::printf("ahead: %u programs for the driver, %u of them kept from before, on %u threads in %.0f s, %u not made; %zu are ray generation programs\n", made_ahead, from_store.load(), threads, seconds_ahead, failed.load(), held_rays.size());
-  std::fflush(stdout);
-  std::_Exit(PIPELINES_EXIT);
+  if (watch != nullptr) watch->Leave(PIPELINES_EXIT);
 }
 
 }  // namespace pipelines_ahead

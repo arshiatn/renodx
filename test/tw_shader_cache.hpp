@@ -122,7 +122,7 @@ inline void Write(const std::filesystem::path& path, std::string_view rest) {
   if (MoveFileExW(written.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) == 0) DeleteFileW(written.c_str());
 }
 
-// Where the store keeps a shader that this program asked for: by the shader's own SHA-256, the file's name.
+// Where the store keeps a shader that this program asked for: by the shader's own SHA-256, the file's name, a space and what it was compiled from.
 inline std::mutex kept_names_mutex;
 inline std::map<Digest, std::string> kept_names;
 
@@ -132,9 +132,23 @@ inline std::string KeptName(std::string_view object) {
   return (found != kept_names.end()) ? found->second : std::string();
 }
 
-inline void Remember(std::string_view object, const std::filesystem::path& path) {
+inline void Remember(std::string_view object, const std::filesystem::path& path, const std::string& from) {
   const std::lock_guard lock(kept_names_mutex);
-  kept_names[Sha256(object)] = path.filename().string();
+  kept_names[Sha256(object)] = path.filename().string() + " " + from;
+}
+
+// The source's file name and the defines among dxc's arguments.
+inline std::string CompiledFrom(std::pair<LPCWSTR*, UINT32> arguments) {
+  std::wstring text;
+  for (UINT32 index = 0; index < arguments.second; ++index) {
+    const std::wstring_view argument = arguments.first[index];
+    if (index == 0 && !argument.starts_with(L'-')) {
+      text = std::filesystem::path(argument).filename().wstring();
+    } else if (argument == L"-D" && index + 1 < arguments.second) {
+      text += std::wstring(L" ") + arguments.first[++index];
+    }
+  }
+  return {text.begin(), text.end()};
 }
 
 // What Write put behind its SHA-256; empty: no file, or not whole.
@@ -215,7 +229,7 @@ class Compiler final : public Microsoft::WRL::RuntimeClass<Microsoft::WRL::Runti
       if (SUCCEEDED(compiler->Compile(source, all.data(), static_cast<UINT32>(all.size()), includes, IID_PPV_ARGS(&preprocessed))) && SUCCEEDED(preprocessed->GetStatus(&status))
           && SUCCEEDED(status) && SUCCEEDED(preprocessed->GetOutput(DXC_OUT_HLSL, IID_PPV_ARGS(&text), nullptr))) {
         kept = folder / Key({text->GetStringPointer(), text->GetStringLength()}, {arguments, count});
-        if (const ComPtr<KeptResult> found = Load(kept); found != nullptr) {
+        if (const ComPtr<KeptResult> found = Load(kept, CompiledFrom({arguments, count})); found != nullptr) {
           ++counts.kept;
           return found.CopyTo(iid, out);
         }
@@ -225,7 +239,7 @@ class Compiler final : public Microsoft::WRL::RuntimeClass<Microsoft::WRL::Runti
     ComPtr<IDxcResult> result;
     const HRESULT done = compiler->Compile(source, arguments, count, includes, IID_PPV_ARGS(&result));
     if (FAILED(done)) return done;
-    if (!kept.empty()) Keep(kept, result.Get());
+    if (!kept.empty()) Keep(kept, CompiledFrom({arguments, count}), result.Get());
     return result.CopyTo(iid, out);
   }
 
@@ -255,7 +269,7 @@ class Compiler final : public Microsoft::WRL::RuntimeClass<Microsoft::WRL::Runti
     return Hex(Sha256(all)) + L".kept";
   }
 
-  ComPtr<KeptResult> Load(const std::filesystem::path& path) const {
+  ComPtr<KeptResult> Load(const std::filesystem::path& path, const std::string& from) const {
     const auto [bytes, object_size] = ReadKept(path);
     if (bytes.empty()) return nullptr;
     ComPtr<IDxcUtils> utils;
@@ -268,11 +282,11 @@ class Compiler final : public Microsoft::WRL::RuntimeClass<Microsoft::WRL::Runti
       return nullptr;
     }
     Used(path);
-    Remember({object, object_size}, path);
+    Remember({object, object_size}, path, from);
     return result;
   }
 
-  static void Keep(const std::filesystem::path& path, IDxcResult* result) {
+  static void Keep(const std::filesystem::path& path, const std::string& from, IDxcResult* result) {
     HRESULT status = E_FAIL;
     ComPtr<IDxcBlob> object;
     ComPtr<IDxcBlob> reflection;
@@ -285,7 +299,7 @@ class Compiler final : public Microsoft::WRL::RuntimeClass<Microsoft::WRL::Runti
     rest.append(static_cast<const char*>(object->GetBufferPointer()), object->GetBufferSize());
     rest.append(static_cast<const char*>(reflection->GetBufferPointer()), reflection->GetBufferSize());
     Write(path, rest);
-    Remember({static_cast<const char*>(object->GetBufferPointer()), object->GetBufferSize()}, path);
+    Remember({static_cast<const char*>(object->GetBufferPointer()), object->GetBufferSize()}, path, from);
   }
 
   DxcCreateInstanceProc create_;
