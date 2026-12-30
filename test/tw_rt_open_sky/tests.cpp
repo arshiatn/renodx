@@ -1016,7 +1016,7 @@ int main(int argc, char** argv) {
     tw_test::EndIfAsked();
     queue->ExecuteCommandLists(1, lists);
     queue->Signal(fence.Get(), ++fence_value);
-    fence->SetEventOnCompletion(fence_value, nullptr);
+    tw_test::WaitForCard(fence.Get(), fence_value);
     staging.clear();
     allocator->Reset();
     list->Reset(allocator.Get(), nullptr);
@@ -1276,10 +1276,10 @@ int main(int argc, char** argv) {
     ComPtr<ID3DBlob> serialized;
     ComPtr<ID3DBlob> root_errors;
     if (FAILED(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, &serialized, &root_errors))) return false;
-    if (FAILED(device->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(&pass->root)))) return false;
+    if (FAILED(tw_test::MakeRoot(device.Get(), {static_cast<const char*>(serialized->GetBufferPointer()), serialized->GetBufferSize()}, &pass->root))) return false;
     const D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline_desc = {.pRootSignature = pass->root.Get(),
                                                              .CS = {.pShaderBytecode = object->GetBufferPointer(), .BytecodeLength = object->GetBufferSize()}};
-    if (FAILED(device->CreateComputePipelineState(&pipeline_desc, IID_PPV_ARGS(&pass->pipeline)))) return false;
+    if (FAILED(tw_test::MakePipeline(device.Get(), pipeline_desc, &pass->pipeline))) return false;
     const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = std::max(descriptors, 1u),
                                                   .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
     return SUCCEEDED(device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&pass->heap)));

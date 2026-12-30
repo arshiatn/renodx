@@ -28,6 +28,7 @@
 #include <wrl/implements.h>
 
 #include "./tw_device.hpp"
+#include "./tw_pipelines_ahead.hpp"
 #include "./tw_shader_cache.hpp"
 
 namespace tw_test {
@@ -62,11 +63,17 @@ inline const int AHEAD_ENDS = std::atexit([] {
   if (TranslatesAhead()) {
     const bool walked = at_the_end && parts_stopped == 0;
     const bool opened = GetModuleHandleW(L"nvldumdx.dll") != nullptr || GetModuleHandleW(L"d3d10warp.dll") != nullptr;  // the card's driver, the software device
-    std::printf("ahead: %u shaders translated, %u kept from before, %s, %s\n", translated, kept, walked ? "walked to the end" : "STOPPED EARLY", opened ? "A DEVICE WAS OPENED" : "no device opened");
+    pipelines_ahead::WriteList();
+    std::printf("ahead: %u shaders translated, %u kept from before, %zu programs noted for the driver, %u not, %s, %s\n", translated, kept, pipelines_ahead::notes.size(), pipelines_ahead::not_noted,
+                walked ? "walked to the end" : "STOPPED EARLY", opened ? "A DEVICE WAS OPENED" : "no device opened");
     std::fflush(stdout);
     std::_Exit(walked ? AHEAD_EXIT : AHEAD_STOPPED);
   } else if (translated + kept != 0) {
     std::printf("shaders: %u asked for, %u of them translated with the card held\n", translated + kept, translated);
+    const double all = std::chrono::duration<double>(std::chrono::steady_clock::now() - PROGRAM_BEGUN).count();
+    std::printf("seconds: %.0f in all; %.1f for the list's %u programs, %.1f for %u more (%u of all from the store, the others by the driver's compiler), %.1f waiting for the card, %.1f the rest\n", all,
+                pipelines_ahead::seconds_ahead, pipelines_ahead::made_ahead, in_driver.Seconds() - pipelines_ahead::seconds_ahead, pipelines_ahead::programs - pipelines_ahead::made_ahead,
+                pipelines_ahead::from_store.load(), waiting.Seconds(), all - in_driver.Seconds() - waiting.Seconds());
   }
 });
 
@@ -104,6 +111,15 @@ class Pipeline final : public Child<ID3D12PipelineState, ID3D12Pageable> {
  public:
   using Child::Child;
   TW_REFUSED(GetCachedBlob, ID3DBlob**)
+};
+
+class RootSignature final : public Child<ID3D12RootSignature> {
+ public:
+  RootSignature(ID3D12Device* device, const std::string& bytes) : Child(device), bytes_(bytes) {}
+  const std::string& Bytes() const { return bytes_; }
+
+ private:
+  std::string bytes_;
 };
 
 class StateProperties final : public Microsoft::WRL::RuntimeClass<Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>, ID3D12StateObjectProperties> {
@@ -291,11 +307,19 @@ class Device final : public Object<ID3D12Device5, ID3D12Device4, ID3D12Device3, 
  public:
   HRESULT STDMETHODCALLTYPE CreateCommandQueue(const D3D12_COMMAND_QUEUE_DESC*, REFIID iid, void** queue) override { return Made<Queue>(iid, queue); }
   HRESULT STDMETHODCALLTYPE CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE, REFIID iid, void** allocator) override { return Made<Allocator>(iid, allocator); }
-  HRESULT STDMETHODCALLTYPE CreateComputePipelineState(const D3D12_COMPUTE_PIPELINE_STATE_DESC*, REFIID iid, void** pipeline) override { return Made<Pipeline>(iid, pipeline); }
-  HRESULT STDMETHODCALLTYPE CreateStateObject(const D3D12_STATE_OBJECT_DESC*, REFIID iid, void** state_object) override { return Made<StateObject>(iid, state_object); }
+  HRESULT STDMETHODCALLTYPE CreateComputePipelineState(const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, REFIID iid, void** pipeline) override {
+    pipelines_ahead::Note(desc->CS, (desc->pRootSignature != nullptr) ? std::string_view(static_cast<RootSignature*>(desc->pRootSignature)->Bytes()) : std::string_view());
+    return Made<Pipeline>(iid, pipeline);
+  }
+  HRESULT STDMETHODCALLTYPE CreateStateObject(const D3D12_STATE_OBJECT_DESC*, REFIID iid, void** state_object) override {
+    pipelines_ahead::Note({}, {});  // D3D12 gives no bytes of a state object to keep: the run on the card makes it
+    return Made<StateObject>(iid, state_object);
+  }
   HRESULT STDMETHODCALLTYPE CreateCommandList(UINT, D3D12_COMMAND_LIST_TYPE, ID3D12CommandAllocator*, ID3D12PipelineState*, REFIID iid, void** list) override { return Made<List>(iid, list); }
   HRESULT STDMETHODCALLTYPE CreateDescriptorHeap(const D3D12_DESCRIPTOR_HEAP_DESC* desc, REFIID iid, void** heap) override { return Made<DescriptorHeap>(iid, heap, *desc); }
-  HRESULT STDMETHODCALLTYPE CreateRootSignature(UINT, const void*, SIZE_T, REFIID iid, void** root) override { return Made<Child<ID3D12RootSignature>>(iid, root); }
+  HRESULT STDMETHODCALLTYPE CreateRootSignature(UINT, const void* bytes, SIZE_T size, REFIID iid, void** root) override {
+    return Made<RootSignature>(iid, root, std::string(static_cast<const char*>(bytes), size));
+  }
   HRESULT STDMETHODCALLTYPE CreateFence(UINT64 value, D3D12_FENCE_FLAGS, REFIID iid, void** fence) override { return Made<Fence>(iid, fence, value); }
   HRESULT STDMETHODCALLTYPE CreateCommittedResource(const D3D12_HEAP_PROPERTIES* heap, D3D12_HEAP_FLAGS, const D3D12_RESOURCE_DESC* desc, D3D12_RESOURCE_STATES, const D3D12_CLEAR_VALUE*, REFIID iid, void** resource) override {
     return Made<Resource>(iid, resource, *desc, heap->Type);
@@ -406,7 +430,9 @@ class Device final : public Object<ID3D12Device5, ID3D12Device4, ID3D12Device3, 
 inline HRESULT CreateDevice(ID3D12Device5** device) {
   if (TranslatesAhead()) return Microsoft::WRL::Make<paper::Device>().CopyTo(device);
   const Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter = Adapter();
-  return (adapter != nullptr) ? D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(device)) : E_FAIL;
+  const HRESULT made = (adapter != nullptr) ? D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(device)) : E_FAIL;
+  if (SUCCEEDED(made)) pipelines_ahead::MakeListed(*device);
+  return made;
 }
 
 }  // namespace tw_test
