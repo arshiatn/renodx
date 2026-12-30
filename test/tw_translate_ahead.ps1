@@ -3,13 +3,14 @@
 # Then the driver makes the programs of each walk (tw_pipelines_ahead.hpp): it opens the card's device, but sends the card nothing, so it holds no ticket.
 . (Join-Path $PSScriptRoot 'tw_side_by_side.ps1')
 
-# $Runs as Invoke-SideBySide's, each in an empty folder of its own below $Folder (what it writes there is no result and goes away), with links
+# $Runs as Invoke-SideBySide's (a run's Program: Set-ProgramNames), each in an empty folder of its own below $Folder (what it writes there is no result and goes away), with links
 # to the folders of $Folder named in $Beside. All it said stands in $Folder\ahead_<note>.txt. It judges nothing and never fails the build: a walk
 # that ends early, or leaves a part early, says so and leaves the rest to the run on the card. -AtOnce: a compiler takes about 700 MB.
 function Invoke-TranslateAhead {
   param([Parameter(Mandatory)][object[]]$Runs, [Parameter(Mandatory)][string]$Folder, [string[]]$Beside = @(), [int]$AtOnce = 4, [double]$Minutes = 20)
   $AHEAD_EXIT = 77  # tw_translate_ahead.hpp's
   $PIPELINES_EXIT = 79  # tw_pipelines_ahead.hpp's
+  Set-ProgramNames $Runs
   $all = Join-Path $Folder 'ahead'
   $number = 0
   $walks = @(foreach ($run in $Runs) {

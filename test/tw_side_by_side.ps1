@@ -5,6 +5,15 @@
 # (the caller holds ONE ticket), and on a PC without the lock, they run one after the other. -NoTicket: side by side without any, for
 # compilers in a build slot (at most two). A run's Folder: where it starts (default: its program's).
 # Gives back a table a run, in the runs' order: Lines (both streams), Code, Seconds (without the wait for the ticket).
+# Each run's Exe as a second name (a hard link) of its Program, where it has one: the driver keeps what it made by the program's file name, and two of one name
+# side by side lose it (tw_pipelines_ahead.hpp).
+function Set-ProgramNames([Parameter(Mandatory)][object[]]$Runs) {
+  foreach ($run in $Runs | Where-Object { $_.Program -and $_.Program -ne $_.Exe }) {
+    if (Test-Path -LiteralPath $run.Exe) { Remove-Item -LiteralPath $run.Exe -Force }
+    $null = New-Item -ItemType HardLink -Path $run.Exe -Target $run.Program
+  }
+}
+
 function Invoke-SideBySide {
   param([Parameter(Mandatory)][object[]]$Runs, [int]$AtOnce = 6, [double]$VramGb = 1, [double]$RamGb = 1, [double]$Minutes = 5, [string]$Script = $PSCommandPath, [string]$Lock = '', [switch]$NoLock, [switch]$NoTicket)
   $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'

@@ -55,17 +55,12 @@ if (-not $NoBuild) {
     if ($LASTEXITCODE -ne 0) { throw "ReSTIR PT module test compile failed ($($program[0]))" }
   }
 }
-$exeOf = { param($part) Join-Path $Out $(switch ($part) { 'odd' { 'rt_pt_odd.exe' } 'shine_large' { 'rt_pt_large.exe' } default { "rt_pt_$part.exe" } }) }
-# A part's program under a name of its own (the same file): the driver keeps what it made by the program's file name, and two of one name side by side lose it (tw_pipelines_ahead.hpp).
-foreach ($part in $Parts | Where-Object { $_ -notin 'odd', 'shine_large' }) {
-  $exe = & $exeOf $part
-  if (Test-Path -LiteralPath $exe) { Remove-Item -LiteralPath $exe -Force }
-  $null = New-Item -ItemType HardLink -Path $exe -Target (Join-Path $Out 'rt_pt.exe')
-}
+$exeOf = { param($part) Join-Path $Out $(switch ($part) { 'odd' { 'rt_pt_odd.exe' } 'shine_large' { 'rt_pt_large.exe' } default { "rt_pt_$part.exe" } }) }  # a name of its own for each part: Set-ProgramNames
+$programOf = { param($part) if ($part -notin 'odd', 'shine_large') { Join-Path $Out 'rt_pt.exe' } }
 $argumentsOf = { param($part) @($repairRoot, $Bin, "$Rtxdi\Include", $part) + @($Other | Where-Object { $_ -and $part -in 'level', 'sheets', 'sheets_hybrid', 'sky_same', 'sky_slots', 'water_waves' }) }
 if ($BuildOnly) {
   . (Join-Path $PSScriptRoot '..\tw_translate_ahead.ps1')
-  Invoke-TranslateAhead -Folder $Out -Runs @($Parts | ForEach-Object { @{ Exe = & $exeOf $_; Arguments = & $argumentsOf $_; Note = $_ } })
+  Invoke-TranslateAhead -Folder $Out -Runs @($Parts | ForEach-Object { @{ Exe = & $exeOf $_; Program = & $programOf $_; Arguments = & $argumentsOf $_; Note = $_ } })
   return
 }
 foreach ($program in 'rt_pt', 'rt_pt_control') {
@@ -75,7 +70,8 @@ foreach ($program in 'rt_pt', 'rt_pt_control') {
 }
 '=== rt_pt on the graphics card'
 . (Join-Path $PSScriptRoot '..\tw_side_by_side.ps1')
-$runs = @($Parts | ForEach-Object { @{ Exe = & $exeOf $_; Arguments = & $argumentsOf $_; Note = "tw_rt_pt $_ (GPU), limit $Hard s" } })
+$runs = @($Parts | ForEach-Object { @{ Exe = & $exeOf $_; Program = & $programOf $_; Arguments = & $argumentsOf $_; Note = "tw_rt_pt $_ (GPU), limit $Hard s" } })
+Set-ProgramNames $runs
 $index = 0
 Invoke-SideBySide -Runs $runs -AtOnce $AtOnce -VramGb 2 -RamGb 2 -Minutes ($Hard / 60) -Script $PSCommandPath | ForEach-Object {
   $part = $Parts[$index++]
