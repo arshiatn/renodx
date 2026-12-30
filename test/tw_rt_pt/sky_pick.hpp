@@ -168,13 +168,13 @@ class SkyPickTest {
     bool plain = false;              // the builds without the shine's code (PT_MATTE)
     std::vector<Fault> faults = {};  // K1's
   };
-  static constexpr const char* SLOT_LIGHT = "light_sample.radiance = (density > 0.f) ? PtSkyToward(surface, direction) * (1.f / 3.14159265f) : 0.f;";
+  static constexpr const char* SLOT_LIGHT = "[branch] if (density > 0.f) light_sample.radiance = PtSkyToward(surface, direction) * (1.f / 3.14159265f);";
   static Material Leaf() { return {.name = "a half-open leaf", .room = {.base = 0.3f, .opacity = 0.5f, .kind = MATERIAL_KIND_LEAF, .bent = 0.87f, .diffuse = 0.3f}}; }
   static Material Shiny() {
     return {.name = "stone with a shine",
             .room = {.bent = 0.35f, .f0 = 0.3f, .roughness = 0.45f},
             .faults = {{"a picked sky without its point", {{BRIDGE, "    light_sample.shown = light_sample.position;\n    // Without its angle", "    // Without its angle"}}},
-                       {"the picked sky's angle twice", {{BRIDGE, SLOT_LIGHT, "light_sample.radiance = (density > 0.f) ? PtSkyToward(surface, direction) * density : 0.f;"}}}}};
+                       {"the picked sky's angle twice", {{BRIDGE, SLOT_LIGHT, "[branch] if (density > 0.f) light_sample.radiance = PtSkyToward(surface, direction) * density;"}}}}};
   }
   // `picture`, still to be made, of `material`; the buffer has to live as long. No material: as it is.
   ComPtr<ID3D12Resource> Wear(const Material* material, Picture* picture) const {
@@ -497,7 +497,7 @@ class SkyPickTest {
       return light;
     };
     const TextChange empty_asked = (material == nullptr) ? TextChange{BRIDGE, "(density > 0.f) ? PtSkyToward(surface, direction) * density : 0.f;", "PtSkyToward(surface, direction) * density;"}
-                                                         : TextChange{BRIDGE, "(density > 0.f) ? PtSkyToward(surface, direction) * (1.f / 3.14159265f) : 0.f;", "PtSkyToward(surface, direction) * (1.f / 3.14159265f);"};
+                                                         : TextChange{BRIDGE, SLOT_LIGHT, "light_sample.radiance = PtSkyToward(surface, direction) * (1.f / 3.14159265f);"};
     const std::vector<Fault> builds = {{"", {JoinedFromFarther("1e6f")}}, {"an empty surface asked for the sky", {empty_asked, JoinedFromFarther("1e6f")}}};
     for (const Fault& build : builds) {
       const bool good = build.name.empty();

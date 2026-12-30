@@ -1294,6 +1294,11 @@ int main() {
     bridge.input_width = 64;
     bridge.input_height = 32;
     bridge.rt_light_tile_row = 32;
+    // The set's vertex texture, here and in the parts behind: without it and without the shared pieces Trace takes the frame for one whose
+    // buffers went in its middle, and stops before the pick.
+    const D3D11_TEXTURE2D_DESC vertices_desc = {.Width = 64, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {.Count = 1}, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
+    CHECK(SUCCEEDED(device->CreateTexture2D(&vertices_desc, nullptr, bridge.rt_vertices.texture.ReleaseAndGetAddressOf()))
+          && SUCCEEDED(device->CreateUnorderedAccessView(bridge.rt_vertices.texture.Get(), nullptr, bridge.rt_vertices.uav.ReleaseAndGetAddressOf())));
     core::internal::host = {.render_size = [] { return std::array<UINT, 2>{64, 32}; }};
     constexpr UINT CONSTANT_BYTES = sizeof(core::internal::LightConstants);
     ComPtr<ID3D11Buffer> constants_read;

@@ -588,10 +588,12 @@ class HitsTest : private ShineTest {
 
   // `frames` of eight frames from `index` on, and behind `bytes` all that each one leaves: the light, the distances, the stored paths, `planes`. The
   // eighth has no history and four neighbours, so that a record may come from another neighbour than the path.
-  bool KeepFrames(uint32_t index, uint32_t frames, const std::map<std::string, ComPtr<ID3D12Resource>>& planes, Picture* picture, Chain* chain, std::vector<uint8_t>* bytes) const {
-    const auto keep = [&](const auto& values) {
+  bool KeepFrames(uint32_t index, uint32_t frames, const std::map<std::string, ComPtr<ID3D12Resource>>& planes, Picture* picture, Chain* chain, std::vector<uint8_t>* bytes,
+                  std::vector<std::pair<std::string, size_t>>* parts = nullptr) const {  // `parts`: what each piece of `bytes` is, and its end
+    const auto keep = [&](const std::string& name, const auto& values) {
       const auto* first = reinterpret_cast<const uint8_t*>(values.data());
       bytes->insert(bytes->end(), first, first + (values.size() * sizeof(values[0])));
+      if (parts != nullptr) parts->emplace_back(name, bytes->size());
     };
     chain->Restart(index);
     for (uint32_t number = 0; number < frames; ++number) {
@@ -600,11 +602,12 @@ class HitsTest : private ShineTest {
         chain->change = [](PtConstants* constants) { constants->restirPT.spatialResampling.numSpatialSamples = 4; };
       }
       if (!chain->WholeFrame(CameraAt(number % FRAMES))) return false;
-      keep(picture->Bounce());
-      keep(picture->Reflection());
-      keep(picture->HitDistance());
-      for (const uint32_t slot : {0u, 1u, 2u}) keep(picture->Reservoirs(slot));
-      for (const auto& [name, plane] : planes) keep(gpu_->ReadTexture<uint8_t>(plane.Get(), (name == "pt_psr_albedo" || name == "pt_psr_specular" || name == "pt_psr_depth") ? 4 : (name == "pt_psr_picture") ? 8 : 16));
+      const std::string at = std::format("index {} frame {} ", index, number);
+      keep(at + "light", picture->Bounce());
+      keep(at + "mirrored light", picture->Reflection());
+      keep(at + "distance", picture->HitDistance());
+      for (const uint32_t slot : {0u, 1u, 2u}) keep(at + std::format("paths {}", slot), picture->Reservoirs(slot));
+      for (const auto& [name, plane] : planes) keep(at + name, gpu_->ReadTexture<uint8_t>(plane.Get(), (name == "pt_psr_albedo" || name == "pt_psr_specular" || name == "pt_psr_depth") ? 4 : (name == "pt_psr_picture") ? 8 : 16));
     }
     return true;
   }
@@ -623,7 +626,9 @@ class HitsTest : private ShineTest {
     const Wall polished = {.name = "a polished wall that leans over the ground", .base = 0.8f, .diffuse = 0.3f, .f0 = 0.5f, .turned = -20.};
     for (const bool micromaps : {false, true}) {
       if (micromaps && !gpu_->HasMicromaps()) continue;
+      std::vector<std::pair<std::string, size_t>> parts;  // the last build's
       const auto left_by = [&](bool compute_form, const std::string& define, std::optional<float> beside, uint32_t sets = 3, uint32_t frames = 2 * FRAMES) {
+        parts.clear();
         std::vector<uint8_t> bytes;
         Picture picture(gpu_, repository_, include_);
         if (!Fill(&picture, polished, define) || (micromaps && !picture.TakeForm(LeafForm::MICROMAPS))) return bytes;
@@ -636,7 +641,7 @@ class HitsTest : private ShineTest {
         for (uint32_t set = 0; set < sets; ++set) {
           Chain chain(&picture);
           Set({.name = "one pixel to a group", .mutant = define, .psr = true}, &chain);
-          if (!KeepFrames(first_index_ + (set * 4 * FRAMES), frames, compared, &picture, &chain, &bytes)) return std::vector<uint8_t>{};
+          if (!KeepFrames(first_index_ + (set * 4 * FRAMES), frames, compared, &picture, &chain, &bytes, &parts)) return std::vector<uint8_t>{};
         }
         return bytes;
       };
@@ -664,8 +669,26 @@ class HitsTest : private ShineTest {
         return right;
       };
       const std::string title = std::format("Hits, the paths' passes against themselves with one pixel to a group{}", micromaps ? ", _omm" : "");
-      const size_t grouped = others(left_by(true, "", 1000.f));
+      const std::vector<uint8_t> in_groups = left_by(true, "", 1000.f);
+      const size_t grouped = others(in_groups);
       Check(grouped == 0, std::format("{}: {} of {} bytes differ", title, grouped, lone.size()));
+      if (grouped != 0 && in_groups.size() == lone.size()) {
+        // Which pictures, and whether it is the groups: the same builds once more, and the groups with the corners where they are.
+        size_t from = 0;
+        size_t told = 0;
+        for (const auto& [name, end] : parts) {
+          size_t count = 0;
+          size_t first = 0;
+          for (size_t byte = from; byte < end; ++byte) {
+            if (lone[byte] == in_groups[byte]) continue;
+            if (count++ == 0) first = byte - from;
+          }
+          if (count != 0 && ++told <= 40) std::printf("    %s: %zu of %zu bytes, the first at %zu\n", name.c_str(), count, end - from, first);
+          from = end;
+        }
+        std::printf("    one pixel to a group once more: %zu bytes differ; the groups once more: %zu; the groups with no other corners beside: %zu\n", others(left_by(true, "CONTROL_LONE_PIXELS", 0.f)),
+                    others(left_by(true, "", 1000.f)), others(left_by(true, "", 0.f)));
+      }
       if (grouped != 0 || !as_lone(title + ", as ray generation shaders", left_by(false, "", 1000.f)) || !as_lone(title + ", as ray generation shaders, bare", left_by(false, "", std::nullopt))) return false;
       if (micromaps) continue;  // FullSample's head loses the card there with driver 595.79
       // No check: 0 only says that this driver translates FullSample's head rightly too. No more than the first five frames, which were played

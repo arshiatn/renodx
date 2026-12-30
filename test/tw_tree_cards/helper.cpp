@@ -441,13 +441,30 @@ Played Play(const std::filesystem::path& take, const std::filesystem::path& dump
 void JudgeTake(const std::filesystem::path& take) {
   SetEnvironmentVariableA("RENODX_TW_RECORD", nullptr);  // the player keeps no journal
   SetEnvironmentVariableA("RENODX_TW_PLAY_OUTPUTS", "1");
+  SetEnvironmentVariableA("RENODX_TW_PLAY_PLACES", "1");  // this host has one texture of places; with turns a frame whose places did not change has none of last frame's
   const auto last = static_cast<uint32_t>(std::strtoul(take.filename().string().substr(std::string_view("frame_").size()).c_str(), nullptr, 10)) + RECORDED_FRAMES - 1;
   const std::filesystem::path dump = take.parent_path() / "play";
   const Played right = Play(take, dump);
   Check(right.code == 0 && right.Says("Far trees: 2 cards stand"), std::format("the take plays to its end with both trees' cards (exit {})", right.code));
   const auto live = Pictures(take, last);
   const auto played = Pictures(dump, last);
-  Check(live.size() == 2 && live == played, std::format("frame {}: the play's sun and AO are the live ones ({} and {} pictures)", last, live.size(), played.size()));
+  std::string apart;
+  for (const auto& [name, bytes] : live) {
+    const auto other = played.find(name);
+    if (other == played.end() || other->second.size() != bytes.size()) {
+      apart += std::format("; {}: another size", name);
+      continue;
+    }
+    size_t count = 0;
+    int most = 0;
+    for (size_t at = 0; at < bytes.size(); ++at) {
+      const int distance = std::abs(static_cast<uint8_t>(bytes[at]) - static_cast<uint8_t>(other->second[at]));
+      count += (distance != 0) ? 1 : 0;
+      most = std::max(most, distance);
+    }
+    apart += std::format("; {}: {} of {} bytes apart, by {} at most", name, count, bytes.size(), most);
+  }
+  Check(live.size() == 2 && live == played, std::format("frame {}: the play's sun and AO are the live ones ({} and {} pictures{})", last, live.size(), played.size(), apart));
 
   const std::filesystem::path state = take / "state.bin";
   const std::vector<Chunk> chunks = Chunks(state);

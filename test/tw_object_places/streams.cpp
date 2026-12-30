@@ -120,7 +120,8 @@ uint64_t Hash(const void* data, size_t bytes) {
 inline bool twattila::dlaa_bridge::LogScene(ID3D11DeviceContext* context, const TraceRequest& request) {
   if (!log_scenes) return TraceSceneForTest(context, request);
   const auto name = [](uint64_t key) { return key_names.try_emplace(key, key_names.size()).first->second; };
-  std::string line = std::format("flags {:X} {:X} kept {} captures", request.flags, request.scene_flags, request.kept_frames);
+  // RT_SCENE_LIGHT_BITS: said to helpers of bridge 109 and before alone, by the rt_core.hpp before; nothing reads it now.
+  std::string line = std::format("flags {:X} {:X} kept {} captures", request.flags, request.scene_flags & ~RT_SCENE_LIGHT_BITS, request.kept_frames);
   for (const RtCapture& capture : request.captures) {
     line += std::format(" {}:{}+{},{:X},{}", name(capture.key), capture.first_vertex, capture.vertex_count, capture.flags & ~RT_NEW_MESH,
                         (capture.flags & RT_INSTANCED) != 0 ? capture.instances : 0u);

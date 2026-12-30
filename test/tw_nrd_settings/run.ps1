@@ -95,7 +95,7 @@ $mutants = @(
   @('common.disocclusionThreshold', 'common->frameIndex = frame.index;', 'common->frameIndex = frame.index; common->disocclusionThreshold = 0.02f;'),
   @('common.strandMaterialID', 'common->strandMaterialID = NRD_STRAND_MATERIAL;', ''),
   @('common.strandThickness', 'NRD_STRAND_METRES * frame.units_per_metre', 'NRD_STRAND_METRES'),  # the campaign's units
-  @('common.isDisocclusionThresholdMixAvailable', 'common->frameIndex = frame.index;', 'common->frameIndex = frame.index; common->isDisocclusionThresholdMixAvailable = true;'),
+  @('common.isDisocclusionThresholdMixAvailable', 'common.isDisocclusionThresholdMixAvailable = threshold_mix != nullptr;', 'common.isDisocclusionThresholdMixAvailable = true;'),  # Nrd12::Run's own line too
   @('common.splitScreen', 'common->frameIndex = frame.index;', 'common->frameIndex = frame.index; common->splitScreen = 0.5f;'),
   @('common.frameIndex', '.index = frame,', '.index = runs_,'),  # a counter of its own
   @('common.isHistoryConfidenceAvailable', 'common.isHistoryConfidenceAvailable = confident;', 'common.isHistoryConfidenceAvailable = true;'),  # Nrd12::Run's own line, behind NrdCommon

@@ -972,7 +972,7 @@ World OneMan(double distance = 540.0) {
   return world;
 }
 
-const Fault NAMED_BY_PICTURE_WORD = {"rt_scene.hlsli", "return position_pool.Load(CORNER_PLACES_OFFSET + record_index * 8u) + 6u * number;", "return records[record_index].x + 6u * number;"};
+const Fault NAMED_BY_PICTURE_WORD = {"rt_scene.hlsli", "return SCENE_FIRST_PLACE(record_index) + 6u * number;", "return records[record_index].x + 6u * number;"};
 
 void TestOwn(Cards* cards) {
   World world = OneMan();

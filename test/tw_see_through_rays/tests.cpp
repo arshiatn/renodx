@@ -562,7 +562,7 @@ int main(int argc, char** argv) {
   };
   const std::vector<Fault> faults = {
       {"far one first", "mix", kernel, "light += through * alpha * ThroughFog(lit, camera, layer.place.position);", "light = lerp(light, lit, alpha);"},
-      {"two layers at most", "mix", kernel, "layers < see_through_layers", "layers < min(see_through_layers, 2u)"},
+      {"two layers at most", "mix", kernel, "min(see_through_layers, MOST_LAYERS)", "min(see_through_layers, 2u)"},
       {"start not moved on", "mix", kernel, "start = asfloat(asuint(layer.ray_t) + 1u);", ""},
       {"the drawn surface's distance left out", "mix", kernel, "(depth <= 0.f || depth >= 1.f) ? 1.0e4f", "true ? 1.0e4f"},
       {"copies out of the picture seen", "mix", kernel, "RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_CULL_BACK_FACING_TRIANGLES, LAYER_DRAWN, ray", "RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_CULL_BACK_FACING_TRIANGLES, LAYER_DRAWN | LAYER_KEPT, ray"},
@@ -572,7 +572,7 @@ int main(int argc, char** argv) {
       {"an alpha under 1 / 255 counts", "mix", kernel, "material.layer_alpha >= 1.f / 255.f && ", ""},
       {"the game's cut left out", "mix", kernel, " && material.layer_left >= 0.f", ""},
       {"blades seen edge-on", "mix", kernel, " || layer.material.layer_edge < 0.f", ""},
-      {"four layers whatever is asked", "cap", kernel, "layers < see_through_layers", "layers < 4u"},
+      {"four layers whatever is asked", "cap", kernel, "layers < min(see_through_layers, MOST_LAYERS)", "layers < 4u"},
       {"an answer where nothing is drawn", "none", kernel, "drawn.x == 0.f || ", ""},
       {"an answer for a draw left out", "none", kernel, " || drawn.y != 0.f", ""},
       {"nothing found is clear", "none", kernel, "(layers == 0u) ? -1.f : ", ""},

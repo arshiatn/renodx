@@ -8,7 +8,7 @@ import sys
 
 BRIDGE = "src/games/twattila/dlaa_bridge.hpp"
 # SharedSet's name -> Bridge's, where the two differ.
-HELD = {"rr_extra": "rr_extra_textures"}
+HELD = {"rr_extra": "rr_extra_textures", "rt_bodies_texture": "rt_bodies"}
 
 
 def fields(text, structure):
