@@ -833,7 +833,9 @@ class SheetTest : protected ShineTest {
     };
     std::vector<double> whole;
     if (!term({}, seen_above, 0, &whole)) return Check(false, where + ": the light");
-    std::vector<Fault> faults = {{}, real ? EXACT_LAMP_WHOLE : EXACT_GAMES_LAMP_SHARED};
+    std::vector<Fault> faults = {{}};
+    // Behind the card a real torch keeps all but .53 % of the cloth's share (6bb1494144), so a fault of the shine's share shows on the side seen alone.
+    if (!behind) faults.push_back(real ? EXACT_LAMP_WHOLE : EXACT_GAMES_LAMP_SHARED);
     if (real && behind) faults.push_back(EXACT_LAMP_BEHIND_AS_BEFORE);
     for (const Fault& fault : faults) {
       const bool faulty = !fault.name.empty();
