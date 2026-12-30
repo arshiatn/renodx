@@ -128,7 +128,7 @@ struct Worker {
     if (part == "sky_walk" || FadePlays::Has(part)) {
       picture->sky_cube = {1.f, 1.f, 1.f, 1.f, 1.f, 1.f};
     }
-    if (LastSceneWater::Has(part)) return LastSceneWater::Fill(gpu.get(), repository, picture.get(), &room);
+    if (LastSceneWater::Has(part)) return LastSceneWater::Fill(gpu.get(), repository, picture.get(), &room, part == "body_last_water_bent");
     const bool edge = part == "edge" || part == "board" || part == "pair_edge";
     return edge ? picture->CreateSoftEdge(part == "board") : picture->Create();
   }

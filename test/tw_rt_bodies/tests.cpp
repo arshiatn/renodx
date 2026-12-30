@@ -231,9 +231,10 @@ class Scene {
     }
     for (const RigidDraw& draw : frame.rigid) {
       table[draw.mesh * 2] |= (draw.whole ? 12 : 4) | (draw.moving ? 17 : 0);
-      jobs.push_back({drawn, static_cast<uint32_t>(draw.things.size()), static_cast<uint32_t>(rows.size()), 0, draw.mesh,
-                      draw.answered ? static_cast<uint32_t>(now.thing_records.size()) + ((fault_ == BodyFault::FIRST_RECORD_ONE_ON) ? 1u : 0u) : BODY_NONE,
-                      draw.built ? BODY_RIGID_NEW : 0u, list});
+      constexpr uint32_t NO_INSTANCE_VALUES = 0xFFFFF;  // rt_place's: the two bits over them are the bodies'
+      jobs.push_back({drawn, static_cast<uint32_t>(draw.things.size()), static_cast<uint32_t>(rows.size()), 0, draw.mesh, 0,
+                      NO_INSTANCE_VALUES | (list << 30) | (draw.built ? BODY_RIGID_NEW : 0u),
+                      draw.answered ? static_cast<uint32_t>(now.thing_records.size()) + ((fault_ == BodyFault::FIRST_RECORD_ONE_ON) ? 1u : 0u) : BODY_NONE});
       for (const Thing& thing : draw.things) {
         rows.insert(rows.end(), {{1.f, 0.f, 0.f, thing.x}, {0.f, 1.f, 0.f, 0.f}, {0.f, 0.f, 1.f, thing.z}, {}});
         if (!draw.answered) continue;

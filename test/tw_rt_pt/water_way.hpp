@@ -647,13 +647,15 @@ class WaterWayTest {
   }
 
   // Polished metal 20 m under a sheet, the player's Range 10 m: the mirror shows the sky by what the sheet lets out at each pixel's own angle, at every
-  // level alike. What the sheet mirrors comes from black ground.
+  // level alike. What the sheet mirrors comes from black ground, so the light is the same where the sheet is no surface: there the hybrid's and a late
+  // surface's hit distance, the sheet's own at every pixel, says it.
   enum class Mirror : uint8_t { MODULE,
                                 HYBRID,
                                 LATE };
   void MirrorUnder(Mirror mirror, bool bent, const std::optional<Fault>& fault) {
     constexpr std::array<const char*, 3> NAMES = {"ReSTIR PT's", "the hybrid's", "a late surface's"};
     constexpr uint32_t PATH_REFLECTIONS = 2;
+    constexpr uint32_t PATH_RAW = 512;
     constexpr uint32_t PATH_REFLECT_WHOLE = 2048;
     constexpr uint32_t PATH_REFLECT_ENVIRONMENT = 65536;
     constexpr float RANGE = 10.f;
@@ -665,6 +667,7 @@ class WaterWayTest {
     std::array<double, 2> light = {};
     double expected = 0.;
     size_t pixels = 0;
+    size_t elsewhere = 0;  // of them with another hit distance than the sheet's
     for (const bool sheet : {true, false}) {
       std::optional<Picture> picture = Make(water, {.sheets = sheet ? std::vector<float>{2.f * RANGE} : std::vector<float>{}, .land = {0.f, 0.f, 0.5f}});
       if (!picture) return Check(false, test + ": the scene");
@@ -676,7 +679,7 @@ class WaterWayTest {
         picture->fault = fault;
       } else {
         if (!picture->Run("", {"PICTURE_GBUFFER"}, ConstantsAt(1, camera), camera, camera)) return Check(false, test + ": the picture");
-        picture->more_path_flags = PATH_REFLECTIONS | PATH_REFLECT_WHOLE | PATH_REFLECT_ENVIRONMENT;
+        picture->more_path_flags = PATH_REFLECTIONS | PATH_RAW | PATH_REFLECT_WHOLE | PATH_REFLECT_ENVIRONMENT;
         if (bent) picture->more_lights_in_bounce |= 8192;  // rt_camera.hlsli LIGHTS_WATER_BENT
         picture->added["late_reflection"] = {.resource = late.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT};
         picture->fault = fault;
@@ -688,6 +691,7 @@ class WaterWayTest {
         }
       }
       std::vector<double> sums(PICTURE_PIXELS);
+      std::vector<float> distances;
       for (uint32_t seed = 0; seed < SEEDS; ++seed) {
         if (mirror != Mirror::MODULE) {
           const bool ran = (mirror == Mirror::LATE) ? picture->Run(LATE, {"LATE_SURFACE", "REFLECT_WHOLE_FORM"}, ConstantsAt(1 + seed, camera), camera, camera)
@@ -695,6 +699,12 @@ class WaterWayTest {
           if (!ran) return Check(false, test + ": the kernel");
           const std::vector<Row4> shown = (mirror == Mirror::LATE) ? gpu_->ReadTexture<Row4>(late.Get(), sizeof(Row4)) : picture->Reflection();
           for (size_t pixel = 0; pixel < sums.size(); ++pixel) sums[pixel] += shown[pixel][1] / SEEDS;
+          if (mirror == Mirror::HYBRID) {
+            distances = picture->HitDistance();
+          } else {
+            distances.clear();
+            for (const Row4& pixel : shown) distances.push_back(pixel[3]);
+          }
           continue;
         }
         Chain chain(&*picture);
@@ -717,13 +727,16 @@ class WaterWayTest {
         light[sheet ? 0 : 1] += sums[pixel];
         if (!sheet) continue;
         ++pixels;
-        expected += 1. - MirroredBelow(water, eye[1] / std::hypot(place[0] - eye[0], eye[1], place[2] - eye[2]));
+        const double cosine = eye[1] / std::hypot(place[0] - eye[0], eye[1], place[2] - eye[2]);
+        expected += 1. - MirroredBelow(water, cosine);
+        elsewhere += (!distances.empty() && !(std::abs((distances[pixel] * cosine / (2. * RANGE)) - 1.) < 0.002)) ? 1 : 0;
       }
     }
     const double count = std::max<double>(static_cast<double>(pixels), 1.);
     const double off = std::isfinite(light[0]) ? std::abs((light[0] / light[1] * count / expected) - 1.) : 1e9;
     const bool whole = pixels >= PICTURE_PIXELS / 20 && std::abs((light[1] / count / 2.) - 1.) < 0.02;  // the cube's light without a sheet
-    Check(whole && (fault ? off > 3. * LIMIT : off <= LIMIT), std::format("{}: {:.4f} for {:.4f} of the light without the sheet ({:.4f}; {} pixels)", test, light[0] / light[1], expected / count, light[1] / count, pixels));
+    Check(whole && (fault ? off > 3. * LIMIT || elsewhere > pixels * 9 / 10 : off <= LIMIT && elsewhere == 0),
+          std::format("{}: {:.4f} for {:.4f} of the light without the sheet ({:.4f}; {} pixels, {} with another hit distance than the sheet's)", test, light[0] / light[1], expected / count, light[1] / count, pixels, elsewhere));
   }
 
   // What the denoiser is told of a mirror under a sheet: the water, at its own distance along the mirrored way and with its own level face, at every level.
@@ -734,7 +747,9 @@ class WaterWayTest {
     const PictureCamera camera = PictureCameraAt(eye, 0., -0.6);
     std::optional<Picture> picture = Make({.f0 = 0.02f}, {.sheets = {SHEET}, .land = {0.f, 0.f, 0.5f}});
     if (!picture) return Check(false, test + ": the scene");
-    picture->more_defines = {"PICTURE_FLAT", "PICTURE_EVEN_HITS", "PICTURE_WATER=0"};
+    // Without PICTURE_EVEN_HITS: it gives the picture's outermost pixels a bright base colour, so the metal there had a matte lobe too, whose paths are no
+    // mirror's and leave no record (23 pixels, 12-30).
+    picture->more_defines = {"PICTURE_FLAT", "PICTURE_WATER=0"};
     picture->shared_defines = {"UNIFIED_PT", "PATH_REGIR"};
     picture->bounce_range = SHEET / 2.f;
     picture->fault = fault;
@@ -763,7 +778,6 @@ class WaterWayTest {
     const auto stamp = static_cast<float>((chain.frame.index & 0x7FFFFFu) + 1u);
     size_t mirrors = 0;
     size_t wrong = 0;
-    size_t wrong_inside = 0;  // of them not among the picture's own two outermost pixels, whose colour PICTURE_EVEN_HITS makes bright (picture.hlsl)
     std::string first;
     for (size_t pixel = 0; pixel < positions.size(); ++pixel) {
       const Row4& place = positions[pixel];
@@ -771,14 +785,10 @@ class WaterWayTest {
       ++mirrors;
       const double expected = SHEET * std::hypot(place[0] - eye[0], eye[1], place[2] - eye[2]) / eye[1];
       if (motions[pixel][3] == stamp && std::abs((distances[pixel] / expected) - 1.) < 0.002 && std::abs(normals[pixel][1]) > 0.999f) continue;
-      const size_t x = pixel % PICTURE_WIDTH;
-      const size_t y = pixel / PICTURE_WIDTH;
-      const bool edge = x < 2 || y < 2 || x + 2 >= PICTURE_WIDTH || y + 2 >= PICTURE_HEIGHT;
-      wrong_inside += edge ? 0 : 1;
-      if (!fault && wrong < 40) std::printf("     wrong at x %zu, y %zu%s: %.3f m for %.3f, normal y %.4f\n", x, y, edge ? ", the edge" : "", distances[pixel], expected, normals[pixel][1]);
+      if (!fault && wrong < 40) std::printf("     wrong at x %zu, y %zu: %.3f m for %.3f, normal y %.4f\n", pixel % PICTURE_WIDTH, pixel / PICTURE_WIDTH, distances[pixel], expected, normals[pixel][1]);
       if (++wrong == 1) first = std::format("; pixel {}: {:.3f} m for {:.3f}, normal y {:.4f}, stamp {} for {}", pixel, distances[pixel], expected, normals[pixel][1], motions[pixel][3], stamp);
     }
-    Check(mirrors >= PICTURE_PIXELS / 20 && (fault ? wrong > mirrors * 9 / 10 : wrong == 0), std::format("{}: {} of {} pixels wrong, {} of them inside{}", test, wrong, mirrors, wrong_inside, first));
+    Check(mirrors >= PICTURE_PIXELS / 20 && (fault ? wrong > mirrors * 9 / 10 : wrong == 0), std::format("{}: {} of {} pixels wrong{}", test, wrong, mirrors, first));
   }
 
   void OwnPixel(const std::optional<Fault>& fault) {

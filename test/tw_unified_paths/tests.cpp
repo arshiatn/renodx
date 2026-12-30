@@ -1700,7 +1700,7 @@ static bool HitMaterialRows(Scene* /*scene*/) {
         for (const int bounce : {page::GI_OFF, page::GI_RAYS, page::GI_PATHS, page::GI_UNIFIED}) {
           page::ChooseGi(rows.bindings, bounce);
           const bool read = reflections != 0.f || bounce != page::GI_OFF;
-          // Only a way that goes on past its first hit, or a mirror's, meets water: One Bounce reads the row nowhere (rt_scene.hpp PathsTraced), so it is not there.
+          // The paths' and the mirrors' rays meet water; in Attila 64 One Bounce's ray is a path's (rt_scene.hpp PathsTraced), elsewhere it reads the row nowhere.
           const bool goes_on = reflections != 0.f || bounce >= page::GI_FIRST_PATHS;
           for (const float on : {0.f, 1.f}) {
             *row->binding = on;

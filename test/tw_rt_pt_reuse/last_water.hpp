@@ -13,6 +13,8 @@
 //       another square about once in a thousand). The kept path's way back in last frame's scene is within 1 % of its stored target for 199 of 200.
 //       Planted: the walk takes nothing in the water (MUTANT_WATER_NOT_ANEW): 9 of 10 that meet a surface across the sheet have other light, and the sky
 //       from the point stays right. Last frame's scene says it has no water: 1 of 10 ways back or more miss.
+// Bent: the ground and the corner of two walls 12 m high. A sheet is no joint, so a kept point stands on the pixel's side of it: over it one wall kept
+// from the other, whose way may end in the sky, under it nothing but ways that meet the sheet (beside the one low wall 2 of 13,547 had none, 12-30).
 //   S-2 bent: of the paths kept on a triangle 1 in 1,000 at most lose their light, and 1,000 or more with light and surfaces behind their point are kept
 //       as places in the world: those that met a sheet there. Planted: they keep their triangle (MUTANT_WATER_BODY_KEPT, the form before 12-30): 1 of 10 or
 //       more then lose all their light.
@@ -41,7 +43,7 @@ class LastSceneWater {
   static bool Has(std::string_view part) { return part.starts_with("body_last_water"); }
 
   // The worker's picture in place of Picture::Create's room.
-  static bool Fill(Gpu* gpu, const std::string& repository, Picture* picture, std::vector<ComPtr<ID3D12Resource>>* kept) {
+  static bool Fill(Gpu* gpu, const std::string& repository, Picture* picture, std::vector<ComPtr<ID3D12Resource>>* kept, bool bent) {
     picture->lamps_lit = picture->sun_up = false;
     picture->water_heights = {1.f};
     picture->sky_cube = {1.f, 1.f, 1.f, 1.f, 1.f, 1.f};
@@ -59,7 +61,7 @@ class LastSceneWater {
     give("hit_last");
     std::memset(last.data() + (14 * 4), 0, 8);  // HitFrame::water_heights
     give(DRY);
-    return picture->CreateUnderSky(SkyScene::BANK);
+    return picture->CreateUnderSky(bent ? SkyScene::HOUSE : SkyScene::BANK);
   }
 
   explicit LastSceneWater(Stage* stage) : stage_(stage), room_(stage->Shown()->module_defines) {}
@@ -87,7 +89,7 @@ class LastSceneWater {
 
   bool Each(bool bent, const std::string& fault, const auto& seen) {
     const View view = {.name = "last_still_water",
-                       .at = [](uint32_t) { return Moment{.camera = PictureCameraAt({-4., 3., -8.}, 0.35, -0.3), .lamps = {}, .sun = false}; },
+                       .at = [bent](uint32_t) { return Moment{.camera = (bent ? PictureCameraAt({-6., 3., 8.}, 2.5, -0.3) : PictureCameraAt({-4., 3., -8.}, 0.35, -0.3)), .lamps = {}, .sun = false}; },
                        .bounces = 3,
                        .shade = false,
                        .sky_first = true,

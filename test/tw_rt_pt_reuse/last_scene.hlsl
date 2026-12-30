@@ -233,12 +233,12 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
       allowed += at_last * pt_note_slopes;
     }
     if (light == 2.f && past == 0 && PT_SKY_PICKED) allowed = 0.012f;
+    rows[2].y = RTXDI_Luminance(kept.radiance);
     rows[0] = float4(kept.age, past, light,
                      1.f + (pt_note_anew ? 2.f : 0.f) + (behind ? 4.f : 0.f) + (((kept.body.x & BODY_CLUSTER) != 0u && on_triangle) ? 16.f : 0.f));
     if (pt_note_anew) {
       const float3 off = abs(pt_note_light - kept.radiance) / max(kept.radiance, 1.0e-20f);
       rows[1].x = max(off.x, max(off.y, off.z));
-      rows[2].y = RTXDI_Luminance(kept.radiance);
       rows[3].w = RTXDI_Luminance(pt_note_light) / max(rows[2].y, 1.0e-20f);
     }
     rows[1].y = allowed;

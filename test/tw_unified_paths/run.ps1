@@ -738,9 +738,9 @@ $mutants = @(
   @{ N = 248; Gate = 45; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'the leaves'' light without the materials'; Anchor = '{ return *b.rays_hit_materials != 0.f && more_hits(); }'
      Edit = '{ return (tw_unified_mutant == 248 || *b.rays_hit_materials != 0.f) && more_hits(); }' }
   @{ N = 362; Gate = 45; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'Water in Bounced Light without the materials'; Anchor = '(GiMethodOf(b) >= GI_FIRST_PATHS || reflections_are(REFLECTION_RAYS)()) && *b.rays_hit_materials != 0.f;'
-     Edit = '(tw_unified_mutant == 360 || GiMethodOf(b) >= GI_FIRST_PATHS || reflections_are(REFLECTION_RAYS)()) && (tw_unified_mutant == 362 || *b.rays_hit_materials != 0.f);' }
-  # 360's edit is 362's line.
-  @{ N = 360; Gate = 45; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'Water in Bounced Light where one bounce alone is traced'; Anchor = '(tw_unified_mutant == 360 ||'; Edit = '(tw_unified_mutant == 360 ||' }
+     Edit = '(GiMethodOf(b) >= GI_FIRST_PATHS + (tw_unified_mutant == 360 ? 1 : 0) || reflections_are(REFLECTION_RAYS)()) && (tw_unified_mutant == 362 || *b.rays_hit_materials != 0.f);' }
+  # 360's edit is 362's line. In Attila 64, which alone has the row, One Bounce's ray is a path's and meets water too.
+  @{ N = 360; Gate = 45; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'Water in Bounced Light gone where One Bounce is traced'; Anchor = '(tw_unified_mutant == 360 ?'; Edit = '(tw_unified_mutant == 360 ?' }
   @{ N = 249; Gate = 45; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'their note with the row off'; Anchor = 'const bool refused = *b.rays_hit_materials != 0.f && dlaa_bridge::RefusesHitMaterials();'
      Edit = 'const bool refused = (tw_unified_mutant == 249 || *b.rays_hit_materials != 0.f) && dlaa_bridge::RefusesHitMaterials();' }
 )
