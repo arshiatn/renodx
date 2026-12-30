@@ -14,8 +14,10 @@
 # under its own shared ticket of tools\tw's GPU lock (3 GB VRAM, 3 GB RAM); -NoLock: the caller holds it.
 # Each build goes through tools\tw's build queue (lab\build_lock.py: one build on the PC at a time; at once inside a
 # queue hold) and holds no ticket.
+# -Step build: the bars without the card and every program, the mutants' too; -Step run: those programs on the card, nothing is built
+# (no ticket waits for the build queue); -Step all: both.
 param([string]$Base = '', [string]$Include = '', [string]$OutDir = '', [string]$Lock = '', [switch]$NoLock,
-      [switch]$Mutants, [string[]]$Only = @())
+      [switch]$Mutants, [string[]]$Only = @(), [ValidateSet('all', 'build', 'run')][string]$Step = 'all')
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\part_names.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -99,13 +101,16 @@ function Invoke-Test([string]$Exe, [string[]]$Arguments) {
 
 $newExe = Join-Path $OutDir 'trace_guides.exe'
 $baseExe = Join-Path $OutDir 'trace_guides_base.exe'
-if ((Build-Test $repairRoot $newExe $true) -ne 0) { throw 'tests.cpp did not build (this tree)' }
-if ((Build-Test $Base $baseExe $false) -ne 0) { throw 'tests.cpp did not build (the base)' }
 $skinExe = Join-Path $OutDir 'trace_guides_skin.exe'
 $skinRoot = Join-Path $OutDir 'skin'
-$skinShader = Join-Path $repairRoot 'src\games\twthronesofbritannia\aa_rr_guides.cs_5_0.hlsl'
-if (-not (Write-Embed $skinRoot 'aa_rr_guides' $skinShader)) { throw "Thrones' aa_rr_guides did not compile" }
-if ((Build-Test $repairRoot $skinExe $true $skinRoot $true) -ne 0) { throw 'tests.cpp did not build (RENODX_TW_SKIN_STENCIL)' }
+if ($Step -ne 'run') {
+  Get-ChildItem -LiteralPath $OutDir -Filter 'trace_guides*.exe' | Remove-Item -Force  # what does not build now is not run from before
+  if ((Build-Test $repairRoot $newExe $true) -ne 0) { throw 'tests.cpp did not build (this tree)' }
+  if ((Build-Test $Base $baseExe $false) -ne 0) { throw 'tests.cpp did not build (the base)' }
+  $skinShader = Join-Path $repairRoot 'src\games\twthronesofbritannia\aa_rr_guides.cs_5_0.hlsl'
+  if (-not (Write-Embed $skinRoot 'aa_rr_guides' $skinShader)) { throw "Thrones' aa_rr_guides did not compile" }
+  if ((Build-Test $repairRoot $skinExe $true $skinRoot $true) -ne 0) { throw 'tests.cpp did not build (RENODX_TW_SKIN_STENCIL)' }
+}
 
 # The mutants: file under src\games\twattila, the text replaced (exactly once), its replacement, the bars meant to kill it.
 $mutantList = @(
@@ -203,13 +208,46 @@ $mutantList = @(
 )
 if ($Only) { $Only = Get-PartNames $Only $mutantList.Name }
 
+$failed = @()
+if ($Mutants -and $Step -ne 'run') {
+  $mirror = Join-Path $OutDir 'mutant_src'
+  foreach ($mutant in $mutantList) {
+    if ($Only -and $Only -notcontains $mutant.Name) { continue }
+    foreach ($folder in 'games\twattila', 'utils', 'shaders', 'mods') {
+      & robocopy (Join-Path $repairRoot "src\$folder") (Join-Path $mirror "src\$folder") /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
+      if ($LASTEXITCODE -ge 8) { throw "robocopy $folder failed ($LASTEXITCODE)" }
+    }
+    $file = Join-Path $mirror "src\games\twattila\$($mutant.File)"
+    $text = [IO.File]::ReadAllText($file)
+    $old, $new = $mutant.Old, $mutant.New
+    if (-not $text.Contains($old) -and $text.Contains($old.Replace("`n", "`r`n"))) { $old, $new = $old.Replace("`n", "`r`n"), $new.Replace("`n", "`r`n") }
+    if (([regex]::Matches($text, [regex]::Escape($old))).Count -ne 1) { $failed += "$($mutant.Name): its text is not there exactly once"; continue }
+    [IO.File]::WriteAllText($file, $text.Replace($old, $new))
+    $embed = Join-Path $mirror 'embed'
+    if (Test-Path -LiteralPath $embed) { Remove-Item -LiteralPath $embed -Recurse -Force -Confirm:$false }
+    if ($mutant.Shader -and -not (Write-Embed $mirror $mutant.Shader (Join-Path $mirror "src\games\twattila\$($mutant.Shader).cs_5_0.hlsl"))) {
+      $failed += "$($mutant.Name): its shader did not compile"
+      continue
+    }
+    $exe = Join-Path $OutDir "trace_guides_$($mutant.Name).exe"
+    if ((Build-Test $mirror $exe $true $(if ($mutant.Skin) { $skinRoot } else { $mirror }) ([bool]$mutant.Skin)) -ne 0) { $failed += "$($mutant.Name): BUILD FAILED" }
+  }
+}
+if ($Step -eq 'build') {
+  if ($failed.Count) {
+    $failed | ForEach-Object { "FAIL $_" }
+    throw 'TRACE GUIDES: a mutant did not build'
+  }
+  'TRACE GUIDES: built'
+  exit 0
+}
+
 $lockModule = Join-Path $tools 'lab\GpuLock.psm1'
 if ($NoLock) {
   'The GPU runs under the caller''s lock (-NoLock).'
 } else {
   Import-Module $lockModule -Force
 }
-$failed = @()
 $new = Invoke-Test $newExe @()
 $controlRun = Invoke-Test $newExe @('control')
 $baseRun = Invoke-Test $baseExe @()
@@ -231,31 +269,16 @@ if ($baseT5.Count -ne 6 -or $newT5.Count -ne 6 -or $controlT5.Count -ne 6) {
 }
 
 if ($Mutants) {
-  $mirror = Join-Path $OutDir 'mutant_src'
   foreach ($mutant in $mutantList) {
     if ($Only -and $Only -notcontains $mutant.Name) { continue }
-    foreach ($folder in 'games\twattila', 'utils', 'shaders', 'mods') {
-      & robocopy (Join-Path $repairRoot "src\$folder") (Join-Path $mirror "src\$folder") /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
-      if ($LASTEXITCODE -ge 8) { throw "robocopy $folder failed ($LASTEXITCODE)" }
-    }
-    $file = Join-Path $mirror "src\games\twattila\$($mutant.File)"
-    $text = [IO.File]::ReadAllText($file)
-    $old, $new = $mutant.Old, $mutant.New
-    if (-not $text.Contains($old) -and $text.Contains($old.Replace("`n", "`r`n"))) { $old, $new = $old.Replace("`n", "`r`n"), $new.Replace("`n", "`r`n") }
-    if (([regex]::Matches($text, [regex]::Escape($old))).Count -ne 1) { $failed += "$($mutant.Name): its text is not there exactly once"; continue }
-    [IO.File]::WriteAllText($file, $text.Replace($old, $new))
-    $embed = Join-Path $mirror 'embed'
-    if (Test-Path -LiteralPath $embed) { Remove-Item -LiteralPath $embed -Recurse -Force -Confirm:$false }
-    if ($mutant.Shader -and -not (Write-Embed $mirror $mutant.Shader (Join-Path $mirror "src\games\twattila\$($mutant.Shader).cs_5_0.hlsl"))) {
-      $failed += "$($mutant.Name): its shader did not compile"
+    $exe = Join-Path $OutDir "trace_guides_$($mutant.Name).exe"
+    if (-not (Test-Path -LiteralPath $exe)) {
+      if ($Step -eq 'run') { $failed += "$($mutant.Name): BUILD FAILED (no program)" }  # else the build has said why
       continue
     }
-    $exe = Join-Path $OutDir "trace_guides_$($mutant.Name).exe"
-    if ((Build-Test $mirror $exe $true $(if ($mutant.Skin) { $skinRoot } else { $mirror }) ([bool]$mutant.Skin)) -ne 0) { $failed += "$($mutant.Name): BUILD FAILED"; continue }
     $run = Invoke-Test $exe @()
     $kills = @($mutant.Kills -split ' ')
     $killed = @($run.Lines | Where-Object { $_ -match '^FAIL (\S+) line' -and $kills -contains $Matches[1] }).Count
-    Remove-Item -LiteralPath $exe -Force -ErrorAction SilentlyContinue  # a virus scan may still hold it
     if ($run.Code -eq 0 -or $killed -eq 0) { $failed += "$($mutant.Name): NOT KILLED (by $($mutant.Kills))" } else { "$($mutant.Name): killed by $($mutant.Kills)" }
   }
 }
