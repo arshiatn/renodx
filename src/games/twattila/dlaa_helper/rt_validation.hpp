@@ -25,10 +25,11 @@
 #include <utility>
 #include <vector>
 
-// NVIDIA's ray tracing validation (tests only: rt_d3d12.hpp includes this in recorder builds): the driver looks at every acceleration
-// structure build, clusters' arguments included, and at DispatchRays, never at ray queries. RENODX_TW_RT_VALIDATION=1 turns it on; unset, no
-// NVAPI call is made and no variable set. In NVRHI's order [NV: NVRHI d3d12-device.cpp:349-385, :560-566, :593-594, :836-837]:
-// the process's own variable, enable before any other ray tracing call on the device, register, flush, unregister behind the last wait.
+// NVIDIA's ray tracing validation (tests only: rt_d3d12.hpp includes this in recorder builds): the driver looks at acceleration structure builds
+// and at DispatchRays, never at ray queries. Clusters' arguments: NVIDIA says so [NV: RTXMG DEBUGGING.md:41], driver 595.79 is silent about them
+// (test\tw_ray_validation). RENODX_TW_RT_VALIDATION=1 turns it on; unset, no NVAPI call is made and no variable set. In NVRHI's order
+// [NV: NVRHI d3d12-device.cpp:349-385, :560-566, :593-594, :836-837]: the process's own variable, enable before any other ray tracing call
+// on the device, register, flush, unregister behind the last wait.
 // It costs 3 to 40 % and moves the timing: never in a timed run.
 namespace twattila::dlaa_helper {
 
@@ -138,9 +139,9 @@ class RayValidation {
 // RENODX_TW_TEST_RT_FAULT=<blas|clas>: one tiny structure with one wrong number, built once in a list of its own and never traced, so
 // that a run without messages means something. [OURS OP-526: NVIDIA ships no test of its validation.] `blas`: a triangle whose third index is
 // VertexCount. `clas`: the same in a cluster, whose argument also names a geometry above the build's highest: a wrong index alone went
-// unreported (driver 595.79), and NVIDIA promises the arguments' violations [NV: RTXMG DEBUGGING.md:41]. The buffer holds the vertex that
-// index names, and the cluster's room is asked for four vertices and that geometry: nothing is read or written outside. Returns the line
-// for the log.
+// unreported, and NVIDIA promises the arguments' violations [NV: RTXMG DEBUGGING.md:41]; both went unreported (driver 595.79, 12-30). The
+// buffer holds the vertex that index names, and the cluster's room is asked for four vertices and that geometry: nothing is read or
+// written outside. Returns the line for the log.
 inline std::string PlantRayFault(ID3D12Device5* device, ID3D12CommandQueue* queue, std::wstring_view fault, bool validated) {
   using Microsoft::WRL::ComPtr;
   const bool cluster = fault == L"clas";

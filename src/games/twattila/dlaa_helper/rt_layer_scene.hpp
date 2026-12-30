@@ -28,6 +28,7 @@
 
 #include "../dlaa_bridge.h"
 #include "../rt_material_forms.h"
+#include "./nrd_d3d12.hpp"  // SigmaFault
 #include "./rt_compact_draws.h"
 #include "./rt_corner_places.h"
 #include "./rt_hit_material_data.hpp"
@@ -207,7 +208,7 @@ class LayerScene {
       const dlaa_bridge::RtSurface& surface = tables.surfaces[index];
       const bool grass = (tables.materials[surface.material].form & MATERIAL_KIND) == MATERIAL_KIND_GRASS;
       const TableEntry entry = {(PIECE << CORNER_PIECE_SHIFT) + draw.first_corner, draw.corners, CORNER_STATIC_TRIANGLES, first_entry,
-                                first_record + place, record_word[grass ? 1 : 0], triangles,
+                                first_record + (SigmaFault(L"layer_order") ? index : place), record_word[grass ? 1 : 0], triangles,
                                 dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_FOLIAGE | (grass ? dlaa_bridge::RT_GRASS : 0u),
                                 0u,  // no cut-off: the layers' rays read the leaf's alpha itself
                                 first_surface + index, dlaa_bridge::RT_NO_ROWS, draw.first_instance};

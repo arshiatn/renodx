@@ -15194,9 +15194,6 @@ class RtScene12 {
       return refuse(LayersRefused::MEMORY, std::format("no room (needs {} MB, {} MB free)", plan->new_bytes >> 20, FreeVideoRoom().bytes >> 20));
     }
     layers_wait_ = 0;
-    if (SigmaFault(L"layer_order")) {
-      std::ranges::sort(plan->order);
-    }
     if (layer_scene_.Corners() != corners) {
       if (!WaitFor(own_value_)) return false;
       for (UINT table = 0; table < TABLES; ++table) WritePieceView(table, LayerScene::PIECE);
@@ -15204,7 +15201,7 @@ class RtScene12 {
     for (size_t index = 0; index < tables.surfaces.size(); ++index) {
       dlaa_bridge::RtSurface& surface = tables.surfaces[index];
       std::ranges::fill(surface.padding, 0u);
-      surface.first_vertex = (SigmaFault(L"layer_piece") ? 0u : LayerScene::PIECE << CORNER_PIECE_SHIFT) + shared.rt_layer_draws[index].first_corner;
+      surface.first_vertex = (LayerScene::PIECE << CORNER_PIECE_SHIFT) + (SigmaFault(L"layer_piece") ? 0u : shared.rt_layer_draws[index].first_corner);
     }
     return true;
   }
