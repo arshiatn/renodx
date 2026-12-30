@@ -588,10 +588,10 @@ $mutants = @(
      Edit = '(aa->whole_reflections || (settings.light_bounce && (settings.reflection_fog || tw_unified_mutant == 227) && tw_unified_mutant != 226 && tw_unified_mutant != 230));' },
   @{ N = 227; Gate = 33; File = 'rt_scene.hpp'; What = 'room for it with the row off'; Anchor = '(settings.reflection_fog || tw_unified_mutant == 227)'
      Edit = '(settings.reflection_fog || tw_unified_mutant == 227)' },
-  @{ N = 228; Gate = 34; File = 'graphics_page.hpp'; What = 'the haze''s row gone with the reflections'; Anchor = 'return rays() || (b.unified && gi_traced()) ||'
-     Edit = 'return rays() || (b.unified && gi_traced() && tw_unified_mutant != 228) ||' },
-  @{ N = 290; Gate = 34; File = 'graphics_page.hpp'; What = 'the haze''s row not there with the screen''s reflections alone'; Anchor = '(b.has_amd_reflections && ReflectionMethodOf(b) != REFLECTION_GAME); },'
-     Edit = '(b.has_amd_reflections && ReflectionMethodOf(b) != REFLECTION_GAME && tw_unified_mutant != 290); },' },
+  @{ N = 228; Gate = 34; File = 'graphics_page.hpp'; What = 'the haze''s row gone with the reflections'; Anchor = 'return rays_or_screen() || (b.unified && gi_traced());'
+     Edit = 'return rays_or_screen() || (b.unified && gi_traced() && tw_unified_mutant != 228);' },
+  @{ N = 290; Gate = 34; File = 'graphics_page.hpp'; What = 'the haze''s row not there with the screen''s reflections alone'; Anchor = '(b.has_amd_reflections && ReflectionMethodOf(b) != REFLECTION_GAME); };'
+     Edit = '(b.has_amd_reflections && ReflectionMethodOf(b) != REFLECTION_GAME && tw_unified_mutant != 290); };' },
   @{ N = 291; Gate = 34; File = 'addon.cpp haze'; What = 'it grey with them alone'; Anchor = '|| shader_injection.ssr_hierarchical != 0.f;'
      Edit = '|| (shader_injection.ssr_hierarchical != 0.f && tw_unified_mutant != 291);' },
   @{ N = 229; Gate = 34; File = 'addon.cpp haze'; What = 'it grey without them'; Anchor = '|| rt_sliders.light_bounce != 0.f)'
