@@ -1823,7 +1823,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
   const auto formats = aa::internal::MotionFormatsFor(settings);
   // Without ray tracing Prepare asks for none of its textures: options that differ make the whole set anew.
   bridge.options = {.motion_format = formats.upscaler, .depth_format = formats.depth, .exposure_texture = false,
-                    .bounce = false, .light_mask = false, .tint = false};
+                    .bounce = false, .light_mask = false, .tint = false, .vertex_rows = 0};
   bridge.color = Storage(DXGI_FORMAT_R16G16B16A16_FLOAT);
   bridge.depth = Storage(formats.depth);
   bridge.motion = Storage(formats.upscaler);
