@@ -396,12 +396,24 @@ class Scene {
     }
 
     bridge_api::fill_trace.store([] { hit::pages.Fill(); });
-    constexpr DWORD READY_MS = 300000;  // as tw_mask_rays: against a hang only, its pipelines take minutes on a full PC
+    constexpr DWORD READY_MS = 300000;  // as tw_mask_rays: against a hang only, its pipelines take minutes on a full PC. So counted from the last program made:
+                                        // without DXR 1.2 the driver had 45 of 230 new ones done after 300 s beside a full chain (12-30)
     bridge_api::first_answer_ms = READY_MS;
     if (!Prepare()) End("the bridge");
     auto& bridge = bridge_api::bridge;
-    for (const ULONGLONG until = GetTickCount64() + READY_MS; std::atomic_ref(bridge.shared->ready).load() != bridge_api::READY_WARMED; Sleep(20)) {
-      if (GetTickCount64() > until || WaitForSingleObject(bridge.process, 0) != WAIT_TIMEOUT) End("the helper was not ready in 300 s");
+    uint32_t made = 0;
+    ULONGLONG until = GetTickCount64() + READY_MS;
+    for (; std::atomic_ref(bridge.shared->ready).load() != bridge_api::READY_WARMED; Sleep(20)) {
+      if (WaitForSingleObject(bridge.process, 0) != WAIT_TIMEOUT) End("the helper ended before it was ready");
+      if (GetTickCount64() <= until) continue;
+      // The helper's own count, a line every 10 s (dlaa_helper/main.cpp say_scene_making).
+      const std::string log = tw_test::ReadHelperLog();
+      const size_t line = log.rfind("still being made after ");
+      uint32_t now = 0;
+      if (line != std::string::npos) std::sscanf(log.c_str() + line, "still being made after %*u s (%u of", &now);
+      if (now <= made) End(std::format("the helper was not ready, and in {} s it made no program more than {}", READY_MS / 1000, now));
+      made = now;
+      until = GetTickCount64() + READY_MS;
     }
     if (!UseSet()) End("the bridge's set");
   }
