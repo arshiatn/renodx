@@ -71,8 +71,9 @@ inline const int AHEAD_ENDS = std::atexit([] {
   } else if (translated + kept != 0) {
     std::printf("shaders: %u asked for, %u of them translated with the card held\n", translated + kept, translated);
     const double all = std::chrono::duration<double>(std::chrono::steady_clock::now() - PROGRAM_BEGUN).count();
-    std::printf("seconds: %.0f in all; %.1f for %u programs made ahead (%u of them kept from before the run), %.1f in the driver's compiler for %u more, %.1f waiting for the card, %.1f the rest\n", all, pipelines_ahead::seconds_ahead,
-                pipelines_ahead::made_ahead, pipelines_ahead::from_store.load(), in_driver.Seconds(), pipelines_ahead::made_later.load(), waiting.Seconds(), all - pipelines_ahead::seconds_ahead - in_driver.Seconds() - waiting.Seconds());
+    std::printf("seconds: %.0f in all; %.1f for the list's %u programs, %.1f for %u more (%u of all from the store, the others by the driver's compiler), %.1f waiting for the card, %.1f the rest\n", all,
+                pipelines_ahead::seconds_ahead, pipelines_ahead::made_ahead, in_driver.Seconds() - pipelines_ahead::seconds_ahead, pipelines_ahead::programs - pipelines_ahead::made_ahead,
+                pipelines_ahead::from_store.load(), waiting.Seconds(), all - in_driver.Seconds() - waiting.Seconds());
   }
 });
 

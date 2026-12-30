@@ -97,25 +97,68 @@ namespace pipelines_ahead {
 using Microsoft::WRL::ComPtr;
 
 // The programs held, by their root signature and their shader's SHA-256. D3D12 gives the same object for a root signature's same bytes while
-// one lives, but not to two threads that ask at once (measured: a few programs a run were made twice): one asks at a time.
-struct Held {
+// one lives, but not to two threads that ask at once (measured: a few programs a run were made twice): MakeRoot asks one at a time and holds it.
+struct Root {
   ComPtr<ID3D12RootSignature> root;
-  ComPtr<ID3D12PipelineState> pipeline;
+  std::string bytes;
 };
 inline std::mutex held_mutex;
-inline auto& held = *new std::map<std::pair<ID3D12RootSignature*, shader_cache::Digest>, Held>();  // no destructor behind the device's
-inline auto& roots = *new std::vector<ComPtr<ID3D12RootSignature>>();
-inline std::atomic_uint32_t made_later = 0;  // not on the list
+inline auto& roots = *new std::map<ID3D12RootSignature*, Root>();  // no destructor behind the device's
+inline auto& held = *new std::map<std::pair<ID3D12RootSignature*, shader_cache::Digest>, ComPtr<ID3D12PipelineState>>();
+inline std::atomic_uint32_t programs = 0;
+inline std::atomic_uint32_t from_store = 0;  // of them
 
-inline std::pair<ID3D12RootSignature*, shader_cache::Digest> KeyOf(const D3D12_COMPUTE_PIPELINE_STATE_DESC& desc) {
-  return {desc.pRootSignature, shader_cache::Sha256({static_cast<const char*>(desc.CS.pShaderBytecode), desc.CS.BytecodeLength})};
+}  // namespace pipelines_ahead
+
+inline HRESULT MakeRoot(ID3D12Device* device, std::string_view bytes, ID3D12RootSignature** root) {
+  const std::lock_guard lock(pipelines_ahead::held_mutex);
+  const HRESULT made = device->CreateRootSignature(0, bytes.data(), bytes.size(), IID_PPV_ARGS(root));
+  if (SUCCEEDED(made)) pipelines_ahead::roots[*root] = {.root = *root, .bytes = std::string(bytes)};
+  return made;
 }
+
+// CreateComputePipelineState, but one that was made before is given again: the one held, else (under a root signature of MakeRoot's) the store's.
+inline HRESULT MakePipeline(ID3D12Device* device, const D3D12_COMPUTE_PIPELINE_STATE_DESC& asked, ID3D12PipelineState** pipeline) {
+  const std::string shader(static_cast<const char*>(asked.CS.pShaderBytecode), asked.CS.BytecodeLength);
+  const std::pair key(asked.pRootSignature, shader_cache::Sha256(shader));
+  std::filesystem::path path;
+  {
+    const std::lock_guard lock(pipelines_ahead::held_mutex);
+    if (const auto found = pipelines_ahead::held.find(key); found != pipelines_ahead::held.end()) return found->second.CopyTo(pipeline);
+    const auto root = pipelines_ahead::roots.find(asked.pRootSignature);
+    if (root != pipelines_ahead::roots.end() && !shader_cache::Folder().empty()) {
+      path = shader_cache::Folder() / (shader_cache::Hex(shader_cache::Sha256(shader + root->second.bytes)) + L".program.kept");
+    }
+  }
+  in_driver.Enter();
+  const std::string program = path.empty() ? std::string() : shader_cache::ReadWhole(path);
+  D3D12_COMPUTE_PIPELINE_STATE_DESC desc = asked;
+  desc.CachedPSO = {.pCachedBlob = program.data(), .CachedBlobSizeInBytes = program.size()};
+  HRESULT made = program.empty() ? E_FAIL : device->CreateComputePipelineState(&desc, IID_PPV_ARGS(pipeline));
+  if (SUCCEEDED(made)) {
+    shader_cache::Used(path);
+    ++pipelines_ahead::from_store;
+  } else {
+    made = device->CreateComputePipelineState(&asked, IID_PPV_ARGS(pipeline));
+    Microsoft::WRL::ComPtr<ID3DBlob> blob;
+    if (SUCCEEDED(made) && !path.empty() && SUCCEEDED((*pipeline)->GetCachedBlob(&blob))) {
+      shader_cache::Write(path, {static_cast<const char*>(blob->GetBufferPointer()), blob->GetBufferSize()});
+    }
+  }
+  in_driver.Leave();
+  if (FAILED(made)) return made;
+  ++pipelines_ahead::programs;
+  const std::lock_guard lock(pipelines_ahead::held_mutex);
+  pipelines_ahead::held[key] = *pipeline;
+  return made;
+}
+
+namespace pipelines_ahead {
 
 inline std::mutex notes_mutex;
 inline std::set<std::string> notes;  // a program's line: its shader's file in the store, its root signature in hexadecimal digits
 inline uint32_t not_noted = 0;
 inline uint32_t made_ahead = 0;
-inline std::atomic_uint32_t from_store = 0;  // of them
 inline double seconds_ahead = 0.0;
 
 // This program's list for its arguments.
@@ -164,31 +207,10 @@ inline bool Make(ID3D12Device5* device, const std::string& line) {
     root[index] = static_cast<char>(byte);
   }
   const auto [shader, shader_size] = shader_cache::ReadKept(shader_cache::Folder() / kept);
-  if (shader.empty()) return false;
   ComPtr<ID3D12RootSignature> signature;
-  {
-    const std::lock_guard lock(held_mutex);
-    if (FAILED(device->CreateRootSignature(0, root.data(), root.size(), IID_PPV_ARGS(&signature)))) return false;
-    roots.push_back(signature);
-  }
-  const std::filesystem::path path = shader_cache::Folder() / (shader_cache::Hex(shader_cache::Sha256(shader.substr(0, shader_size) + root)) + L".program.kept");
-  const std::string program = shader_cache::ReadWhole(path);
-  D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = signature.Get(),
-                                            .CS = {.pShaderBytecode = shader.data(), .BytecodeLength = shader_size},
-                                            .CachedPSO = {.pCachedBlob = program.data(), .CachedBlobSizeInBytes = program.size()}};
-  ComPtr<ID3D12PipelineState> pipeline;
-  if (!program.empty() && SUCCEEDED(device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&pipeline)))) {
-    shader_cache::Used(path);
-    ++from_store;
-  } else {
-    desc.CachedPSO = {};
-    ComPtr<ID3DBlob> blob;
-    if (FAILED(device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&pipeline)))) return false;
-    if (SUCCEEDED(pipeline->GetCachedBlob(&blob))) shader_cache::Write(path, {static_cast<const char*>(blob->GetBufferPointer()), blob->GetBufferSize()});
-  }
-  const std::lock_guard lock(held_mutex);
-  held[KeyOf(desc)] = {.root = signature, .pipeline = pipeline};
-  return true;
+  if (shader.empty() || FAILED(MakeRoot(device, root, &signature))) return false;
+  ComPtr<ID3D12PipelineState> pipeline;  // MakePipeline holds it
+  return SUCCEEDED(MakePipeline(device, {.pRootSignature = signature.Get(), .CS = {.pShaderBytecode = shader.data(), .BytecodeLength = shader_size}}, &pipeline));
 }
 
 // Behind the device's making: every program of the list, on as many threads as the PC has cores free, one more only while there is memory.
@@ -217,7 +239,6 @@ inline void MakeListed(ID3D12Device5* device) {
   const unsigned threads = std::clamp(static_cast<unsigned>(idle * std::thread::hardware_concurrency()), 4u, MOST_THREADS);
   std::atomic_uint32_t running = 0;
   std::atomic_uint32_t failed = 0;
-  const auto begun = std::chrono::steady_clock::now();
   InParallel(lines.size(), [&](size_t index) {
     EndIfAsked();
     if (MakesPipelinesAhead()) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
@@ -228,7 +249,7 @@ inline void MakeListed(ID3D12Device5* device) {
     --running;
   }, threads);
   made_ahead = static_cast<uint32_t>(lines.size()) - failed;
-  seconds_ahead = std::chrono::duration<double>(std::chrono::steady_clock::now() - begun).count();
+  seconds_ahead = in_driver.Seconds();
   if (!MakesPipelinesAhead()) return;
   std::printf("ahead: %u programs for the driver, %u of them kept from before, on %u threads in %.0f s, %u not made\n", made_ahead, from_store.load(), threads, seconds_ahead, failed.load());
   std::fflush(stdout);
@@ -236,22 +257,5 @@ inline void MakeListed(ID3D12Device5* device) {
 }
 
 }  // namespace pipelines_ahead
-
-// CreateComputePipelineState, but one that was made before is given again.
-inline HRESULT MakePipeline(ID3D12Device* device, const D3D12_COMPUTE_PIPELINE_STATE_DESC& desc, ID3D12PipelineState** pipeline) {
-  const auto key = pipelines_ahead::KeyOf(desc);
-  {
-    const std::lock_guard lock(pipelines_ahead::held_mutex);
-    if (const auto found = pipelines_ahead::held.find(key); found != pipelines_ahead::held.end()) return found->second.pipeline.CopyTo(pipeline);
-  }
-  in_driver.Enter();
-  const HRESULT made = device->CreateComputePipelineState(&desc, IID_PPV_ARGS(pipeline));
-  in_driver.Leave();
-  if (FAILED(made)) return made;
-  ++pipelines_ahead::made_later;
-  const std::lock_guard lock(pipelines_ahead::held_mutex);
-  pipelines_ahead::held[key] = {.root = desc.pRootSignature, .pipeline = *pipeline};
-  return made;
-}
 
 }  // namespace tw_test

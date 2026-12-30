@@ -138,11 +138,22 @@ if ($CompileOnly) {
     Add-Content -LiteralPath $all -Value $lines
     @($lines | Where-Object { $_ -like 'setup: *' -or $_ -like 'ahead: *' }) -join '; '
   }
+  # Behind each walk, before the next mutant: the driver makes its programs (tw_pipelines_ahead.hpp; nothing is sent to the card).
+  $make = {
+    param($tree, $only)
+    $env:RENODX_TW_TRANSLATE_AHEAD = $null
+    $env:RENODX_TW_PIPELINES_AHEAD = '1'
+    & $tell @(& (Join-Path $testBuild 'nrd_ao.exe') $tree $Bin @($only))
+    $env:RENODX_TW_PIPELINES_AHEAD = $null
+    $env:RENODX_TW_TRANSLATE_AHEAD = '1'
+  }
   try {
     & $tell @(& (Join-Path $testBuild 'nrd_ao.exe') $repairRoot $Bin)
-    if (-not $NoMutants) { Invoke-Mutants { "$patch`: $(& $tell $said)" } }
+    & $make $repairRoot @()
+    if (-not $NoMutants) { Invoke-Mutants { "$patch`: $(& $tell $said); $(& $make $tree $patch.Split('/')[0])" } }
   } finally {
     $env:RENODX_TW_TRANSLATE_AHEAD = $null
+    $env:RENODX_TW_PIPELINES_AHEAD = $null
     $global:LASTEXITCODE = 0
   }
   return

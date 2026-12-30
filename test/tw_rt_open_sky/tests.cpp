@@ -1276,7 +1276,7 @@ int main(int argc, char** argv) {
     ComPtr<ID3DBlob> serialized;
     ComPtr<ID3DBlob> root_errors;
     if (FAILED(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, &serialized, &root_errors))) return false;
-    if (FAILED(device->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(&pass->root)))) return false;
+    if (FAILED(tw_test::MakeRoot(device.Get(), {static_cast<const char*>(serialized->GetBufferPointer()), serialized->GetBufferSize()}, &pass->root))) return false;
     const D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline_desc = {.pRootSignature = pass->root.Get(),
                                                              .CS = {.pShaderBytecode = object->GetBufferPointer(), .BytecodeLength = object->GetBufferSize()}};
     if (FAILED(tw_test::MakePipeline(device.Get(), pipeline_desc, &pass->pipeline))) return false;
