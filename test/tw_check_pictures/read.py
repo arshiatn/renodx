@@ -28,7 +28,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 SKY = 1.0e6  # of IN_VIEWZ, metres: beyond it nothing is denoised
-FORMATS = {2: ("f4", 4), 10: ("f2", 4), 16: ("f4", 2), 24: ("u4", 1), 26: ("u4", 1), 28: ("u1", 4), 34: ("f2", 2), 41: ("f4", 1), 54: ("f2", 1), 61: ("u1", 1)}
+FORMATS = {2: ("f4", 4), 10: ("f2", 4), 16: ("f4", 2), 24: ("u4", 1), 26: ("u4", 1), 28: ("u1", 4), 34: ("f2", 2), 41: ("f4", 1), 42: ("u4", 1), 54: ("f2", 1), 61: ("u1", 1)}
 failed = []
 
 
@@ -178,15 +178,58 @@ def angle(a, b):
     return np.degrees(np.arccos(np.clip((a * b).sum(-1), -1.0, 1.0)))
 
 
+def unit(vectors):
+    return vectors / np.maximum(np.linalg.norm(vectors, axis=-1, keepdims=True), 1e-20)
+
+
+def faces_of(texels):
+    """(the drawn triangle's normal, whether it is a solid's), rt_geo_normal as the add-on writes it (rt_scene.hlsli UnpackFace, DrawnFaceOf): 0 and
+    all from 0xFFFF0000 on hold none, bit 16 is a plant's."""
+    flat = np.minimum(np.stack([texels & 0xFFFF, texels >> 16], -1) / 65534.0, 1.0) * 2.0 - 1.0
+    up = 1.0 - np.abs(flat).sum(-1, keepdims=True)
+    flat = np.where(up < 0, (1.0 - np.abs(flat[..., ::-1])) * np.where(flat >= 0, 1.0, -1.0), flat)
+    return unit(np.concatenate([flat, up], -1)), (texels != 0) & (texels < 0xFFFF0000) & ((texels & 0x10000) == 0)
+
+
+def eye_of(positions):
+    """The eye out of the recorded places, whose fourth number is their distance to it."""
+    some = positions[::37, ::41].reshape(-1, 4).astype(np.float64)
+    some = some[np.isfinite(some).all(-1) & (some[:, 3] > 0) & (some[:, 3] < 300)]
+    place, far = some[:, :3], some[:, 3:]
+    found = np.linalg.lstsq(np.concatenate([2.0 * place, -np.ones_like(far)], -1) / far, ((place * place).sum(-1, keepdims=True) - far * far) / far, rcond=None)[0][:3, 0]
+    if np.percentile(np.abs(np.linalg.norm(place - found, axis=-1) - far[:, 0]), 99) > 0.01:
+        raise SystemExit("FAIL the recorded places have no one eye")
+    return found
+
+
+def bent(normal, plane, view):
+    """The normal a solid's light stands about [NV: RTXDI FullSample RasterizedGBuffer.hlsl:154-159, turned to the eye and bent; RTX Remix math.slangh:528-599
+    getBentNormal]: one sheet seen from behind turned, one still past the triangle lifted onto its side, then leaned toward the triangle's until the eye's
+    mirror stays over it, 0.01 or .98 of the eye's own height. By halving: another way than rt_lobe_normal.hlsli's closed form."""
+    dot = lambda a, b: (a * b).sum(-1, keepdims=True)
+    normal = np.where((dot(normal, plane) < -0.5) & (dot(normal, view) < 0), -normal, normal)
+    height = dot(normal, plane)
+    normal = np.where(height < 0, unit(normal + plane * (0.001 - height)), normal)
+    over = dot(plane, view)
+    clears = lambda leaned: 2.0 * dot(leaned, view) * dot(leaned, plane) - over >= np.minimum(0.98 * np.maximum(over, 0.0), 0.01)
+    low, high = np.zeros_like(over), np.ones_like(over)
+    for _ in range(40):
+        middle = 0.5 * (low + high)
+        holds = clears(unit(plane + middle * (normal - plane)))
+        low, high = np.where(holds, middle, low), np.where(holds, high, middle)
+    return np.where(clears(normal), normal, unit(plane + low * (normal - plane)))
+
+
 def depth_colours(depth):
     """NRD's colours of a view depth: green, the brighter the farther, red beyond its range."""
     near = 0.1 * depth / (1.0 + 0.1 * depth)
     return np.where(depth[..., None] >= SKY, np.array([1.0, 0.0, 0.0]), np.stack([np.zeros_like(near), near, np.zeros_like(near)], -1))
 
 
-def nrd_numbers(picture, view_z, normal_roughness, recorded_normals, matte_distance):
+def nrd_numbers(picture, view_z, normal_roughness, recorded, matte_distance):
     """What the picture's fields hold; the fields' names and scales are left out. Field pixel p shows the picture's pixel 4 p + 2, or 4 p + 1
-    where NRD's division and product of floats fell short before they were cut (REBLUR_Validation.cs.hlsl:49-56), each way for itself."""
+    where NRD's division and product of floats fell short before they were cut (REBLUR_Validation.cs.hlsl:49-56), each way for itself.
+    `recorded`: the game's normals, places and drawn triangles (None: not asked)."""
     height, width = view_z.shape
     high, wide = height // 4, width // 4
     rows = slice(24, high * 95 // 100)
@@ -223,10 +266,18 @@ def nrd_numbers(picture, view_z, normal_roughness, recorded_normals, matte_dista
     numbers["motion_magenta"] = share(magenta)
     numbers["motion_out_of_the_picture"] = share(beyond)
     numbers["normals_off"] = share(off(4, [given * 0.5 + 0.5 for given, _ in handed]))
-    if recorded_normals is not None:
-        given = recorded_normals[at][..., :3].astype(np.float32)
-        length = np.linalg.norm(given, axis=-1)
-        numbers["normals_over_5_degrees"] = share(angle(normal, given / np.maximum(length, 1e-9)[..., None]) > 5.0, land & (length > 0.5))
+    if recorded is not None:
+        given, positions, faces = (texture[at] for texture in recorded)
+        length = np.linalg.norm(given[..., :3].astype(np.float64), axis=-1)
+        games = unit(given[..., :3].astype(np.float64))
+        plane, solid = faces_of(faces[..., 0])
+        solid &= given[..., 3] >= 0  # below 0: the water's
+        wanted = np.where(solid[..., None], bent(games, plane, unit(eye_of(recorded[1]) - positions[..., :3])), games)
+        there = land & (length > 0.5)
+        numbers["normals_over_5_degrees"] = share(angle(normal, wanted) > 5.0, there)
+        # A play that leaves the bend out hands on the game's: it has this share over 5 degrees instead.
+        numbers["bent_by_over_5_degrees"] = share(angle(games, wanted) > 5.0, there)
+        numbers["off_the_games_by_over_5_degrees"] = share(angle(normal, games) > 5.0, there)
     checks = ((np.arange(high)[rows][:, None] >> 2) + (np.arange(wide)[None, :] >> 2)) & 1
     for name, index in (("matte", 8), ("shine", 11)):
         missing = missing_history(field(index))
@@ -256,7 +307,8 @@ def judge_nrd(numbers, still):
     say("depth", numbers["depth_right"] >= 0.999 and numbers["sky_not_red"] <= 0.001, f"{numbers['depth_right']:.4f} of the land is the depth handed over")
     say("normals", numbers["normals_off"] <= 0.001, f"{numbers['normals_off']:.4f} of the land is not the normal handed over")
     if "normals_over_5_degrees" in numbers:
-        say("normals_of_the_game", numbers["normals_over_5_degrees"] <= 0.01, f"{numbers['normals_over_5_degrees']:.4f} of the land is over 5 degrees off the game's normals")
+        say("normals_of_the_game", numbers["normals_over_5_degrees"] <= 0.01, f"{numbers['normals_over_5_degrees']:.4f} of the land is over 5 degrees off the game's normals, a solid's bent to its triangle")
+        say("bend_is_asked", numbers["bent_by_over_5_degrees"] >= 0.02, f"{numbers['bent_by_over_5_degrees']:.4f} of the land is bent by over 5 degrees: a play without the bend is red")
     if still:
         for name in ("matte", "shine"):
             say(f"history_{name}", numbers[f"{name}_under_a_quarter"] <= 0.01, f"{numbers[f'{name}_under_a_quarter']:.4f} of the land has under a quarter of the full history")
@@ -273,9 +325,10 @@ def nrd(play, recording, still, keep):
         say("there", False, "no nrd_pair_validation in the dump")
         return
     requests = sorted(pathlib.Path(recording).glob("request_*_1_bounce.bin"), key=lambda path: int(path.name.split("_")[1]))
-    normals = chunks(requests[-1], {"normals"}).get("normals")
+    recorded = chunks(requests[-1], {"normals"}) | chunks(str(requests[-1]).replace("_1_bounce", "_0_trace"), {"positions", "geo_normal"})
+    recorded = tuple(recorded[name] for name in ("normals", "positions", "geo_normal")) if len(recorded) == 3 else None
     picture = data["nrd_pair_validation"]
-    numbers = nrd_numbers(picture, data["nrd_pair_view_z"][..., 0], data["nrd_pair_normal_roughness"][..., 0], normals, data["nrd_pair_diffuse"][..., 3])
+    numbers = nrd_numbers(picture, data["nrd_pair_view_z"][..., 0], data["nrd_pair_normal_roughness"][..., 0], recorded, data["nrd_pair_diffuse"][..., 3])
     numbers["frame"] = frame
     judge_nrd(numbers, still)
     Image.fromarray(picture[..., :3]).save(pathlib.Path(play, "nrd_validation.png"))
@@ -726,18 +779,50 @@ def rr_faults():
     }
 
 
+EYE = np.array([3.0, 20.0, -5.0])  # of the made scene
+
+
+def bent_closed(normal, plane, view):
+    """bent() for a normal on the plane's side, in NVIDIA's closed form [NV: RTX Remix math.slangh:528-599 getBentNormal; the formula]."""
+    dot = lambda a, b: (a * b).sum(-1, keepdims=True)
+    over = np.maximum(dot(plane, view), 0.0)
+    clearance = np.minimum(0.98 * over, 0.01)
+    along = unit(normal - plane * dot(normal, plane))
+    toward = dot(along, view)
+    root = np.sqrt(np.maximum(toward ** 2 + over ** 2 - clearance ** 2, 0.0))
+    slope = np.where(toward >= 0, (toward + root) / (over + clearance), (over - clearance) / np.maximum(root - toward, 1e-12))
+    return np.where(2.0 * dot(normal, view) * dot(normal, plane) - dot(plane, view) >= clearance, normal, unit(plane + slope * along))
+
+
+def packed_normals(normal, roughness):
+    """normals_of's words."""
+    normal = normal / np.abs(normal).sum(-1, keepdims=True)
+    p = np.stack([(normal[..., 0] + normal[..., 1] + 1) / 2, (normal[..., 1] - normal[..., 0] + 1) / 2, np.where(normal[..., 2] > 0, roughness, -roughness) * 0.5 + 0.5], -1)
+    words = np.zeros(normal.shape[:2], np.uint32)
+    for channel, shift in enumerate((0, 10, 20)):
+        words |= np.rint(p[..., channel] * 1023).astype(np.uint32) << shift
+    return words
+
+
 def made_nrd():
-    """The validation picture as REBLUR_Validation.cs.hlsl draws it for a ground, a sky and a camera whose motion is right: (picture, view depth, normals, the game's normals, the matte light's distance)."""
+    """The validation picture as REBLUR_Validation.cs.hlsl draws it for a level ground, a sky and a camera whose motion is right: (picture, view depth, normals, what a
+    recording has of them, the matte light's distance, the words of a helper that does not bend). The left quarter is a plant's, the next one the water's; the right eighth lies higher (one plane alone has
+    two eyes)."""
     height, width = 1080, 1920
     view_z = np.where(np.arange(height)[:, None] < 200, 1.0e7, 4000.0 / (np.arange(height)[:, None] - 180.0 + 1e-3)).repeat(width, 1).astype(np.float32)
     random = np.random.default_rng(1)
-    words = np.full((height, width), 0, np.uint32)
-    normal = np.array([0.1, 0.9, 0.2]) + random.uniform(-0.1, 0.1, (height, width, 3))
-    normal /= np.abs(normal).sum(-1, keepdims=True)
+    normal = unit(np.array([0.1, 0.9, 0.2]) + random.uniform(-0.1, 0.1, (height, width, 3)))
     roughness = 0.3 + 0.5 * (np.arange(width) / width)
-    p = np.stack([(normal[..., 0] + normal[..., 1] + 1) / 2, (normal[..., 1] - normal[..., 0] + 1) / 2, np.where(normal[..., 2] > 0, roughness, -roughness) * 0.5 + 0.5], -1)
-    for channel, shift in enumerate((0, 10, 20)):
-        words |= np.rint(p[..., channel] * 1023).astype(np.uint32) << shift
+    unbent = packed_normals(normal, roughness)
+    places = np.stack([view_z * np.linspace(-0.9, 0.9, width), np.where(np.arange(width) * 8 // width == 7, -0.8, -1.7) * np.ones_like(view_z), view_z], -1).astype(np.float64)
+    far = np.linalg.norm(places, axis=-1)
+    quarter = np.arange(width) * 4 // width
+    solid = np.broadcast_to(quarter[None, :, None] > 1, (height, width, 1))
+    words = packed_normals(np.where(solid, bent_closed(normal, np.array([0.0, 1.0, 0.0]), -places / far[..., None]), normal), roughness)
+    level = np.uint32(32767 | (65534 << 16))
+    recorded = (np.concatenate([normal, np.broadcast_to(np.where(quarter == 1, -1.0, 1.0)[None, :, None], (height, width, 1))], -1).astype(np.float32),
+                np.concatenate([places + EYE, far[..., None]], -1).astype(np.float32),
+                np.broadcast_to(np.where(quarter == 0, np.uint32(32767 | (65533 << 16)), level)[None, :, None], (height, width, 1)))
     high, wide = height // 4, width // 4
 
     def shown_pixels(size):
@@ -768,7 +853,7 @@ def made_nrd():
         put(index, np.where(land(index), colours[50], colours[0]))
     for index in (12, 15):
         put(index, np.full(3, 0.4) * land(index))
-    return np.clip(np.rint(picture * 255), 0, 255).astype(np.uint8), view_z, words, normals_of(words)[0], random.uniform(0.2, 1.9, (height, width)).astype(np.float32)
+    return np.clip(np.rint(picture * 255), 0, 255).astype(np.uint8), view_z, words, recorded, random.uniform(0.2, 1.9, (height, width)).astype(np.float32), unbent
 
 
 def nrd_faults(picture, words, view_z, distance):
@@ -816,21 +901,24 @@ def self_test(folder):
         write_rr(folder / name.replace(" ", "_"), pictures)
         expect(f"Ray Reconstruction, {name}", row, rows_of(lambda: rr(folder / name.replace(" ", "_"), False)))
 
-    picture, view_z, words, normals, distance = made_nrd()
-    right = nrd_numbers(picture, view_z, words, normals, distance)
+    picture, view_z, words, recorded, distance, unbent = made_nrd()
+    right = nrd_numbers(picture, view_z, words, recorded, distance)
     for still in (False, True):
         expect(f"NRD's picture, right{', the camera stands' if still else ''}", None, rows_of(lambda: judge_nrd(right, still)))
     for name, (made, given, given_distance) in nrd_faults(picture, words, view_z, distance).items():
-        numbers = nrd_numbers(made, view_z, given, normals, given_distance)
+        numbers = nrd_numbers(made, view_z, given, recorded, given_distance)
         seen = seen_alone(name, right, numbers)[1] and not PLANTED[name](right, right)[1]
         expect(f"NRD's picture, {name}, against the right one", None, [] if seen else [name])
     spread = nrd_faults(picture, words, view_z, distance)["pair_motion_sign"][0]
     spread[:270, 480:960, :3] = 0  # the roughness wrong too
-    _, seen, others = seen_alone("pair_motion_sign", right, nrd_numbers(spread, view_z, words, normals, distance))
+    _, seen, others = seen_alone("pair_motion_sign", right, nrd_numbers(spread, view_z, words, recorded, distance))
     expect("NRD's picture, pair_motion_sign in a second field", "roughness_off", [] if seen else others)
+    straight = nrd_numbers(picture, view_z, unbent, recorded, distance)
+    expect("NRD's picture, the solids' normals not bent", "normals_of_the_game", rows_of(lambda: judge_nrd(straight, True)))
+    expect("NRD's picture, not bent: exactly the game's", None, [] if straight["off_the_games_by_over_5_degrees"] == 0 and abs(straight["normals_over_5_degrees"] - straight["bent_by_over_5_degrees"]) <= 0.001 else ["not the game's"])
     aged = picture.copy()
     aged[540:810, :480, :3] = np.rint(frames_colours()[950])  # the matte light's history lost everywhere
-    expect("NRD's picture, no history on the ground", "history_matte", rows_of(lambda: judge_nrd(nrd_numbers(aged, view_z, words, normals, distance), True)))
+    expect("NRD's picture, no history on the ground", "history_matte", rows_of(lambda: judge_nrd(nrd_numbers(aged, view_z, words, recorded, distance), True)))
 
     random = np.random.default_rng(2)
     clean = np.full((360, 640, 3), 0.5, np.float32)
