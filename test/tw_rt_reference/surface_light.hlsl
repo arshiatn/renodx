@@ -41,7 +41,7 @@ void main(uint3 t : SV_DispatchThreadID) {
       hit.position = place;
       hit.error_scale = 2000.f;
       hit.face_normal = face;
-      light = RefEmitted(hit, normal, 0u, 1.f, false, u, overflow);
+      light = RefEmitted(hit, normal, records[0].z >> 16, 1.f, false, u, overflow);  // the leaf's flags
     } else {
       light = RefSurfaceLight(front, behind, (ref_a == CELL_EDGE) ? 0.f : face, normal, normal, REF_NO_PRIMARY, ref_a != CELL_TORCH, ref_a == CELL_TORCH, u, share, overflow);
     }
