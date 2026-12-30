@@ -47,9 +47,19 @@ PARTS = {
 }
 
 
+# rt_material_hits' words for the record's place (rt_scene.hlsli's macro) and for the triangle, which only a rope's strips change.
+SAID = {'rt_material_hits.hlsli': [
+    ('SCENE_FIRST_PLACE(record_index)', 'position_pool.Load(CORNER_PLACES_OFFSET + record_index * 8u)'),
+    ('const uint drawn = IsRope(record_index) ? (primitive >> 2) * 2u : primitive;', ''), ('+ drawn * 3u;', '+ primitive * 3u;')]}
+
+
 def corner(name, planted=False):
     """Which corner of its draw a hit's triangle begins with, by its record's place: that expression of a reader of the hits, as a function."""
     text = (GAME / 'dlaa_helper' / name).read_text(encoding='utf-8').replace('\r\n', '\n')
+    for ours, its in SAID.get(name, ()):
+        if text.count(ours) != 1:
+            sys.exit(f'{name}: {text.count(ours)} times, not once: {ours!r}')
+        text = text.replace(ours, its)
     found = re.findall(r'(\(position_pool\.Load\([^;]*?first_vertex[^;]*?\* 3u);', text)
     if len(found) != 1:
         sys.exit(f'{name}: a hit\'s corner read {len(found)} times, not once')

@@ -19,7 +19,7 @@ OTHERS = {
 # Kernels that take in rt_scene.hlsli and ask no ray whether it meets something.
 NO_RAYS = {"rt_ao_filter.hlsl", "rt_cache_resolve.cs_6_5.hlsl", "rt_compact.cs_6_5.hlsl", "rt_di_confidence.hlsl", "rt_light_pdf.hlsl", "rt_neeat_inputs.hlsl",
            "rt_nrd_front.hlsl", "rt_pt_dupmap.hlsl", "rt_pt_dupmap_smooth.hlsl", "rt_pt_group_tests.hlsl", "rt_pt_select.hlsl", "rt_pt_truth.hlsl", "rt_reflect_filter.cs_6_5.hlsl",
-           "rt_reflect_normal.cs_6_5.hlsl", "rt_regir_presample.hlsl", "rt_rrg_pack.hlsl", "rt_scene_data.cs_6_5.hlsl", "rt_sharc_resolve.hlsl", "rt_sky_tiles.hlsl", "rt_smoke_boxes.cs_6_5.hlsl"}
+           "rt_reflect_normal.cs_6_5.hlsl", "rt_regir_presample.hlsl", "rt_rope_strips.hlsl", "rt_rrg_pack.hlsl", "rt_scene_data.cs_6_5.hlsl", "rt_sharc_resolve.hlsl", "rt_sky_tiles.hlsl", "rt_smoke_boxes.cs_6_5.hlsl"}
 SAID = re.compile(r"(?<!static uint2 )\bfade_pixel = ([^;]+);")
 FAULTS = {
     "the update's first number for its whole path": ("rt_sharc_update.hlsli", "fade_pixel = cell;", "fade_pixel = pixel;"),
