@@ -4237,10 +4237,12 @@ int main(int argc, char** argv) {
       constexpr double FOLD = 1.0;  // metres off the sheet
       Pass shipped, own_passed, camera_side, sigma, sigma_unasked;
       CHECK(make_pass(L"rt_trace.cs_6_5.hlsl", {}, &shipped));
+      // The fault knows the texel's own sheet by a ray without alpha tests: every cut-out here is whole, and the driver (595.79) has no memory for this program with TRACE_SURFACE twice in it.
       CHECK(make_pass(L"rt_trace.cs_6_5.hlsl", {}, &own_passed,
                       std::vector<Edit>{{"float first = ray.TMax;",
                                          "float first = ray.TMax; RayDesc shown; shown.Origin = origin + float3(0.f, 0.2f, 0.f); shown.Direction = float3(0.f, -1.f, 0.f); "
-                                         "shown.TMin = 0.f; shown.TMax = 0.4f; TRACE_SURFACE(own, shown) "
+                                         "shown.TMin = 0.f; shown.TMax = 0.4f; SCENE_QUERY(RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) own; "
+                                         "own.TraceRayInline(scene, RAY_FLAG_NONE, PATH_RAYS_UNTIL_ROUND_2, shown); own.Proceed(); "
                                          "const uint sheet = (own.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? own.CommittedInstanceID() : 0xFFFFFFFFu;"},
                                         {"const float met = query.CandidateTriangleRayT();",
                                          "const float met = query.CandidateTriangleRayT(); if (record == sheet && met < 3.f) continue;"}}));
