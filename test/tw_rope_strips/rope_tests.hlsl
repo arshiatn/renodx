@@ -53,7 +53,7 @@ void Rays(uint number : SV_DispatchThreadID) {
   ray.Direction = way.direction;
   ray.TMin = 0.f;
   ray.TMax = way.range;
-  TRACE_SURFACE_TESTED(query, ray)
+  TRACE_SURFACE_TESTED(query, ray, SOLID_THINGS)
   if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
     answer.occluded |= 4u;
     answer.record = query.CommittedInstanceID() + query.CommittedGeometryIndex();
