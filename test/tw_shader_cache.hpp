@@ -200,23 +200,7 @@ class Compiler final : public Microsoft::WRL::RuntimeClass<Microsoft::WRL::Runti
  public:
   Compiler(DxcCreateInstanceProc create, Digest programs) : create_(create), programs_(programs) {}
 
-  HRESULT STDMETHODCALLTYPE Compile(const DxcBuffer* source, LPCWSTR* given, UINT32 given_count, IDxcIncludeHandler* includes, REFIID iid, void** out) override {
-    // RENODX_TW_SHADER_SALT, a word: every entry point under another name, so that no driver knows the shader yet (to measure a first run).
-    std::vector<LPCWSTR> salted(given, given + given_count);
-    std::array<wchar_t, 32> salt = {};
-    std::wstring name;
-    std::wstring define;
-    if (GetEnvironmentVariableW(L"RENODX_TW_SHADER_SALT", salt.data(), static_cast<DWORD>(salt.size())) != 0) {
-      const auto entry = std::ranges::find_if(salted, [](LPCWSTR argument) { return std::wstring_view(argument) == L"-E"; });
-      if (salted.end() - entry > 1) {
-        name = std::format(L"{}_{}", entry[1], salt.data());
-        define = std::format(L"{}={}", entry[1], name);
-        entry[1] = name.c_str();
-        salted.insert(salted.end(), {L"-D", define.c_str()});
-      }
-    }
-    LPCWSTR* const arguments = salted.data();
-    const UINT32 count = static_cast<UINT32>(salted.size());
+  HRESULT STDMETHODCALLTYPE Compile(const DxcBuffer* source, LPCWSTR* arguments, UINT32 count, IDxcIncludeHandler* includes, REFIID iid, void** out) override {
     ComPtr<IDxcCompiler3> compiler;
     if (const HRESULT made = create_(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler)); FAILED(made)) return made;
     std::vector<LPCWSTR> all(arguments, arguments + count);

@@ -13,6 +13,7 @@
  * programs of one name beside each other lose what the other kept (measured, 595.79).
  * The run on the card takes the list first too, on many threads: a program takes the driver 1 to 9 s, 0.02 s from the store. MakePipeline
  * holds each to the end, so a test that makes its passes anew for every planted fault pays once.
+ * To measure a first run: RENODX_TW_SHADER_CACHE = an empty folder, and the program's file under a name that it never had.
  * No list, an old list or a missing file: the driver makes it when the test asks, as before, never a wrong result.
  */
 
@@ -120,10 +121,10 @@ inline double seconds_ahead = 0.0;
 // This program's list for its arguments.
 inline std::filesystem::path ListPath() {
   int count = 0;
-  LPWSTR* const words = CommandLineToArgvW(GetCommandLineW(), &count);
+  const LPWSTR* const words = CommandLineToArgvW(GetCommandLineW(), &count);
   std::wstring all;
   for (int index = 1; index < count; ++index) all += std::wstring(words[index]) + L'\n';
-  LocalFree(static_cast<HLOCAL>(words));
+  LocalFree(const_cast<LPWSTR*>(words));
   std::wstring program(32768, L'\0');
   program.resize(GetModuleFileNameW(nullptr, program.data(), static_cast<DWORD>(program.size())));
   const shader_cache::Digest digest = shader_cache::Sha256({reinterpret_cast<const char*>(all.data()), all.size() * sizeof(wchar_t)});
