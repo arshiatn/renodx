@@ -5069,7 +5069,8 @@ int main(int argc, char** argv) {
     const bool holds = bound(source) == 3 && bound(without) == 2;
     std::printf("%s 13 the traced corners bound beside the scene: %zu of 3 lists; CONTROL without the trace's: %zu\n", holds ? "PASS" : "FAIL", bound(source), bound(without));
     if (!holds) ++failures;
-    // One lookup of a triangle's corners (rt_scene.hlsli TriangleCorners): the pool holds still meshes' alone. The drop's meshes are those.
+    // One lookup of a triangle's corners (rt_scene.hlsli TriangleCorners): the pool holds still meshes' alone. The drop's meshes are those,
+    // and the burning walls' (rt_fire_inputs.hlsli FireSlotAt: no RECORD_ENTRY), of which a pick reads one corner.
     // Behind the corners the pool says where a moving record's vertices are (rt_corner_places.h): ScenePlace and its two short forms read that, and the two
     // readers of a hit's material, whose values of what moves lie by the vertex. CONTROL: the material's read made one of a corner.
     const auto readers = [&](const std::string& from, const std::string& to) {
@@ -5092,7 +5093,7 @@ int main(int argc, char** argv) {
     const std::string material_read = "position_pool.Load(CORNER_PLACES_OFFSET + record_index * 8u)";
     const std::array<std::string, 2> shipped = readers(material_read, material_read);
     const std::array<std::string, 2> faulty = readers(material_read, "position_pool.Load(records[record_index].y * 36u)");
-    const std::string corner_readers = "rt_drop.cs_6_5.hlsl 1, rt_scene.hlsli 3, ";
+    const std::string corner_readers = "rt_drop.cs_6_5.hlsl 1, rt_fire_inputs.hlsli 1, rt_scene.hlsli 3, ";
     const bool one_lookup = shipped[0] == corner_readers && shipped[1] == "rt_hit_read.hlsl 1, rt_material_hits.hlsli 1, rt_scene.hlsli 3, " && faulty[0] != corner_readers;
     std::printf("%s 13 the corners' readers: %sthe places' readers: %sCONTROL a corner read for a hit's material: %s\n", one_lookup ? "PASS" : "FAIL", shipped[0].c_str(),
                 shipped[1].c_str(), faulty[0].c_str());

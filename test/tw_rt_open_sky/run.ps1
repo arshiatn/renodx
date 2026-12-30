@@ -65,6 +65,7 @@ if ($CompileOnly) {
   return
 }
 . (Join-Path $PSScriptRoot '..\tw_ask_for_card.ps1')
-# Its sums on the processor stand before the card is asked for.
-Invoke-AskingForCard (Join-Path $testBuild 'rt_open_sky.exe') $words -Note "tw_rt_open_sky $Expect" -Minutes 30 -NoLock:$NoLock | Tee-Object -FilePath (Join-Path $testBuild "last_run_$Expect$(if ($Part) { "_$Part" }).txt")
+# Its sums on the processor stand before the card is asked for. The driver's first translation of its 247 programs takes most of the time (30 minutes were
+# one part too few on a full PC).
+Invoke-AskingForCard (Join-Path $testBuild 'rt_open_sky.exe') $words -Note "tw_rt_open_sky $Expect" -Minutes 45 -NoLock:$NoLock | Tee-Object -FilePath (Join-Path $testBuild "last_run_$Expect$(if ($Part) { "_$Part" }).txt")
 if ($LASTEXITCODE -ne 0) { throw 'Open sky test failed' }
