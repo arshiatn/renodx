@@ -1,9 +1,10 @@
 # NVIDIA's ray tracing validation in the helper (dlaa_helper\rt_validation.hpp): plays recordings on the graphics card with it, untimed, and
-# judges their logs (judge.py). It looks at structure builds, clusters' too, and at DispatchRays, never at ray queries. A run without a
+# judges their logs (judge.py). It looks at structure builds and at DispatchRays, never at ray queries. Clusters' arguments: NVIDIA says so
+# [NV: RTXMG DEBUGGING.md:41], driver 595.79 is silent about them; judge.py says which holds for the driver that played. A run without a
 # message means something only beside its planted faults, so the first recording is also played with those.
 # -Helper: the folder of a recorder build (RENODX_TW_RECORDER_BUILD=1, build.ps1) with D3D12\ beside it. -Recordings: recording folders, a ;
 # between two. -Base: the folder of such a build of the code before a change: the play without the switch must give its bytes.
-# -Out: the plays' folder. -Hard: the most seconds a play. A play that ended well with the same helper and recording is not repeated (its
+# -Out: the plays' folder. -Hard: the most seconds a play. A play that ended well with the same helper, recording and driver is not repeated (its
 # played.txt); -JudgeOnly plays none; -Only: the rows to play, a comma between two, the others stay as they were played.
 # Never beside a timing, a GPU Trace, Aftermath or D3D12's GPU-based validation.
 param([string]$Helper, [string]$Recordings, [string]$Base = '', [string]$Out = '', [int]$Hard = 300, [double]$NeedVramGb = 17, [double]$NeedRamGb = 14,
@@ -34,11 +35,13 @@ $asked = @($Only -split ',' | Where-Object { $_ })
 if ($unknown = @($asked | Where-Object { $_ -notin $rows.Name })) { throw "no such row: $unknown" }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $locked = Test-Path -LiteralPath $lockModule
+$driver = "$(nvidia-smi.exe --query-gpu=driver_version --format=csv,noheader | Select-Object -First 1)".Trim()
+if ($driver -notmatch '^\d+\.\d+$') { throw "nvidia-smi names no driver: $driver" }
 if ($locked) { Import-Module $lockModule -Force }
 foreach ($row in $(if ($JudgeOnly) { @() } elseif ($asked) { $rows | Where-Object { $_.Name -in $asked } } else { $rows })) {
   $dump = Join-Path $Out $row.Name
   $folder = $(if ($row.Helper) { $row.Helper } else { $Helper })
-  $played = "$((Get-FileHash -LiteralPath "$folder\renodx-tw-dlaa64.exe" -Algorithm SHA256).Hash) $($row.Recording)"
+  $played = "$((Get-FileHash -LiteralPath "$folder\renodx-tw-dlaa64.exe" -Algorithm SHA256).Hash) $($row.Recording) driver $driver"
   if ((Test-Path -LiteralPath "$dump\played.txt") -and (Get-Content -LiteralPath "$dump\played.txt" -TotalCount 1) -eq $played) { "$($row.Name): there already"; continue }
   if (Test-Path -LiteralPath $dump) { Remove-Item -LiteralPath $dump -Recurse -Force }
   New-Item -ItemType Directory -Force -Path $dump | Out-Null

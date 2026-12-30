@@ -1,8 +1,9 @@
 # NVIDIA's Real-Time BVH Viewer beside the helper's ray tracing (dlaa_helper\rt_viewer.hpp, viewer.cpp): her window shows the ray scene of a
 # recording or of the game live. On this PC only (her licence): the dll is never given on, no speeds published, never beside a timing.
 # -Step build: tw_bvh_viewer.dll into -Out, inside a build slot (lab\build_lock.py). -Source: her repository, as it is.
-# -Step card: plays -Recording twice with -Helper (a recorder build): without her window and with it. Every output has the same bytes (her
-#   work in our lists puts all state back), her log has no error, and her window shows more than its background (window.png in -Out).
+# -Step card: plays -Recording with -Helper (a recorder build): twice without her window, then with it. Every output that two plays without
+#   her window repeat has the same bytes with it (her work in our lists puts all state back), her log has no error, and her window shows
+#   more than its background (window.png in -Out).
 # -Step look: the recording played over and over beside her window until the player is stopped or -Loops are through.
 # In the game: RENODX_TW_BVH_VIEWER=<-Out>\tw_bvh_viewer.dll set where the game starts, with a recorder build of the helper.
 param([ValidateSet('build', 'card', 'look')][string]$Step = 'card', [string]$Source = '', [string]$Out = '', [string]$Helper = '', [string]$Recording = '',
@@ -59,7 +60,7 @@ public static class ViewerWindow {
       picture.Save(path);
       var colours = new HashSet<int>();
       // The right half: her settings lie on the left.
-      for (int y = 0; y < area.Height; y += 4) { for (int x = area.Width / 2; x < area.Width; x += 4) { colours.Add(picture.GetPixel(x, y).ToArgb()); } }
+      for (int y = 0; y < area.Height; ++y) { for (int x = area.Width / 2; x < area.Width; ++x) { colours.Add(picture.GetPixel(x, y).ToArgb()); } }
       return colours.Count;
     }
   }
@@ -119,13 +120,20 @@ function Test-Row([bool]$Good, [string]$Text) {
 }
 $hashes = @{ RENODX_TW_PLAY_OUTPUTS = 'hash'; RENODX_TW_PLAY_FRAME_OFFSET = '0' }
 $plain = Invoke-ViewerPlay 'plain' $hashes
+$again = Invoke-ViewerPlay 'again' $hashes
 $with = Invoke-ViewerPlay 'viewer' ($hashes + $viewer)
 $shown = Invoke-ViewerPlay 'shown' ($viewer + @{ RENODX_TW_PLAY_LOOPS = "$Loops" })
-foreach ($play in $plain, $with, $shown) { Test-Row ($play.Exit -eq 0 -and $play.Complete) "$(Split-Path -Leaf $play.Dump): played to its end (exit $($play.Exit))" }
-$sums = foreach ($play in $plain, $with) {
-  (Get-ChildItem -LiteralPath $play.Dump -Recurse -File | Where-Object { $_.Name -match 'hash' } | Sort-Object FullName | ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw }) -join "`n"
+foreach ($play in $plain, $again, $with, $shown) { Test-Row ($play.Exit -eq 0 -and $play.Complete) "$(Split-Path -Leaf $play.Dump): played to its end (exit $($play.Exit))" }
+# The light cache's rays race each other: the pictures behind it differ from play to play, and say nothing here.
+$sums = foreach ($play in $plain, $again, $with) {
+  $sum = [ordered]@{}
+  Get-ChildItem -LiteralPath $play.Dump -File | Where-Object { $_.Name -match '^(output|digest)_' } | Sort-Object Name | ForEach-Object { $sum[$_.Name] = (Get-FileHash -LiteralPath $_.FullName).Hash }
+  $sum
 }
-Test-Row ($sums[0].Length -gt 0 -and $sums[0] -ceq $sums[1]) "every output has the same bytes with her window ($($sums[0].Length) letters of hashes)"
+$steady = @($sums[0].Keys | Where-Object { $sums[0][$_] -eq $sums[1][$_] })
+$other = @($steady | Where-Object { $sums[0][$_] -ne $sums[2][$_] })
+Test-Row (@($steady -match '^digest_').Count -ge 2 -and @($steady -match '_trace\.bin$').Count -ge 2) "two plays without her window repeat both scenes and their rays: $($steady.Count) of $($sums[0].Count) files"
+Test-Row ($steady.Count -gt 0 -and $other.Count -eq 0) "what they repeat has the same bytes with her window: $($other.Count) differ $other"
 $log = Get-Content -LiteralPath "$Out\bvh_viewer.log" -Raw
 Test-Row ($null -eq $log -or $log -notmatch '\[ERROR\]') "her log has no error"
 Test-Row ($shown.Colours -gt 200) "her window shows the scene: $($shown.Colours) colours in its right half (window.png)"

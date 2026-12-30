@@ -6,6 +6,11 @@
 // The direct light of a texel's own surface and of a path's hit (rt_reference.hlsli RefSurfaceLight, RefEmitted) for tests.cpp's part 9:
 // one cell a dispatch (`ref_a`, its numbers the defines CELL_NORMAL, CELL_FACE and CELL_REACH), `ref_b` draws a texel, each texel's sums
 // in `texel_sums`: x the light (red), y the sun's visible share, z the capped rays, w the draws that are not finite.
+// The driver (595.79) refuses these builds, E_OUTOFMEMORY from CreateComputePipelineState, while RefBlocked's loop here asks a flat soldier's box
+// for the ray in the box's space. No box stands in these cells: without the question the light is the same.
+#include "rt_scene.hlsli"
+#undef CARD_CANDIDATE
+#define CARD_CANDIDATE(query)
 #include "rt_reference.hlsli"
 
 static const uint CELL_EDGE = 0u;     // a half plane before the sun, the texels side by side across its shadow's edge
@@ -36,7 +41,7 @@ void main(uint3 t : SV_DispatchThreadID) {
       hit.position = place;
       hit.error_scale = 2000.f;
       hit.face_normal = face;
-      light = RefEmitted(hit, normal, 0u, 1.f, false, u, overflow);
+      light = RefEmitted(hit, normal, records[0].z >> 16, 1.f, false, u, overflow);  // the leaf's flags
     } else {
       light = RefSurfaceLight(front, behind, (ref_a == CELL_EDGE) ? 0.f : face, normal, normal, REF_NO_PRIMARY, ref_a != CELL_TORCH, ref_a == CELL_TORCH, u, share, overflow);
     }

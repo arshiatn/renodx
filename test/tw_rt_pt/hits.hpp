@@ -612,6 +612,87 @@ class HitsTest : private ShineTest {
     return true;
   }
 
+  // What one pass leaves in the paths' store from one and the same input, at `frames` frames of `sets` sets of random numbers.
+  struct OnePass {
+    bool ran = false;
+    size_t mixed = 0;       // pixels of ONE build that part between all of a group at once and one of each group at a time
+    size_t other_path = 0;  // of the shipped build against CONTROL_LONE_PIXELS': the vertex's normal, its words or its seed
+    size_t apart = 0;       // the same two: any word
+    uint32_t steps = 0;     // the same two: the largest step in last bits
+    size_t pixels = 0;
+  };
+  // Two builds of one text may round apart (with micromaps the driver does so in the temporal pass since the water's share stands in the target), so
+  // whether a pixel takes another's numbers is asked of one build alone: 64 dispatches, in each of which all but one pixel of a group leave at the start.
+  // `changes`: planted in the asked passes, not in the frames before them.
+  OnePass PixelsAlone(const Wall& wall, bool micromaps, const std::string& define, const std::vector<TextChange>& changes, std::optional<float> beside, uint32_t sets, uint32_t frames,
+                      const std::vector<std::string>& passes) const {
+    OnePass found;
+    Picture picture(gpu_, repository_, include_);
+    if (!Fill(&picture, wall, define) || (micromaps && !picture.TakeForm(LeafForm::MICROMAPS))) return found;
+    picture.module_defines.emplace_back(STRICT_DEFINE);
+    picture.compute_form = true;
+    picture.corners_beside = beside;
+    const std::map<std::string, ComPtr<ID3D12Resource>> planes = BindPlanes(&picture);
+    const std::string begin = "  fade_pixel = pixel;\n";
+    std::vector<TextChange> one_each = changes;
+    for (const std::string& file : passes) {
+      one_each.push_back({file, begin, begin + "  if (probe_mode != 0u && ((pixel.x & 7u) | ((pixel.y & 7u) << 3)) + 1u != probe_mode) return;\n"});
+    }
+    for (uint32_t set = 0; set < sets; ++set) {
+      Chain chain(&picture);
+      Set({.name = "one pixel at a time", .mutant = define, .psr = true}, &chain);
+      chain.Restart(first_index_ + (set * 4 * FRAMES));
+      for (uint32_t frame = 0; frame < frames; ++frame) {
+        picture.changes.clear();
+        if (!chain.WholeFrame(CameraAt(frame % FRAMES))) return found;
+        std::array<std::vector<Stored>, 3> before;
+        for (uint32_t slot = 0; slot < 3; ++slot) before[slot] = picture.Reservoirs(slot);
+        const auto indices = chain.Constants().restirPT.bufferIndices;
+        for (const std::string& file : passes) {
+          const uint32_t slot = (file == "rt_pt_initial.hlsl") ? indices.initialPathTracerOutputBufferIndex : (file == "rt_pt_temporal.hlsl") ? chain.Slot() : indices.spatialResamplingOutputBufferIndex;
+          const auto left_by = [&](const std::vector<std::string>& defines, uint32_t first, uint32_t last) {
+            for (uint32_t each = 0; each < 3; ++each) picture.SetReservoirs(each, before[each]);
+            if (file == "rt_pt_initial.hlsl") picture.SetReservoirs(slot, std::vector<Stored>(PICTURE_PIXELS));
+            bool ran = true;
+            for (uint32_t number = first; number <= last && ran; ++number) {
+              picture.probe_mode = number;
+              ran = chain.Pass(file, defines);
+            }
+            picture.probe_mode = 0;
+            return ran ? picture.Reservoirs(slot) : std::vector<Stored>{};
+          };
+          picture.changes = one_each;
+          const std::vector<Stored> alone = left_by({}, 1, 64);
+          const std::vector<Stored> together = left_by({}, 0, 0);
+          picture.changes = changes;
+          const std::vector<Stored> shipped = left_by({}, 0, 0);
+          const std::vector<Stored> lone = left_by({"CONTROL_LONE_PIXELS"}, 0, 0);
+          if (together.size() != alone.size() || shipped.size() != alone.size() || lone.size() != alone.size()) return found;
+          for (size_t pixel = 0; pixel < alone.size(); ++pixel) {
+            ++found.pixels;
+            found.mixed += (alone[pixel].words != together[pixel].words) ? 1 : 0;
+            if (shipped[pixel].words == lone[pixel].words) continue;
+            ++found.apart;
+            bool other = false;
+            for (size_t word = 0; word < shipped[pixel].words.size(); ++word) {
+              const uint32_t a = shipped[pixel].words[word];
+              const uint32_t c = lone[pixel].words[word];
+              if (word == 4 || word == 5 || word == 11 || word == 15) {
+                other = other || a != c;  // no number: the normal, the vertex's words, the path's, its seed
+              } else {
+                found.steps = std::max(found.steps, std::max(a, c) - std::min(a, c));
+              }
+            }
+            found.other_path += other ? 1 : 0;
+          }
+        }
+        for (uint32_t slot = 0; slot < 3; ++slot) picture.SetReservoirs(slot, before[slot]);
+      }
+    }
+    found.ran = found.pixels == size_t{sets} * frames * passes.size() * PICTURE_PIXELS;  // none where the shaders are translated ahead
+    return found;
+  }
+
   // The pixels of a group walk their paths in one bundle, and each leaves the loops at its own place. On 12-26 NVIDIA's driver 595.79 got the
   // spatial pass at a polished wall wrong, whose walk had FullSample's head (CONTROL_WALK_UNCOUNTED): six pixels came out 1.3 to 1.9 times too
   // bright, without any error, and one of them read a hit's corners at a made-up address (the card was lost). One pixel to a group is the same
@@ -622,6 +703,7 @@ class HitsTest : private ShineTest {
   // random numbers, those that the walk with the counter was first played with on 12-27. First with `corners_beside`, where the wrong read of FullSample's head loses no card; bare only when that is right,
   // and the form with micromaps last: there FullSample's head reads at a calculated address, which nothing can catch (lost on 12-27). False:
   // the rest of the part would run on wrong pictures, or lose the card.
+  // With micromaps the two builds round apart (12-30), so there PixelsAlone asks it of one build, 0 pixels, and the two builds may part by last bits alone.
   bool AsLonePixels() const {
     const Wall polished = {.name = "a polished wall that leans over the ground", .base = 0.8f, .diffuse = 0.3f, .f0 = 0.5f, .turned = -20.};
     for (const bool micromaps : {false, true}) {
@@ -671,8 +753,19 @@ class HitsTest : private ShineTest {
       const std::string title = std::format("Hits, the paths' passes against themselves with one pixel to a group{}", micromaps ? ", _omm" : "");
       const std::vector<uint8_t> in_groups = left_by(true, "", 1000.f);
       const size_t grouped = others(in_groups);
-      Check(grouped == 0, std::format("{}: {} of {} bytes differ", title, grouped, lone.size()));
-      if (grouped != 0 && in_groups.size() == lone.size()) {
+      bool right = grouped == 0;
+      if (micromaps) {
+        const OnePass one = PixelsAlone(polished, true, "", {}, 1000.f, 3, 2, {"rt_pt_initial.hlsl", "rt_pt_temporal.hlsl", "rt_pt_spatial.hlsl"});
+        right = one.ran && one.mixed == 0 && one.other_path == 0 && one.steps < 16;
+        Check(right, std::format("{}: {} of {} pixels of one build take another's numbers; two builds: {} pixels part, {} with another path, by at most {} last bits (under 16); after all frames {} of {} bytes differ", title, one.mixed, one.pixels,
+                                 one.apart, one.other_path, one.steps, grouped, lone.size()));
+        // Planted: every pixel takes the kept point of the first one that walks beside it.
+        const OnePass mixed = PixelsAlone(polished, true, "", {{"rt_rtxdi_pt_bridge.hlsli", "const float3 to_vertex = position - PT_LEAVING_PLACE(surface);", "const float3 to_vertex = WaveReadLaneFirst(position) - PT_LEAVING_PLACE(surface);"}}, 1000.f, 1, 2, {"rt_pt_temporal.hlsl"});
+        Check(mixed.ran && mixed.mixed > 0 && mixed.steps >= 16, std::format("planted fault, a neighbour's kept point: {}: {} of {} pixels of one build take another's numbers, two builds part by up to {} last bits", title, mixed.mixed, mixed.pixels, mixed.steps));
+      } else {
+        Check(right, std::format("{}: {} of {} bytes differ", title, grouped, lone.size()));
+      }
+      if (!right && in_groups.size() == lone.size()) {
         // Which pictures, and whether it is the groups: the same builds once more, and the groups with the corners where they are.
         size_t from = 0;
         size_t told = 0;
@@ -689,11 +782,13 @@ class HitsTest : private ShineTest {
         std::printf("    one pixel to a group once more: %zu bytes differ; the groups once more: %zu; the groups with no other corners beside: %zu\n", others(left_by(true, "CONTROL_LONE_PIXELS", 0.f)),
                     others(left_by(true, "", 1000.f)), others(left_by(true, "", 0.f)));
       }
-      if (grouped != 0 || !as_lone(title + ", as ray generation shaders", left_by(false, "", 1000.f)) || !as_lone(title + ", as ray generation shaders, bare", left_by(false, "", std::nullopt))) return false;
+      if (!right || !as_lone(title + ", as ray generation shaders", left_by(false, "", 1000.f)) || !as_lone(title + ", as ray generation shaders, bare", left_by(false, "", std::nullopt))) return false;
       if (micromaps) continue;  // FullSample's head loses the card there with driver 595.79
       // No check: 0 only says that this driver translates FullSample's head rightly too. No more than the first five frames, which were played
       // with it and with `corners_beside` on 12-27 and lost no card: with other random numbers it may read anywhere.
       std::printf("  %s: with FullSample's head (CONTROL_WALK_UNCOUNTED) %zu bytes differ (driver 595.79: more than 0)\n", title.c_str(), others(left_by(true, "CONTROL_WALK_UNCOUNTED", 1000.f, 1, 5)));
+      const OnePass head = PixelsAlone(polished, false, "CONTROL_WALK_UNCOUNTED", {}, 1000.f, 1, 5, {"rt_pt_spatial.hlsl"});
+      std::printf("  %s: with FullSample's head %zu of %zu pixels of one build take another's numbers, two builds part by up to %u last bits%s\n", title.c_str(), head.mixed, head.pixels, head.steps, head.ran ? "" : " (did not run)");
     }
     return true;
   }

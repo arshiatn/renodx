@@ -1,6 +1,6 @@
 """judge.py <plays' folder> <recordings> [base]: run.ps1's bars.
 
-Red: a play that did not finish; a play with the validation whose log does not say that it is on; a planted fault without an error of its own;
+Red: a play that did not finish; a play with the validation whose log does not say that it is on; a planted fault without an error of its own (a cluster's: said, not red, see UNCOVERED);
 an error about our own builds, in any play, that KNOWN does not explain; a play without the switch that says anything, or gives other bytes than the code
 before it. A warning is a find to read, not red.
 """
@@ -12,6 +12,12 @@ import sys
 # Errors of our own builds that are read and understood: (code, words its text or details must hold, the most times a play, the reason).
 # Never a code alone: the next real fault with that code would be hidden.
 KNOWN = []
+
+# Planted faults that the driver may be silent about: said in the output, and nothing is claimed for such builds. The cluster's fault is a
+# right one (12-30, read twice): vertex index 3 of 3 vertices, and geometry index 1 over the build's maxGeometryIndexValue 0 [NV: nvapi.h:21063],
+# on the queue where the BLAS's fault is reported; each of the two alone was built as well (address and size read back) and driver 595.79 said nothing, against
+# [NV: RTXMG DEBUGGING.md:41]. A driver that does report it is told too, and must then name it.
+UNCOVERED = ("clas",)
 
 MESSAGE = re.compile(r"\[TW ray tracing\] Ray validation: (ERROR|WARNING) \[(.*?)\] (.*) \((\d+) times\) (.*)")
 STATE_ON = "Ray tracing validation on."
@@ -34,7 +40,10 @@ class Play:
         self.name = name
         log = folder / name / "renodx-tw-play.log"
         self.log = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
-        self.finished = (folder / name / "played.txt").is_file() and "[TW player] Played:" in self.log
+        played = folder / name / "played.txt"
+        self.finished = played.is_file() and "[TW player] Played:" in self.log
+        driver = re.search(r" driver (\S+)\s*$", played.read_text(encoding="utf-8-sig")) if played.is_file() else None
+        self.driver = driver[1] if driver else "unknown"
         self.unread = len(re.findall(r"Ray validation: (?:ERROR|WARNING)", self.log)) - len(MESSAGE.findall(self.log))
         self.counts = collections.Counter()
         self.details = {}
@@ -54,7 +63,12 @@ def planted(play, clean, fault, words):
     say(f"Planted ray tracing fault {fault} built." in play.log, f"{play.name}: the fault was planted")
     more = [key for key, count in play.counts.items() if key[0] == "ERROR" and count > clean.counts[key]]
     named = [key for key in more if re.search(words, " ".join((*key[1:], play.details[key])), re.IGNORECASE)]
-    say(bool(named), f"{play.name}: the planted fault is reported ({len(more)} more errors than without it, {len(named)} name it)")
+    if fault in UNCOVERED and not more:
+        print(f"NOT COVERED {play.name}: driver {play.driver}'s validation is silent about a wrong {fault} build; the plays' silence says nothing about ours")
+    else:
+        say(bool(named), f"{play.name}: the planted fault is reported ({len(more)} more errors than without it, {len(named)} name it)")
+        if fault in UNCOVERED and named:
+            print(f"COVERED {play.name}: driver {play.driver}'s validation names a wrong {fault} build: take {fault} out of UNCOVERED")
     others = [key for key in play.unexplained() if key not in named]
     say(not others, f"{play.name}: {len(others)} errors beside the planted one that nobody has explained")
     for key in dict.fromkeys(more + others):

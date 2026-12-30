@@ -649,7 +649,13 @@ class TemporalTest {
       }
       const std::string text = std::format("T-0 {}: {} of {} paths joined at their first hit end on their own pixel's face{} ({:.3f} %, {:.3f} % of the light), {} of them inside it", look.name, own, lit, look.drawn ? " or behind it" : "", Share(own, lit), 100. * own_light / light, own_inside);
       if (look.own) {
-        Check(own * 100 >= lit && lit >= 1000, text);
+#if defined(PICTURE_ODD)
+        // The share of paths without the face rule is the scene's own and is asked at the plain size. Here the fault has to break the right play's bar, 0 paths.
+        const bool seen = look.drawn ? own_inside >= 100 : own * 100 >= lit;
+#else
+        const bool seen = own * 100 >= lit;
+#endif
+        Check(seen && lit >= 1000, text);
       } else if (look.drawn) {
         Check(own == 0 && lit >= 1000, text);
       } else {
