@@ -636,7 +636,11 @@ class Scene {
       if (!meshes.empty() && !surfaces.Hold(&mesh->held, material)) End("a texture is gone");
     }
     if (!rock_materials && !rock_instances.empty() && surfaces.HasRock({.count = 3})) End("a rock has no material though its material draw came");
-    std::vector<std::array<uint32_t, 4>> moving_words;
+    struct MovingWords {
+      uint32_t first = 0;  // where the add-on's ring lays them (rt_moving_values.hpp)
+      std::vector<std::array<uint32_t, 4>> words;
+    };
+    std::vector<MovingWords> moving_words;  // a draw's each
     moving_expected_.clear();
     for (const Moving& thing : moving) {
       const bool blend = thing.draw && thing.draw->mesh->blend;
@@ -676,14 +680,15 @@ class Scene {
         surfaces.capture_values.push_back(thing.has_rows ? taken.first_instance : bridge_api::RT_NO_CORNERS);
       }
       surfaces.WriteConstants(context.Get(), taken);
+      auto& own = moving_words.emplace_back(MovingWords{.first = taken.first_value}).words;
       for (const auto& words : thing.corners) {
-        moving_words.push_back({});
-        for (size_t half = 0; half < 2; ++half) moving_words.push_back({words[half * 4], words[(half * 4) + 1], words[(half * 4) + 2], words[(half * 4) + 3]});
+        own.push_back({});
+        for (size_t half = 0; half < 2; ++half) own.push_back({words[half * 4], words[(half * 4) + 1], words[(half * 4) + 2], words[(half * 4) + 3]});
       }
     }
-    if (!moving_words.empty()) {
-      Give(moving_words);
-      Stream(surfaces.ShadersOf(VALUES_SHADER)->capture, surfaces.MovingValues(), static_cast<UINT>(moving_words.size() / 3), 16);
+    for (const auto& [first, words] : moving_words) {
+      Give(words);
+      Stream(surfaces.ShadersOf(VALUES_SHADER)->capture, surfaces.MovingValues(), static_cast<UINT>(words.size() / 3), 16, nullptr, first * bridge_api::RT_VERTEX_VALUE_BYTES);
     }
     // Without materials the table has no buffers yet, and nothing asks for the words.
     if (asks_materials && !corner_words.empty()) StreamCorners(corner_words, new_meshes);

@@ -1184,7 +1184,7 @@ int main(int argc, char** arguments) {
   const uint32_t rope_corners = (rope.corners - 2) * 3;
   REQUIRE(draw(rope, 3, &wrapped, 1, nullptr, ROPES, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP) == 1);
   trace();
-  const auto rope_values = read_back(material::surfaces.MovingValues(), 0, rope_corners * ROPES * 2);
+  const auto rope_values = read_back(material::surfaces.MovingValues(), material_data.surfaces[bridge_api::RT_SURFACES].first_value * 2, rope_corners * ROPES * 2);
   uint32_t rope_own = 0;
   for (uint32_t corner = 0; corner < rope_corners * ROPES; ++corner) {
     const auto& low = rope_values[size_t{corner} * 2];

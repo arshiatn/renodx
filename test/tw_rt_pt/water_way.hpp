@@ -680,7 +680,8 @@ class WaterWayTest {
       } else {
         if (!picture->Run("", {"PICTURE_GBUFFER"}, ConstantsAt(1, camera), camera, camera)) return Check(false, test + ": the picture");
         picture->more_path_flags = PATH_REFLECTIONS | PATH_RAW | PATH_REFLECT_WHOLE | PATH_REFLECT_ENVIRONMENT;
-        if (bent) picture->more_lights_in_bounce |= 8192;  // rt_camera.hlsli LIGHTS_WATER_BENT
+        // rt_camera.hlsli LIGHTS_WATER_BENT, which Make gives every picture of RunBent: straight, the mirror alone asks for the sheet.
+        picture->more_lights_in_bounce = bent ? (picture->more_lights_in_bounce | 8192u) : (picture->more_lights_in_bounce & ~8192u);
         picture->added["late_reflection"] = {.resource = late.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT};
         picture->fault = fault;
         // The late surface is the ground itself, polished metal.
