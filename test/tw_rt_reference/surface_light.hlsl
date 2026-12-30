@@ -7,7 +7,8 @@
 // one cell a dispatch (`ref_a`, its numbers the defines CELL_NORMAL, CELL_FACE and CELL_REACH), `ref_b` draws a texel, each texel's sums
 // in `texel_sums`: x the light (red), y the sun's visible share, z the capped rays, w the draws that are not finite.
 // The driver (595.79) refuses these builds, E_OUTOFMEMORY from CreateComputePipelineState, while RefBlocked's loop here asks a flat soldier's box
-// for the ray in the box's space. No box stands in these cells: without the question the light is the same.
+// for the ray in the box's space, or where a rope's round body begins. No box and no rope stands in these cells: without the questions the light is the same.
+#define MUTANT_ROPE_START
 #include "rt_scene.hlsli"
 #undef CARD_CANDIDATE
 #define CARD_CANDIDATE(query)
