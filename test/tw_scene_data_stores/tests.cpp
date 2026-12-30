@@ -377,7 +377,7 @@ bool Severs(uint32_t flags, bool masked) {
 // none past the range), for a count past a row of groups; `updated`: those captured every frame marked but the sun-alone ones, some
 // triangles of every capture come empty (whole, or one coordinate) and some start far off, past the grass's range; `severed`: SEVERED_KINDS
 // instead of every kind; `clustered`: the solids captured every frame are built from clusters, 85 triangles at most and
-// none past the end of a thing (THINGS), some captures empty behind a third.
+// none past the end of a thing (THINGS, the next one each round of the kinds), some captures empty behind a third.
 constexpr std::array<uint32_t, 5> THINGS = {2, 85, 36, 100, 193};
 Scene Captures(uint32_t seed, uint32_t triangles, bool shared, bool updated = false, bool severed = false, bool clustered = false) {
   random_bits.seed(seed);
@@ -475,7 +475,7 @@ Scene Captures(uint32_t seed, uint32_t triangles, bool shared, bool updated = fa
     scene.table.push_back({record, capture.slice | (capture.kind.record_flags << 16), capture.first, capture.kind.flags | (marked ? CAPTURE_UPDATED : 0u)});
     const bool masked = (capture.kind.record_flags & RECORD_MASKED) != 0;
     const bool rest = (capture.kind.flags & (dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_WATER)) == dlaa_bridge::RT_DYNAMIC && !capture.kind.sun_alone && !(masked && (capture.kind.flags & dlaa_bridge::RT_GRASS) != 0);
-    const uint32_t thing = (clustered && rest) ? THINGS[index % THINGS.size()] : 0u;
+    const uint32_t thing = (clustered && rest) ? THINGS[(index / kinds.size()) % THINGS.size()] : 0u;
     scene.table.push_back({(masked ? std::bit_cast<uint32_t>(capture.cutoff) : 0u), thing << 16, 0, 0});
     if (!capture.placed) continue;
     const auto stands = [&](uint32_t triangle) {
