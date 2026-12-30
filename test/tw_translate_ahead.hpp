@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -311,8 +312,14 @@ class Device final : public Object<ID3D12Device5, ID3D12Device4, ID3D12Device3, 
     pipelines_ahead::Note(desc->CS, (desc->pRootSignature != nullptr) ? std::string_view(static_cast<RootSignature*>(desc->pRootSignature)->Bytes()) : std::string_view());
     return Made<Pipeline>(iid, pipeline);
   }
-  HRESULT STDMETHODCALLTYPE CreateStateObject(const D3D12_STATE_OBJECT_DESC*, REFIID iid, void** state_object) override {
-    pipelines_ahead::Note({}, {});  // D3D12 gives no bytes of a state object to keep: the run on the card makes it
+  HRESULT STDMETHODCALLTYPE CreateStateObject(const D3D12_STATE_OBJECT_DESC* desc, REFIID iid, void** state_object) override {
+    D3D12_SHADER_BYTECODE library = {};
+    std::string_view root;
+    for (const D3D12_STATE_SUBOBJECT& part : std::span(desc->pSubobjects, desc->NumSubobjects)) {
+      if (part.Type == D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY) library = static_cast<const D3D12_DXIL_LIBRARY_DESC*>(part.pDesc)->DXILLibrary;
+      if (part.Type == D3D12_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE) root = static_cast<RootSignature*>(static_cast<const D3D12_GLOBAL_ROOT_SIGNATURE*>(part.pDesc)->pGlobalRootSignature)->Bytes();
+    }
+    pipelines_ahead::Note(library, root, true);
     return Made<StateObject>(iid, state_object);
   }
   HRESULT STDMETHODCALLTYPE CreateCommandList(UINT, D3D12_COMMAND_LIST_TYPE, ID3D12CommandAllocator*, ID3D12PipelineState*, REFIID iid, void** list) override { return Made<List>(iid, list); }

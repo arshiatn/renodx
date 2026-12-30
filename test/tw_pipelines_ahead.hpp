@@ -13,6 +13,9 @@
  * programs of one name beside each other lose what the other kept (measured, 595.79).
  * The run on the card takes the list first too, on many threads: a program takes the driver 1 to 9 s, 0.02 s from the store. MakePipeline
  * holds each to the end, so a test that makes its passes anew for every planted fault pays once.
+ * A ray generation program is a state object, of which D3D12 gives no bytes to keep. It is made ahead too, for the driver's own store (a
+ * program's file with a name of its own, tw_rt_pt\run.ps1); the run on the card makes the list's anew on the same threads before its first
+ * dispatch, and MakeRays holds each to the end.
  * To measure a first run: RENODX_TW_SHADER_CACHE = an empty folder, and the program's file under a name that it never had.
  * No list, an old list or a missing file: the driver makes it when the test asks, as before, never a wrong result.
  */
@@ -45,6 +48,7 @@
 #include <shellapi.h>
 #include <wrl/client.h>
 
+#include "../src/games/twattila/dlaa_helper/rt_ray_generation.hpp"
 #include "./tw_end_if_asked.hpp"
 #include "./tw_shader_cache.hpp"
 
@@ -105,6 +109,11 @@ struct Root {
 inline std::mutex held_mutex;
 inline auto& roots = *new std::map<ID3D12RootSignature*, Root>();  // no destructor behind the device's
 inline auto& held = *new std::map<std::pair<ID3D12RootSignature*, shader_cache::Digest>, ComPtr<ID3D12PipelineState>>();
+struct Rays {
+  ComPtr<ID3D12StateObject> state;
+  std::array<uint8_t, D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES> identifier = {};
+};
+inline auto& held_rays = *new std::map<std::pair<ID3D12RootSignature*, shader_cache::Digest>, Rays>();
 inline std::atomic_uint32_t programs = 0;
 inline std::atomic_uint32_t from_store = 0;  // of them
 
@@ -153,10 +162,35 @@ inline HRESULT MakePipeline(ID3D12Device* device, const D3D12_COMPUTE_PIPELINE_S
   return made;
 }
 
+inline constexpr const wchar_t* RAY_GENERATION_NAME = L"RayGen";
+
+// The helper's MakeRayGeneration, but one that was made before is given again. `record`: gets its identifier.
+inline HRESULT MakeRays(ID3D12Device5* device, ID3D12RootSignature* root, std::string_view library, uint8_t* record, ID3D12StateObject** rays) {
+  const std::pair key(root, shader_cache::Sha256(library));
+  pipelines_ahead::Rays made;
+  {
+    const std::lock_guard lock(pipelines_ahead::held_mutex);
+    if (const auto found = pipelines_ahead::held_rays.find(key); found != pipelines_ahead::held_rays.end()) made = found->second;
+  }
+  if (made.state == nullptr) {
+    HRESULT result = E_FAIL;
+    in_driver.Enter();
+    made.state = twattila::dlaa_helper::MakeRayGeneration(device, root, {reinterpret_cast<const unsigned char*>(library.data()), library.size()}, RAY_GENERATION_NAME, made.identifier.data(), &result);
+    in_driver.Leave();
+    if (made.state == nullptr) return FAILED(result) ? result : E_FAIL;
+    ++pipelines_ahead::programs;
+    const std::lock_guard lock(pipelines_ahead::held_mutex);
+    pipelines_ahead::held_rays[key] = made;
+  }
+  std::ranges::copy(made.identifier, record);
+  return made.state.CopyTo(rays);
+}
+
 namespace pipelines_ahead {
 
 inline std::mutex notes_mutex;
-inline std::set<std::string> notes;  // a program's line: its shader's file in the store, its root signature in hexadecimal digits
+inline std::set<std::string> notes;  // a program's line: its shader's file in the store, its root signature in hexadecimal digits, RAYS for a ray generation program
+inline constexpr std::string_view RAYS = " rays";
 inline uint32_t not_noted = 0;
 inline uint32_t made_ahead = 0;
 inline double seconds_ahead = 0.0;
@@ -176,8 +210,8 @@ inline std::filesystem::path ListPath() {
   return std::filesystem::path(program).replace_extension().concat(name + L".pipelines");
 }
 
-// On paper: a program asked for, `shader` under the root signature `root`.
-inline void Note(const D3D12_SHADER_BYTECODE& shader, std::string_view root) {
+// On paper: a program asked for, `shader` under the root signature `root`; `rays`: a ray generation program.
+inline void Note(const D3D12_SHADER_BYTECODE& shader, std::string_view root, bool rays = false) {
   const std::string kept = shader_cache::KeptName({static_cast<const char*>(shader.pShaderBytecode), shader.BytecodeLength});
   const std::lock_guard lock(notes_mutex);
   if (kept.empty() || root.empty()) {
@@ -186,6 +220,7 @@ inline void Note(const D3D12_SHADER_BYTECODE& shader, std::string_view root) {
   }
   std::string line = kept + " ";
   for (const char byte : root) line += std::format("{:02x}", static_cast<uint8_t>(byte));
+  if (rays) line += RAYS;
   notes.insert(line);
 }
 
@@ -209,6 +244,11 @@ inline bool Make(ID3D12Device5* device, const std::string& line) {
   const auto [shader, shader_size] = shader_cache::ReadKept(shader_cache::Folder() / kept);
   ComPtr<ID3D12RootSignature> signature;
   if (shader.empty() || FAILED(MakeRoot(device, root, &signature))) return false;
+  if (line.ends_with(RAYS)) {
+    ComPtr<ID3D12StateObject> rays;  // MakeRays holds it
+    std::array<uint8_t, D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES> identifier = {};
+    return SUCCEEDED(MakeRays(device, signature.Get(), {shader.data(), shader_size}, identifier.data(), &rays));
+  }
   ComPtr<ID3D12PipelineState> pipeline;  // MakePipeline holds it
   return SUCCEEDED(MakePipeline(device, {.pRootSignature = signature.Get(), .CS = {.pShaderBytecode = shader.data(), .BytecodeLength = shader_size}}, &pipeline));
 }
@@ -248,10 +288,10 @@ inline void MakeListed(ID3D12Device5* device) {
     if (!Make(device, lines[index])) ++failed;
     --running;
   }, threads);
-  made_ahead = static_cast<uint32_t>(lines.size()) - failed;
+  made_ahead = programs;  // two shader files of the store can hold the same bytes
   seconds_ahead = in_driver.Seconds();
   if (!MakesPipelinesAhead()) return;
-  std::printf("ahead: %u programs for the driver, %u of them kept from before, on %u threads in %.0f s, %u not made\n", made_ahead, from_store.load(), threads, seconds_ahead, failed.load());
+  std::printf("ahead: %u programs for the driver, %u of them kept from before, on %u threads in %.0f s, %u not made; %zu are ray generation programs\n", made_ahead, from_store.load(), threads, seconds_ahead, failed.load(), held_rays.size());
   std::fflush(stdout);
   std::_Exit(PIPELINES_EXIT);
 }
