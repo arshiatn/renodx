@@ -85,13 +85,13 @@ class Device {
   void Execute() {
     Check(list->Close(), "close");
     ID3D12CommandList* lists[] = {list.Get()};
-    tw_test::EndIfAsked([&] { fence_->SetEventOnCompletion(fence_value_, nullptr); });
+    tw_test::EndIfAsked([&] { tw_test::WaitForCard(fence_.Get(), fence_value_); });
     queue_->ExecuteCommandLists(1, lists);
     queue_->Signal(fence_.Get(), ++fence_value_);
     slots_[slot_].fence_value = fence_value_;
     slot_ = (slot_ + 1) % slots_.size();
     Slot& slot = slots_[slot_];
-    if (fence_->GetCompletedValue() < slot.fence_value) fence_->SetEventOnCompletion(slot.fence_value, nullptr);
+    if (fence_->GetCompletedValue() < slot.fence_value) tw_test::WaitForCard(fence_.Get(), slot.fence_value);
     slot.used = 0;
     slot.allocator->Reset();
     list->Reset(slot.allocator.Get(), nullptr);
@@ -100,7 +100,7 @@ class Device {
   // Execute, then until the graphics card has done all of it.
   void Finish() {
     Execute();
-    fence_->SetEventOnCompletion(fence_value_, nullptr);
+    tw_test::WaitForCard(fence_.Get(), fence_value_);
     Check(device->GetDeviceRemovedReason(), "device removed");
   }
 
@@ -253,7 +253,7 @@ class Device {
     Check(D3D12SerializeRootSignature(&root, D3D_ROOT_SIGNATURE_VERSION_1, &serialized, &errors), "root signature " + entry);
     Check(device->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(&pass.root)), "root signature " + entry);
     const D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline = {.pRootSignature = pass.root.Get(), .CS = {.pShaderBytecode = object->GetBufferPointer(), .BytecodeLength = object->GetBufferSize()}};
-    Check(device->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(&pass.pipeline)), "pipeline " + entry);
+    Check(tw_test::MakePipeline(device.Get(), pipeline, &pass.pipeline), "pipeline " + entry);
     const D3D12_DESCRIPTOR_HEAP_DESC heap = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = std::max(descriptors, 1u), .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
     Check(device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&pass.heap)), "heap");
     return pass;

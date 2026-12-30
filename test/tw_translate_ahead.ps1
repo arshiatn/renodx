@@ -1,5 +1,6 @@
 # Dot-sourced by the tests' run.ps1 at the end of their build step (in the build slot, no card): each test program walks through its parts
 # with RENODX_TW_TRANSLATE_AHEAD set (tw_translate_ahead.hpp: on no device at all, so it is a build like any other), so that its shaders are kept when the run on the card asks for them.
+# Then the driver makes the programs of each walk (tw_pipelines_ahead.hpp): it opens the card's device, but sends the card nothing, so it holds no ticket.
 . (Join-Path $PSScriptRoot 'tw_side_by_side.ps1')
 
 # $Runs as Invoke-SideBySide's, each in an empty folder of its own below $Folder (what it writes there is no result and goes away), with links
@@ -8,6 +9,7 @@
 function Invoke-TranslateAhead {
   param([Parameter(Mandatory)][object[]]$Runs, [Parameter(Mandatory)][string]$Folder, [string[]]$Beside = @(), [int]$AtOnce = 4, [double]$Minutes = 20)
   $AHEAD_EXIT = 77  # tw_translate_ahead.hpp's
+  $PIPELINES_EXIT = 79  # tw_pipelines_ahead.hpp's
   $all = Join-Path $Folder 'ahead'
   $number = 0
   $walks = @(foreach ($run in $Runs) {
@@ -28,7 +30,14 @@ function Invoke-TranslateAhead {
       if ($_.Code -ne $AHEAD_EXIT) { $said = "NOT TO THE END (exit $($_.Code)), the rest is translated on the card: $said; the last line before: $(@($_.Lines | Where-Object { $_ -notlike 'ahead: *' })[-1])" }
       "$note`: $said, $([int]$_.Seconds) s"
     }
+    $env:RENODX_TW_TRANSLATE_AHEAD = $null
+    $env:RENODX_TW_PIPELINES_AHEAD = '1'
+    foreach ($run in $Runs) {  # one after the other: each takes the cores that are free, and what the one before made is kept
+      $made = Invoke-SideBySide -Runs @{ Exe = $run.Exe; Arguments = $run.Arguments; Note = $run.Note } -Minutes $Minutes -NoTicket
+      "$($run.Note): $(if ($made.Code -eq $PIPELINES_EXIT) { @($made.Lines | Where-Object { $_ -like 'ahead: *' }) -join '; ' } else { "NO PROGRAMS MADE AHEAD (exit $($made.Code)), the run on the card makes them: $($made.Lines[-1])" })"
+    }
   } finally {
+    $env:RENODX_TW_PIPELINES_AHEAD = $null
     $env:RENODX_TW_TRANSLATE_AHEAD = $null
     foreach ($walk in $walks) {
       foreach ($name in $Beside) { [IO.Directory]::Delete("$($walk.Folder)\$name") }  # the link alone

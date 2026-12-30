@@ -158,6 +158,7 @@ class Gpu {
       }
       if (const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter(); adapter != nullptr) {
         factory->CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&device_));
+        if (device_ != nullptr) tw_test::pipelines_ahead::MakeListed(device_.Get());
       }
     }
     if (device_ == nullptr && FAILED(tw_test::CreateDevice(&device_))) return false;
@@ -219,7 +220,7 @@ class Gpu {
     tw_test::EndIfAsked();
     queue_->ExecuteCommandLists(1, lists);
     queue_->Signal(fence_.Get(), ++fence_value_);
-    fence_->SetEventOnCompletion(fence_value_, nullptr);
+    tw_test::WaitForCard(fence_.Get(), fence_value_);
     allocator_->Reset();
     list_->Reset(allocator_.Get(), nullptr);
     kept_.clear();
@@ -437,7 +438,7 @@ class Gpu {
     }
     const D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline = {.pRootSignature = kernel->root.Get(),
                                                         .CS = {.pShaderBytecode = object->GetBufferPointer(), .BytecodeLength = object->GetBufferSize()}};
-    const HRESULT made = device_->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(&kernel->pipeline));
+    const HRESULT made = tw_test::MakePipeline(device_.Get(), pipeline, &kernel->pipeline);
     if (FAILED(made)) {
       std::printf("no pipeline of %s: 0x%08X\n", path.c_str(), static_cast<unsigned>(made));
     }

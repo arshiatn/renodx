@@ -29,6 +29,8 @@
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <map>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -67,6 +69,12 @@ inline Digest Sha256(std::string_view bytes) {
   Digest digest = {};
   BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, reinterpret_cast<PUCHAR>(const_cast<char*>(bytes.data())), static_cast<ULONG>(bytes.size()), digest.data(), static_cast<ULONG>(digest.size()));
   return digest;
+}
+
+inline std::wstring Hex(const Digest& digest) {
+  std::wstring text;
+  for (const uint8_t byte : digest) text += std::format(L"{:02x}", byte);
+  return text;
 }
 
 inline std::string ReadBytes(const std::filesystem::path& path) {
@@ -114,6 +122,42 @@ inline void Write(const std::filesystem::path& path, std::string_view rest) {
   if (MoveFileExW(written.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) == 0) DeleteFileW(written.c_str());
 }
 
+// Where the store keeps a shader that this program asked for: by the shader's own SHA-256, the file's name.
+inline std::mutex kept_names_mutex;
+inline std::map<Digest, std::string> kept_names;
+
+inline std::string KeptName(std::string_view object) {
+  const std::lock_guard lock(kept_names_mutex);
+  const auto found = kept_names.find(Sha256(object));
+  return (found != kept_names.end()) ? found->second : std::string();
+}
+
+inline void Remember(std::string_view object, const std::filesystem::path& path) {
+  const std::lock_guard lock(kept_names_mutex);
+  kept_names[Sha256(object)] = path.filename().string();
+}
+
+// What Write put behind its SHA-256; empty: no file, or not whole.
+inline std::string ReadWhole(const std::filesystem::path& path) {
+  std::string bytes = ReadBytes(path);
+  if (bytes.size() <= sizeof(Digest)) return {};
+  if (const Digest digest = Sha256(std::string_view(bytes).substr(sizeof(Digest))); std::memcmp(digest.data(), bytes.data(), sizeof(digest)) != 0) return {};
+  return bytes.erase(0, sizeof(Digest));
+}
+
+struct KeptShader {
+  std::string bytes;  // the object, the reflection; empty: none
+  uint64_t object_size = 0;
+};
+
+inline KeptShader ReadKept(const std::filesystem::path& path) {
+  KeptShader kept = {.bytes = ReadWhole(path)};
+  if (kept.bytes.size() <= sizeof(kept.object_size)) return {};
+  std::memcpy(&kept.object_size, kept.bytes.data(), sizeof(kept.object_size));
+  kept.bytes.erase(0, sizeof(kept.object_size));
+  return (kept.object_size <= kept.bytes.size()) ? kept : KeptShader{};
+}
+
 struct Counts {
   std::atomic_uint32_t kept = 0;
   std::atomic_uint32_t translated = 0;
@@ -156,7 +200,23 @@ class Compiler final : public Microsoft::WRL::RuntimeClass<Microsoft::WRL::Runti
  public:
   Compiler(DxcCreateInstanceProc create, Digest programs) : create_(create), programs_(programs) {}
 
-  HRESULT STDMETHODCALLTYPE Compile(const DxcBuffer* source, LPCWSTR* arguments, UINT32 count, IDxcIncludeHandler* includes, REFIID iid, void** out) override {
+  HRESULT STDMETHODCALLTYPE Compile(const DxcBuffer* source, LPCWSTR* given, UINT32 given_count, IDxcIncludeHandler* includes, REFIID iid, void** out) override {
+    // RENODX_TW_SHADER_SALT, a word: every entry point under another name, so that no driver knows the shader yet (to measure a first run).
+    std::vector<LPCWSTR> salted(given, given + given_count);
+    std::array<wchar_t, 32> salt = {};
+    std::wstring name;
+    std::wstring define;
+    if (GetEnvironmentVariableW(L"RENODX_TW_SHADER_SALT", salt.data(), static_cast<DWORD>(salt.size())) != 0) {
+      const auto entry = std::ranges::find_if(salted, [](LPCWSTR argument) { return std::wstring_view(argument) == L"-E"; });
+      if (salted.end() - entry > 1) {
+        name = std::format(L"{}_{}", entry[1], salt.data());
+        define = std::format(L"{}={}", entry[1], name);
+        entry[1] = name.c_str();
+        salted.insert(salted.end(), {L"-D", define.c_str()});
+      }
+    }
+    LPCWSTR* const arguments = salted.data();
+    const UINT32 count = static_cast<UINT32>(salted.size());
     ComPtr<IDxcCompiler3> compiler;
     if (const HRESULT made = create_(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler)); FAILED(made)) return made;
     std::vector<LPCWSTR> all(arguments, arguments + count);
@@ -208,32 +268,23 @@ class Compiler final : public Microsoft::WRL::RuntimeClass<Microsoft::WRL::Runti
       if (!text.starts_with("#line ")) all.append(text.substr(0, end));
       text.remove_prefix(end);
     }
-    std::wstring name;
-    for (const uint8_t byte : Sha256(all)) name += std::format(L"{:02x}", byte);
-    return name + L".kept";
+    return Hex(Sha256(all)) + L".kept";
   }
 
-  // A kept file: the SHA-256 of the rest, the object's size, the object, the reflection.
-  static constexpr size_t HEAD = sizeof(Digest) + sizeof(uint64_t);
-
   ComPtr<KeptResult> Load(const std::filesystem::path& path) const {
-    const std::string bytes = ReadBytes(path);
-    if (bytes.size() <= HEAD) return nullptr;
-    const std::string_view rest = std::string_view(bytes).substr(sizeof(Digest));
-    if (const Digest digest = Sha256(rest); std::memcmp(digest.data(), bytes.data(), sizeof(digest)) != 0) return nullptr;
-    uint64_t object_size = 0;
-    std::memcpy(&object_size, rest.data(), sizeof(object_size));
-    if (object_size > bytes.size() - HEAD) return nullptr;
+    const auto [bytes, object_size] = ReadKept(path);
+    if (bytes.empty()) return nullptr;
     ComPtr<IDxcUtils> utils;
     if (FAILED(create_(CLSID_DxcUtils, IID_PPV_ARGS(&utils)))) return nullptr;
     const ComPtr<KeptResult> result = Microsoft::WRL::Make<KeptResult>();
-    const char* const object = bytes.data() + HEAD;
+    const char* const object = bytes.data();
     if (FAILED(utils->CreateBlob(object, static_cast<UINT32>(object_size), DXC_CP_ACP, &result->object))
-        || FAILED(utils->CreateBlob(object + object_size, static_cast<UINT32>(bytes.size() - HEAD - object_size), DXC_CP_ACP, &result->reflection))
+        || FAILED(utils->CreateBlob(object + object_size, static_cast<UINT32>(bytes.size() - object_size), DXC_CP_ACP, &result->reflection))
         || FAILED(utils->CreateBlob("", 1, DXC_CP_UTF8, &result->no_errors))) {
       return nullptr;
     }
     Used(path);
+    Remember({object, object_size}, path);
     return result;
   }
 
@@ -250,6 +301,7 @@ class Compiler final : public Microsoft::WRL::RuntimeClass<Microsoft::WRL::Runti
     rest.append(static_cast<const char*>(object->GetBufferPointer()), object->GetBufferSize());
     rest.append(static_cast<const char*>(reflection->GetBufferPointer()), reflection->GetBufferSize());
     Write(path, rest);
+    Remember({static_cast<const char*>(object->GetBufferPointer()), object->GetBufferSize()}, path);
   }
 
   DxcCreateInstanceProc create_;
