@@ -426,6 +426,9 @@ void BindTriangle(std::array<UINT, 2> view) {
 }
 
 void BindReflectionPass(const Scene& scene, const Pass& pass) {
+  // No rays: rt_core.hpp BindReflections takes the last draw's flags off b10 before every draw.
+  constexpr ID3D11Buffer* NO_FLAGS = nullptr;
+  context->PSSetConstantBuffers(nv::internal::FLAGS_SLOT, 1, &NO_FLAGS);
   const std::array<ID3D11RenderTargetView*, 2> targets = {pass.reflection.rtv.Get(), pass.parameters.rtv.Get()};
   context->OMSetRenderTargets(2, targets.data(), nullptr);
   BindTriangle(pass.view);

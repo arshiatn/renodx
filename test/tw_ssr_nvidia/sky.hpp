@@ -636,15 +636,20 @@ void TestUnpaintedMap() {
     // The game's own: the bits of the pass before the deep sea came in (its text then), a white floor under the horizon.
     const Surface white_map = map_of(GROUNDS[0].colour);
     const auto now = pictures(white_map, false, nullptr)[0];
-    const auto code = Compile(PASS_FILES[half_size ? 1 : 0], "ps_5_0",
-                              {{"const bool land = MapShowsLand(r6.xyz);", ""},
-                               {"land ? r6.xyz : (g_deep_water_colour.xyz * sun_colour.xyz * saturate(-sun_direction.y))", "r6.xyz"}});
-    planted_pass = Pixel(code->GetBufferPointer(), code->GetBufferSize());
-    const auto before = pictures(white_map, false, nullptr)[0];
-    planted_pass.Reset();
-    const size_t lit = static_cast<size_t>(std::ranges::count_if(now, [](const Rgba& texel) { return texel[0] > 1e-3f; }));
-    Bar(std::memcmp(now.data(), before.data(), now.size() * sizeof(Rgba)) == 0 && lit > 25000, false,
-        std::format("S13 {} size, the game's own reflections: the same bits, {} texels over the white floor lit", half_size ? "half" : "full", lit));
+    // Lit by the floor alone, at most 1: what the game's march meets is a pixel's own number + 1. Planted: the sea in the game's own mix too.
+    const size_t lit = static_cast<size_t>(std::ranges::count_if(now, [](const Rgba& texel) { return texel[0] > 1e-3f && texel[0] <= 1.f; }));
+    for (const bool sea : {false, true}) {
+      std::vector<std::pair<std::string, std::string>> change = {{"const bool land = MapShowsLand(r6.xyz);", ""},
+                                                                 {"land ? r6.xyz : (g_deep_water_colour.xyz * sun_colour.xyz * saturate(-sun_direction.y))", "r6.xyz"}};
+      if (sea) change = {{"r6.xyz = r6.xyz * r1.www + -r1.xyz;", "r6.xyz = sunlit_map * r1.www + -r1.xyz;"}};
+      const auto code = Compile(PASS_FILES[half_size ? 1 : 0], "ps_5_0", change);
+      planted_pass = Pixel(code->GetBufferPointer(), code->GetBufferSize());
+      const auto other = pictures(white_map, false, nullptr)[0];
+      planted_pass.Reset();
+      Bar(std::memcmp(now.data(), other.data(), now.size() * sizeof(Rgba)) == 0 && lit > 25000, sea,
+          std::format("S13 {} size, the game's own reflections{}: the same bits, {} texels over the white floor lit", half_size ? "half" : "full",
+                      sea ? ", the sea in their mix too" : "", lit));
+    }
   }
   deep_sea = old_sea;
   cube = game_cube;
