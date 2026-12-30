@@ -795,6 +795,7 @@ class Scene {
     layer_expected_.clear();
     uint32_t corners = 0;
     for (const auto& [thing, flags] : drawn) {
+      context->IASetInputLayout(layout_.Get());  // its exact inputs, as Trace's
       Expected& expected = layer_expected_.emplace_back(Bind(*thing.draw, programs_[0]));
       expected.surface = true;
       const auto look = surfaces.LookOf(context.Get(), RIGID_WRITER, material::Layout::RIGID);
@@ -2929,6 +2930,20 @@ LayerDraws DrawLayers(uint32_t index) {
   }
   return drawn;
 }
+// The helper takes the layers only behind a trace whose hits have materials, as every battle's have: a house to stand in each, once its own came.
+std::vector<Draw> StandingHouse(Scene* scene) {
+  static Mesh house = {.key = 100, .seed = 1};
+  std::vector<Draw> draws = {{.mesh = &house, .textures = 1, .constants = 3, .copies = {MakeCopy(300.f, 100.f, 10)}}};
+  const std::vector<helper::HitReadRay> rays = {Scene::RayOnto(draws[0].copies[0].rows, 0)};
+  for (uint32_t tries = 0; tries < 400; ++tries, Sleep(5)) {
+    scene->Ask(rays, 0u);
+    if (!scene->Trace(draws, 5)) End(std::format("frame {} was not traced: {}", scene->frame, bridge_api::bridge.status));
+    const bool there = scene->Answers(rays.size())[0].entry_surface != 0;
+    ++scene->frame;
+    if (there) return draws;
+  }
+  End("the house's material never came");
+}
 int LayersCell(Scene* scene, std::string_view cell, std::string_view fault) {
   const bool refuses = cell == "layers_refused";
   const bool room = cell == "layers_room";
@@ -2941,6 +2956,7 @@ int LayersCell(Scene* scene, std::string_view cell, std::string_view fault) {
   uint32_t expected_answers = 0;
   std::array<uint32_t, 4> hits = {};
   uint32_t missed = 0;
+  const std::vector<Draw> house = StandingHouse(scene);
   for (uint32_t index = 0; index < FRAMES; ++index) {
     LayerDraws drawn = DrawLayers(index);
     const uint32_t part = index / REFUSED;
@@ -2967,7 +2983,7 @@ int LayersCell(Scene* scene, std::string_view cell, std::string_view fault) {
         request->generation += part;
       });
     };
-    if (!scene->Trace({}, 5)) End(std::format("frame {} was not traced: {}", scene->frame, bridge_api::bridge.status));
+    if (!scene->Trace(house, 5)) End(std::format("frame {} was not traced: {}", scene->frame, bridge_api::bridge.status));
     scene->behind_trace = {};
     expected_answers += refused ? 0u : 1u;
     if (refused) {
