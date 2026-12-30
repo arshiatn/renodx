@@ -47,10 +47,11 @@ PARTS = {
 }
 
 
-# rt_material_hits' words for the record's place (rt_scene.hlsli's macro) and for the triangle, which only a rope's strips change.
+# The readers' words for the record's place (rt_scene.hlsli's macro) and for the triangle, which only a rope's strips change (tw_rope_strips asks those).
 SAID = {'rt_material_hits.hlsli': [
     ('SCENE_FIRST_PLACE(record_index)', 'position_pool.Load(CORNER_PLACES_OFFSET + record_index * 8u)'),
-    ('const uint drawn = IsRope(record_index) ? (primitive >> 2) * 2u : primitive;', ''), ('+ drawn * 3u;', '+ primitive * 3u;')]}
+    ('const uint drawn = IsRope(record_index) ? (primitive >> 2) * 2u : primitive;', ''), ('+ drawn * 3u;', '+ primitive * 3u;')],
+        'rt_hit_read.hlsl': [('+ triangle_there * 3u;', '+ primitive * 3u;')]}
 
 
 def corner(name, planted=False):

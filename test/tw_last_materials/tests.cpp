@@ -200,7 +200,7 @@ class Card {
       list_->CopyBufferRegion(room, uint64_t{capacity_} * 2 * HitMaterialData::ENTRY_BYTES, upload_.Get(), WORDS_BYTES, now.entries.size() * 4);
       Barrier(room, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
-    data_.WriteFrame(list_.Get(), slot_, half_, {static_cast<float>(trace_), 0.f, 0.f}, 0.f, nullptr);
+    data_.WriteFrame(list_.Get(), slot_, half_, {static_cast<float>(trace_), 0.f, 0.f}, 0.f, nullptr, false);
     Barrier(last_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
     list_->CopyResource(readback_.Get(), last_.Get());
     Barrier(last_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);

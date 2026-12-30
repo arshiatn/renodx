@@ -11,7 +11,7 @@ $source = (Join-Path $repairRoot 'src\games\twattila') -replace '\\', '/'
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
 $ring = [IO.File]::ReadAllText("$source/rt_moving_values.hpp").Replace("`r`n", "`n").Replace('#include "./', "#include `"$source/")
-$data = [IO.File]::ReadAllText("$source/dlaa_helper/rt_hit_material_data.hpp").Replace("`r`n", "`n").Replace('#include "../rt_moving_values.hpp"', '#include "rt_moving_values.hpp"').Replace('#include "../', "#include `"$source/")
+$data = [IO.File]::ReadAllText("$source/dlaa_helper/rt_hit_material_data.hpp").Replace("`r`n", "`n").Replace('#include "../rt_moving_values.hpp"', '#include "rt_moving_values.hpp"').Replace('#include "../', "#include `"$source/").Replace('#include "./', "#include `"$source/dlaa_helper/")
 
 # Name, part, text (must be there exactly once), replacement.
 $faults = @(
